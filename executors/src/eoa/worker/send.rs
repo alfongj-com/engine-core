@@ -163,7 +163,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
         // Update balance if it's stale
         // TODO: refactor this, very ugly
         if health.balance <= health.balance_threshold {
-            if now - health.balance_fetched_at > HEALTH_CHECK_INTERVAL_MS {
+            if should_refresh_low_balance(now, health.balance_fetched_at) {
                 let balance = self
                     .chain
                     .provider()
@@ -390,25 +390,18 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
         if is_pending_empty {
             let recycled_nonces = self.store.clean_and_get_recycled_nonces().await?;
-            let mut build_tasks = Vec::new();
+            if !recycled_nonces.is_empty() {
+                // send_noop_transaction already commits each NOOP to Redis via
+                // process_noop_transactions before broadcasting.
+                let build_tasks = recycled_nonces
+                    .into_iter()
+                    .map(|nonce| self.send_noop_transaction(nonce));
 
-            for nonce in recycled_nonces {
-                build_tasks.push(self.send_noop_transaction(nonce));
+                let _send_results = futures::stream::iter(build_tasks)
+                    .buffered(self.broadcast_concurrency.min(NOOP_CONCURRENCY))
+                    .collect::<Vec<_>>()
+                    .await;
             }
-
-            let send_results = futures::stream::iter(build_tasks)
-                .buffered(self.broadcast_concurrency.min(NOOP_CONCURRENCY))
-                .collect::<Vec<_>>()
-                .await;
-
-            let successful_sends = send_results
-                .into_iter()
-                .filter_map(|result| result.ok())
-                .collect::<Vec<_>>();
-
-            self.store
-                .process_noop_transactions(&successful_sends)
-                .await?;
         }
 
         Ok(total_sent as u32)
@@ -711,6 +704,29 @@ impl<C: Chain> EoaExecutorWorker<C> {
         );
 
         Ok(total_sent as u32)
+    }
+}
+
+fn should_refresh_low_balance(now: u64, balance_fetched_at: u64) -> bool {
+    now.checked_sub(balance_fetched_at)
+        .is_none_or(|elapsed| elapsed > HEALTH_CHECK_INTERVAL_MS)
+}
+
+#[cfg(test)]
+mod balance_cooldown_tests {
+    use super::*;
+
+    #[test]
+    fn future_balance_timestamp_refreshes_immediately_after_clock_rollback() {
+        assert!(should_refresh_low_balance(1_000, 2_000));
+        assert!(!should_refresh_low_balance(
+            1_000 + HEALTH_CHECK_INTERVAL_MS,
+            1_000
+        ));
+        assert!(should_refresh_low_balance(
+            1_000 + HEALTH_CHECK_INTERVAL_MS + 1,
+            1_000
+        ));
     }
 }
 

@@ -216,6 +216,12 @@ impl SolanaTransaction {
         tx_base64: &str,
         expected_payer: Pubkey,
     ) -> Result<VersionedTransaction, SolanaTransactionError> {
+        if tx_base64.len() > MAX_TRANSACTION_BASE64_BYTES {
+            return Err(SolanaTransactionError::DeserializationFailed {
+                error: "Invalid Solana transaction wire bytes".into(),
+            });
+        }
+
         let tx_bytes = Base64Engine.decode(tx_base64).map_err(|e| {
             SolanaTransactionError::DeserializationFailed {
                 error: format!("Invalid base64: {}", e),
@@ -240,6 +246,9 @@ impl SolanaTransaction {
         Ok(transaction)
     }
 }
+
+const MAX_TRANSACTION_WIRE_BYTES: usize = 16_384;
+const MAX_TRANSACTION_BASE64_BYTES: usize = MAX_TRANSACTION_WIRE_BYTES.div_ceil(3) * 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SolanaTransactionError {
@@ -289,12 +298,14 @@ pub fn decode_transaction_wire(
     let invalid = || SolanaTransactionError::DeserializationFailed {
         error: "Invalid Solana transaction wire bytes".into(),
     };
-    if bytes.len() > 16_384 {
+    if bytes.len() > MAX_TRANSACTION_WIRE_BYTES {
         return Err(invalid());
     }
-    let (transaction, consumed): (VersionedTransaction, usize) =
-        bincode::serde::decode_from_slice(bytes, bincode::config::legacy().with_limit::<16_384>())
-            .map_err(|_| invalid())?;
+    let (transaction, consumed): (VersionedTransaction, usize) = bincode::serde::decode_from_slice(
+        bytes,
+        bincode::config::legacy().with_limit::<MAX_TRANSACTION_WIRE_BYTES>(),
+    )
+    .map_err(|_| invalid())?;
     if consumed != bytes.len() {
         return Err(invalid());
     }

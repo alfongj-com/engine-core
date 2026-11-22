@@ -411,28 +411,24 @@ async fn execute_with_multicall(
     chain_id: ChainId,
 ) -> Vec<BatchResultItem<ReadResultSuccessItem>> {
     // Separate successful calls for multicall while preserving original order and errors
-    let (multicall_calls, call_indices): (Vec<Call3>, Vec<usize>) = preparation_results
+    let multicall_calls: Vec<Call3> = preparation_results
         .iter()
-        .enumerate()
-        .filter_map(|(index, result)| match result {
-            ContractOperationResult::Success(prepared) => {
-                let call = Call3 {
-                    target: prepared.target,
-                    allowFailure: true,
-                    callData: prepared.call_data.clone(),
-                };
-                Some((call, index))
-            }
+        .filter_map(|result| match result {
+            ContractOperationResult::Success(prepared) => Some(Call3 {
+                target: prepared.target,
+                allowFailure: true,
+                callData: prepared.call_data.clone(),
+            }),
             ContractOperationResult::Failure(_) => None,
         })
-        .unzip();
+        .collect();
 
     let multicall_results =
         execute_multicall(&multicall_address, multicall_calls, provider, chain_id).await;
 
     match multicall_results {
         Ok(results) => {
-            map_multicall_results_to_original_order(preparation_results, &results, &call_indices)
+            map_multicall_results_to_original_order(preparation_results, &results, chain_id)
         }
         Err(e) => {
             tracing::error!("Multicall failed: {}", e);
@@ -452,60 +448,32 @@ async fn execute_direct_contract_calls<C: engine_core::chain::Chain>(
     from: &Option<Address>,
     chain: &C,
 ) -> Vec<BatchResultItem<ReadResultSuccessItem>> {
-    let mut results = Vec::new();
+    let futures: Vec<_> = preparation_results
+        .iter()
+        .map(|prep_result| async move {
+            match prep_result {
+                ContractOperationResult::Success(prepared_call) => {
+                    let mut call_request = AlloyTransactionRequest::default()
+                        .to(prepared_call.target)
+                        .input(prepared_call.call_data.clone().into());
 
-    for prep_result in preparation_results {
-        match prep_result {
-            ContractOperationResult::Success(prepared_call) => {
-                // Execute the single call directly
-                let mut call_request = AlloyTransactionRequest::default()
-                    .to(prepared_call.target)
-                    .input(prepared_call.call_data.clone().into());
+                    if let Some(from_address) = from {
+                        call_request = call_request.from(*from_address);
+                    }
 
-                if let Some(from_address) = from {
-                    call_request = call_request.from(*from_address);
-                }
-
-                match provider.call(call_request).await {
-                    Ok(result) => {
-                        // Decode the result
-                        match prepared_call.function.abi_decode_output(&result) {
-                            Ok(decoded_values) => {
-                                let result_json = match decoded_values.len() {
-                                    1 => dyn_sol_value_to_json(&decoded_values[0]),
-                                    _ => JsonValue::Array(
-                                        decoded_values.iter().map(dyn_sol_value_to_json).collect(),
-                                    ),
-                                };
-                                results.push(BatchResultItem::success(ReadResultSuccessItem(
-                                    result_json,
-                                )));
-                            }
-                            Err(e) => {
-                                results.push(BatchResultItem::failure(
-                                    EngineError::contract_decoding_error(
-                                        Some(prepared_call.target),
-                                        chain.chain_id(),
-                                        format!("Failed to decode result: {e}"),
-                                    ),
-                                ));
-                            }
+                    match provider.call(call_request).await {
+                        Ok(result) => {
+                            decode_contract_output(prepared_call, &result, chain.chain_id())
                         }
-                    }
-                    Err(e) => {
-                        // Convert alloy error to engine error
-                        let engine_error = e.to_engine_error(chain);
-                        results.push(BatchResultItem::failure(engine_error));
+                        Err(e) => BatchResultItem::failure(e.to_engine_error(chain)),
                     }
                 }
+                ContractOperationResult::Failure(error) => BatchResultItem::failure(error.clone()),
             }
-            ContractOperationResult::Failure(error) => {
-                results.push(BatchResultItem::failure(error.clone()));
-            }
-        }
-    }
+        })
+        .collect();
 
-    results
+    crate::batch::collect(futures).await
 }
 
 /// Execute the multicall and return results
@@ -547,34 +515,24 @@ async fn execute_multicall(
 fn map_multicall_results_to_original_order(
     preparation_results: &[ContractOperationResult<PreparedContractCall>],
     multicall_results: &[Result3],
-    call_indices: &[usize],
+    chain_id: ChainId,
 ) -> Vec<BatchResultItem<ReadResultSuccessItem>> {
     let mut multicall_iter = multicall_results.iter();
 
     preparation_results
         .iter()
-        .enumerate()
-        .map(|(original_index, prep_result)| {
-            match prep_result {
-                ContractOperationResult::Success(prepared_call) => {
-                    if call_indices.contains(&original_index) {
-                        if let Some(multicall_result) = multicall_iter.next() {
-                            process_multicall_result(multicall_result, prepared_call)
-                        } else {
-                            BatchResultItem::failure(EngineError::contract_multicall_error(
-                                0, // Chain ID not available here
-                                "Multicall execution failed".to_string(),
-                            ))
-                        }
-                    } else {
-                        BatchResultItem::failure(EngineError::InternalError {
-                            message: "Internal error: prepared call not found in multicall"
-                                .to_string(),
-                        })
-                    }
+        .map(|prep_result| match prep_result {
+            ContractOperationResult::Success(prepared_call) => {
+                if let Some(multicall_result) = multicall_iter.next() {
+                    process_multicall_result(multicall_result, prepared_call, chain_id)
+                } else {
+                    BatchResultItem::failure(EngineError::contract_multicall_error(
+                        chain_id,
+                        "Multicall execution failed".to_string(),
+                    ))
                 }
-                ContractOperationResult::Failure(error) => BatchResultItem::failure(error.clone()),
             }
+            ContractOperationResult::Failure(error) => BatchResultItem::failure(error.clone()),
         })
         .collect()
 }
@@ -583,18 +541,25 @@ fn map_multicall_results_to_original_order(
 fn process_multicall_result(
     multicall_result: &Result3,
     prepared_call: &PreparedContractCall,
+    chain_id: ChainId,
 ) -> BatchResultItem<ReadResultSuccessItem> {
     if !multicall_result.success {
         return BatchResultItem::failure(EngineError::contract_multicall_error(
-            0, // Chain ID not available here
+            chain_id,
             "Multicall execution failed".to_string(),
         ));
     }
 
-    match prepared_call
-        .function
-        .abi_decode_output(&multicall_result.returnData)
-    {
+    decode_contract_output(prepared_call, &multicall_result.returnData, chain_id)
+}
+
+/// Decode raw ABI return bytes into a batch result item.
+fn decode_contract_output(
+    prepared_call: &PreparedContractCall,
+    return_data: &[u8],
+    chain_id: ChainId,
+) -> BatchResultItem<ReadResultSuccessItem> {
+    match prepared_call.function.abi_decode_output(return_data) {
         Ok(decoded_values) => {
             let result_json = match decoded_values.len() {
                 1 => dyn_sol_value_to_json(&decoded_values[0]),
@@ -602,12 +567,10 @@ fn process_multicall_result(
             };
             BatchResultItem::success(ReadResultSuccessItem(result_json))
         }
-        Err(e) => {
-            BatchResultItem::failure(EngineError::contract_decoding_error(
-                Some(prepared_call.target),
-                0, // Chain ID not available here
-                format!("Failed to decode result: {e}"),
-            ))
-        }
+        Err(e) => BatchResultItem::failure(EngineError::contract_decoding_error(
+            Some(prepared_call.target),
+            chain_id,
+            format!("Failed to decode result: {e}"),
+        )),
     }
 }

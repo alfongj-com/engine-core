@@ -365,12 +365,52 @@ pub fn dyn_sol_value_to_json(value: &DynSolValue) -> JsonValue {
         DynSolValue::Bool(b) => JsonValue::Bool(*b),
         DynSolValue::String(s) => JsonValue::String(s.clone()),
         DynSolValue::Bytes(b) => JsonValue::String(format!("0x{}", hex::encode(b))),
-        DynSolValue::Array(arr) => {
+        DynSolValue::FixedBytes(word, size) => {
+            JsonValue::String(format!("0x{}", hex::encode(&word[..(*size).min(32)])))
+        }
+        DynSolValue::Array(arr) | DynSolValue::FixedArray(arr) => {
             JsonValue::Array(arr.iter().map(dyn_sol_value_to_json).collect())
         }
         DynSolValue::Tuple(tuple) => {
             JsonValue::Array(tuple.iter().map(dyn_sol_value_to_json).collect())
         }
+        DynSolValue::Function(func) => {
+            JsonValue::String(format!("0x{}", hex::encode(func.as_slice())))
+        }
         _ => JsonValue::Null,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy::primitives::{B256, U256};
+
+    #[test]
+    fn dyn_sol_value_to_json_encodes_fixed_bytes_fixed_array_and_function() {
+        let mut word = B256::ZERO;
+        word[0] = 0x12;
+        word[1] = 0x34;
+        word[2] = 0x56;
+        word[3] = 0x78;
+        assert_eq!(
+            dyn_sol_value_to_json(&DynSolValue::FixedBytes(word, 4)),
+            JsonValue::String("0x12345678".into())
+        );
+
+        let fixed_array = DynSolValue::FixedArray(vec![
+            DynSolValue::Uint(U256::from(1), 256),
+            DynSolValue::Uint(U256::from(2), 256),
+        ]);
+        assert_eq!(
+            dyn_sol_value_to_json(&fixed_array),
+            serde_json::json!(["1", "2"])
+        );
+
+        let func = DynSolValue::Function(alloy::primitives::Function::from([0xab; 24]));
+        assert_eq!(
+            dyn_sol_value_to_json(&func),
+            JsonValue::String(format!("0x{}", "ab".repeat(24)))
+        );
     }
 }

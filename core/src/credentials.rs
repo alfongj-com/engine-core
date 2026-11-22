@@ -8,7 +8,7 @@ use aws_config::{BehaviorVersion, Region};
 use aws_credential_types::provider::future::ProvideCredentials as ProvideCredentialsFuture;
 use aws_sdk_kms::config::{Credentials, ProvideCredentials};
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
+use sha2::{Digest, Sha256};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use thirdweb_core::auth::ThirdwebAuth;
@@ -16,8 +16,18 @@ use thirdweb_core::iaw::AuthToken;
 
 use crate::error::EngineError;
 
+/// Opaque 256-bit cache key for AWS KMS clients scoped to `(access_key_id, secret_access_key, region)`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KmsClientCacheKey([u8; 32]);
+
+impl std::fmt::Debug for KmsClientCacheKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KmsClientCacheKey([redacted])")
+    }
+}
+
 /// Cache for AWS KMS clients to avoid recreating connections
-pub type KmsClientCache = moka::future::Cache<u64, aws_sdk_kms::Client>;
+pub type KmsClientCache = moka::future::Cache<KmsClientCacheKey, aws_sdk_kms::Client>;
 
 impl SigningCredential {
     /// Create a random private key credential for testing
@@ -165,17 +175,32 @@ impl AwsKmsCredential {
         self
     }
 
-    /// Create a cache key from the credential
-    fn cache_key(&self) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        self.hash(&mut hasher);
-        hasher.finish()
+    /// Create a collision-resistant cache key scoped to AWS credentials and region.
+    /// `key_id` is excluded because a single KMS client serves all keys in the same account/region.
+    fn cache_key(&self) -> KmsClientCacheKey {
+        let mut hasher = Sha256::new();
+        for part in [
+            self.access_key_id.as_bytes(),
+            self.secret_access_key.as_bytes(),
+            self.region.as_bytes(),
+        ] {
+            hasher.update((part.len() as u64).to_be_bytes());
+            hasher.update(part);
+        }
+        KmsClientCacheKey(hasher.finalize().into())
     }
 
     /// Create a new AWS KMS client (without caching)
     async fn create_kms_client(&self) -> Result<aws_sdk_kms::Client, EngineError> {
+        let credentials = Credentials::new(
+            self.access_key_id.clone(),
+            self.secret_access_key.clone(),
+            None,
+            None,
+            "engine-core",
+        );
         let config = aws_config::defaults(BehaviorVersion::latest())
-            .credentials_provider(self.clone())
+            .credentials_provider(credentials)
             .region(Region::new(self.region.clone()))
             .load()
             .await;
@@ -190,7 +215,7 @@ impl AwsKmsCredential {
 
                 cache
                     .try_get_with(cache_key, async {
-                        tracing::debug!("Creating new KMS client for key: {}", cache_key);
+                        tracing::debug!(region = %self.region, "Creating new cached KMS client");
                         self.create_kms_client().await
                     })
                     .await
@@ -198,7 +223,7 @@ impl AwsKmsCredential {
             }
             None => {
                 // Fallback to creating a new client without caching
-                tracing::debug!("No cache available, creating new KMS client");
+                tracing::debug!(region = %self.region, "No cache available, creating new KMS client");
                 self.create_kms_client().await
             }
         }
@@ -385,5 +410,35 @@ mod local_signer_tests {
                 legacy.sign_message_sync(message).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn kms_cache_key_shares_client_across_key_ids_and_separates_accounts() {
+        let base = AwsKmsCredential {
+            access_key_id: "AKIA1".into(),
+            secret_access_key: "SECRET1".into(),
+            key_id: "key-a".into(),
+            region: "us-east-1".into(),
+            kms_client_cache: None,
+        };
+        let same_account_other_key = AwsKmsCredential {
+            key_id: "key-b".into(),
+            ..base.clone()
+        };
+        let other_region = AwsKmsCredential {
+            region: "us-west-2".into(),
+            ..base.clone()
+        };
+        let other_secret = AwsKmsCredential {
+            secret_access_key: "SECRET2".into(),
+            ..base.clone()
+        };
+        assert_eq!(base.cache_key(), same_account_other_key.cache_key());
+        assert_ne!(base.cache_key(), other_region.cache_key());
+        assert_ne!(base.cache_key(), other_secret.cache_key());
+        assert_eq!(
+            format!("{:?}", base.cache_key()),
+            "KmsClientCacheKey([redacted])"
+        );
     }
 }

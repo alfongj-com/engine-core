@@ -490,58 +490,121 @@ where
             signer: self.userop_signer.clone(),
         };
 
-        let signed_user_op = UserOpBuilder::new(builder_config)
-            .build()
-            .await
-            .map_err(|e| {
+        let signed_user_op = match UserOpBuilder::new(builder_config).build().await {
+            Ok(op) => op,
+            Err(e) => {
                 tracing::error!(error = ?e, "Error building user operation");
                 let mapped_error =
                     map_build_error(&e, smart_account.address, nonce, deployment_lock_id.clone());
-                if is_external_bundler_error_retryable(&mapped_error) {
+                if mapped_error.acquired_lock().is_none() {
+                    if let Some(lock_id) = deployment_lock_id.as_deref() {
+                        if let Err(release_err) = self
+                            .deployment_lock
+                            .release_lock_if_owner(
+                                job_data.chain_id,
+                                &smart_account.address,
+                                lock_id,
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                error = ?release_err,
+                                account = ?smart_account.address,
+                                "Failed to release deployment lock after pre-broadcast build error"
+                            );
+                        }
+                    }
+                }
+                return Err(if is_external_bundler_error_retryable(&mapped_error) {
                     mapped_error.nack(Some(Duration::from_secs(10)), RequeuePosition::Last)
                 } else {
                     mapped_error.fail()
-                }
-            })?;
+                });
+            }
+        };
 
         tracing::debug!("User operation built");
+
+        let entrypoint = job_data
+            .execution_options
+            .entrypoint_details
+            .entrypoint_address;
+        let expected_hash = match signed_user_op
+            .hash_with_custom_entrypoint(job_data.chain_id, entrypoint)
+        {
+            Ok(hash) => hash,
+            Err(error) => {
+                if let Some(lock_id) = deployment_lock_id.as_deref() {
+                    if let Err(release_err) = self
+                        .deployment_lock
+                        .release_lock_if_owner(job_data.chain_id, &smart_account.address, lock_id)
+                        .await
+                    {
+                        tracing::warn!(
+                            error = ?release_err,
+                            account = ?smart_account.address,
+                            "Failed to release deployment lock after UserOp hash error"
+                        );
+                    }
+                }
+                return Err(ExternalBundlerSendError::InternalError {
+                    message: error.to_string(),
+                }
+                .nack(Some(Duration::from_secs(60)), RequeuePosition::Last));
+            }
+        };
 
         // 9. Send to Bundler
         if let Some(journal) = engine_core::recovery::global() {
             let replay_key = format!(
                 "erc4337:{}:{:#x}:{:#x}:{}",
-                job_data.chain_id,
-                job_data
-                    .execution_options
-                    .entrypoint_details
-                    .entrypoint_address,
-                smart_account.address,
-                nonce
+                job_data.chain_id, entrypoint, smart_account.address, nonce
             );
-            journal
+            if let Err(error) = journal
                 .before_broadcast(
                     "erc4337",
                     &job_data.transaction_id,
                     &replay_key,
                     serde_json::json!({"chainId":job_data.chain_id, "sender":smart_account.address,
-                    "entrypoint":job_data.execution_options.entrypoint_details.entrypoint_address,
+                    "entrypoint":entrypoint,
                     "nonce":nonce, "userOperation":signed_user_op}),
                 )
                 .await
-                .map_err(crate::recovery::from_journal_error)
-                .map_err(|error| {
-                    crate::recovery::nack(error, Duration::from_secs(10), |error| {
-                        ExternalBundlerSendError::InternalError {
-                            message: error.to_string(),
-                        }
-                    })
-                })?;
+            {
+                if let Some(lock_id) = deployment_lock_id.as_deref() {
+                    if let Err(release_err) = self
+                        .deployment_lock
+                        .release_lock_if_owner(job_data.chain_id, &smart_account.address, lock_id)
+                        .await
+                    {
+                        tracing::warn!(
+                            error = ?release_err,
+                            account = ?smart_account.address,
+                            "Failed to release deployment lock after pre-broadcast journal error"
+                        );
+                    }
+                }
+                let error = crate::recovery::from_journal_error(error);
+                return Err(crate::recovery::nack(
+                    error,
+                    Duration::from_secs(10),
+                    |error| ExternalBundlerSendError::InternalError {
+                        message: error.to_string(),
+                    },
+                ));
+            }
         }
-        let user_op_hash = send_built_userop(
-            &chain, &smart_account, nonce, &signed_user_op,
-            job_data.execution_options.entrypoint_details.entrypoint_address,
-            deployment_lock_id.clone(), job.attempts(),
-        ).await?;
+        let user_op_hash = send_built_userop_with_hash(
+            &chain,
+            &smart_account,
+            nonce,
+            &signed_user_op,
+            entrypoint,
+            expected_hash,
+            deployment_lock_id.clone(),
+            job.attempts(),
+        )
+        .await?;
 
         tracing::debug!(userop_hash = ?user_op_hash, "User operation sent to bundler");
 
@@ -717,6 +780,7 @@ fn send_admission_nack(
 
 /// A provider error after dispatch is not proof that an operation never landed.
 /// Retrying always uses the persisted nonce; the age gate eventually parks it.
+#[cfg(test)]
 async fn send_built_userop(
     chain: &impl Chain,
     account: &DeterminedSmartAccount,
@@ -732,6 +796,23 @@ async fn send_built_userop(
             message: error.to_string(),
         })
         .map_err_nack(Some(Duration::from_secs(60)), RequeuePosition::Last)?;
+    send_built_userop_with_hash(
+        chain, account, nonce, userop, entrypoint, expected, lock_id, attempts,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_built_userop_with_hash(
+    chain: &impl Chain,
+    account: &DeterminedSmartAccount,
+    nonce: U256,
+    userop: &VersionedUserOp,
+    entrypoint: Address,
+    expected: alloy::primitives::B256,
+    lock_id: Option<String>,
+    attempts: u32,
+) -> JobResult<Bytes, ExternalBundlerSendError> {
     let returned = chain
         .bundler_client()
         .send_user_op(userop, entrypoint)

@@ -72,3 +72,21 @@ fn malformed_payer_and_signature_counts_are_rejected_without_indexing() {
     transaction.signatures.clear();
     assert!(decode_transaction_wire(&bincode_legacy::serialize(&transaction).unwrap()).is_err());
 }
+
+#[test]
+fn oversized_base64_is_rejected_before_decoding() {
+    let payer = Keypair::new();
+    let oversized = "!".repeat(MAX_TRANSACTION_BASE64_BYTES + 1);
+    let err = SolanaTransaction {
+        input: SolanaTransactionInput::new_with_serialized(oversized),
+        compute_unit_limit: None,
+        compute_unit_price: None,
+    }
+    .to_versioned_transaction(payer.pubkey(), Hash::new_unique())
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        SolanaTransactionError::DeserializationFailed { ref error }
+            if error == "Invalid Solana transaction wire bytes"
+    ));
+}

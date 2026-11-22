@@ -2,7 +2,6 @@ use alloy::{
     consensus::{EthereumTypedTransaction, TxEip4844Variant},
     dyn_abi::TypedData,
     eips::eip7702::SignedAuthorization,
-    hex,
     primitives::{Address, ChainId, U256},
     rpc::types::Authorization,
 };
@@ -12,9 +11,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::{auth::ThirdwebAuth, error::SerializableReqwestError};
-use engine_aa_types::{
-    UserOpError, VersionedUserOp, compute_user_op_v06_hash, compute_user_op_v07_hash,
-};
+use engine_aa_types::{UserOpError, VersionedUserOp};
 
 /// Authentication token for IAW operations
 pub type AuthToken = String;
@@ -206,6 +203,63 @@ impl IAWClient {
         }
     }
 
+    /// Build authentication headers for IAW service requests.
+    fn build_headers(
+        auth_token: &str,
+        thirdweb_auth: &ThirdwebAuth,
+    ) -> Result<reqwest::header::HeaderMap, IAWError> {
+        let mut headers = thirdweb_auth.to_header_map()?;
+        let mut auth_header = reqwest::header::HeaderValue::from_str(&format!(
+            "Bearer embedded-wallet-token:{auth_token}"
+        ))
+        .map_err(|_| IAWError::AuthError("Invalid auth token format".to_string()))?;
+        auth_header.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, auth_header);
+        Ok(headers)
+    }
+
+    async fn post_json<T: Serialize + ?Sized>(
+        &self,
+        endpoint: &str,
+        action: &str,
+        auth_token: &str,
+        thirdweb_auth: &ThirdwebAuth,
+        payload: &T,
+    ) -> Result<reqwest::Response, IAWError> {
+        let headers = Self::build_headers(auth_token, thirdweb_auth)?;
+        let url = format!("{}/api/v1/enclave-wallet/{endpoint}", self.base_url);
+        let response = self
+            .http_client
+            .post(&url)
+            .headers(headers)
+            .json(payload)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            return Err(IAWError::ApiError {
+                message: format!("Failed to {action} - {}", response.status()),
+            });
+        }
+
+        Ok(response)
+    }
+
+    async fn post_signature<T: Serialize + ?Sized>(
+        &self,
+        endpoint: &str,
+        action: &str,
+        auth_token: &str,
+        thirdweb_auth: &ThirdwebAuth,
+        payload: &T,
+    ) -> Result<String, IAWError> {
+        let response = self
+            .post_json(endpoint, action, auth_token, thirdweb_auth, payload)
+            .await?;
+        let signed_response: SignatureResponse = response.json().await?;
+        extract_signature(signed_response)
+    }
+
     /// Sign a message with an EOA
     pub async fn sign_message(
         &self,
@@ -216,75 +270,36 @@ impl IAWClient {
         _chain_id: Option<ChainId>,
         format: Option<MessageFormat>,
     ) -> Result<SignMessageData, IAWError> {
-        // Get ThirdwebAuth headers for billing/authentication
-        let mut headers = thirdweb_auth.to_header_map()?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MessagePayload<'a> {
+            message: &'a str,
+            is_raw: bool,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Request<'a> {
+            message_payload: MessagePayload<'a>,
+        }
 
-        // Add IAW service authentication
-        headers.insert(
-            "Authorization",
-            reqwest::header::HeaderValue::from_str(&format!(
-                "Bearer embedded-wallet-token:{auth_token}"
-            ))
-            .map_err(|_| IAWError::AuthError("Invalid auth token format".to_string()))?,
-        );
-
-        // Add content type
-        headers.insert(
-            "Content-Type",
-            reqwest::header::HeaderValue::from_static("application/json"),
-        );
-
-        // Convert MessageFormat to isRaw boolean (Hex = true, Text = false)
         let is_raw = match format.unwrap_or_default() {
             MessageFormat::Hex => true,
             MessageFormat::Text => false,
         };
-
-        // Build the request payload
-        let payload = serde_json::json!({
-            "messagePayload": {
-                "message": message,
-                "isRaw": is_raw,
-            }
-        });
-
-        // Make the request to IAW service
-        let url = format!("{}/api/v1/enclave-wallet/sign-message", self.base_url);
-        let response = self
-            .http_client
-            .post(&url)
-            .headers(headers)
-            .json(&payload)
-            .send()
+        let payload = Request {
+            message_payload: MessagePayload { message, is_raw },
+        };
+        let signature = self
+            .post_signature(
+                "sign-message",
+                "sign message",
+                auth_token,
+                thirdweb_auth,
+                &payload,
+            )
             .await?;
 
-        if !response.status().is_success() {
-            return Err(IAWError::ApiError {
-                message: format!(
-                    "Failed to sign message - {} {}",
-                    response.status(),
-                    response
-                        .status()
-                        .canonical_reason()
-                        .unwrap_or("Unknown error")
-                ),
-            });
-        }
-
-        // Parse the response
-        let signed_response: serde_json::Value = response.json().await?;
-
-        // Extract just the signature as requested
-        let signature = signed_response
-            .get("signature")
-            .and_then(|s| s.as_str())
-            .ok_or_else(|| IAWError::ApiError {
-                message: "No signature in response".to_string(),
-            })?;
-
-        Ok(SignMessageData {
-            signature: signature.to_string(),
-        })
+        Ok(SignMessageData { signature })
     }
 
     /// Sign a typed data structure with an EOA
@@ -295,64 +310,17 @@ impl IAWClient {
         typed_data: &TypedData,
         _from: Address,
     ) -> Result<SignTypedDataData, IAWError> {
-        // Get ThirdwebAuth headers for billing/authentication
-        let mut headers = thirdweb_auth.to_header_map()?;
-
-        // Add IAW service authentication
-        headers.insert(
-            "Authorization",
-            reqwest::header::HeaderValue::from_str(&format!(
-                "Bearer embedded-wallet-token:{auth_token}"
-            ))
-            .map_err(|_| IAWError::AuthError("Invalid auth token format".to_string()))?,
-        );
-
-        // Add content type
-        headers.insert(
-            "Content-Type",
-            reqwest::header::HeaderValue::from_static("application/json"),
-        );
-
-        // Build the request payload
-        let payload = serde_json::json!(typed_data);
-
-        // Make the request to IAW service
-        let url = format!("{}/api/v1/enclave-wallet/sign-typed-data", self.base_url);
-        let response = self
-            .http_client
-            .post(&url)
-            .headers(headers)
-            .json(&payload)
-            .send()
+        let signature = self
+            .post_signature(
+                "sign-typed-data",
+                "sign typed data",
+                auth_token,
+                thirdweb_auth,
+                typed_data,
+            )
             .await?;
 
-        if !response.status().is_success() {
-            return Err(IAWError::ApiError {
-                message: format!(
-                    "Failed to sign typed data - {} {}",
-                    response.status(),
-                    response
-                        .status()
-                        .canonical_reason()
-                        .unwrap_or("Unknown error")
-                ),
-            });
-        }
-
-        // Parse the response
-        let signed_response: serde_json::Value = response.json().await?;
-
-        // Extract just the signature as requested
-        let signature = signed_response
-            .get("signature")
-            .and_then(|s| s.as_str())
-            .ok_or_else(|| IAWError::ApiError {
-                message: "No signature in response".to_string(),
-            })?;
-
-        Ok(SignTypedDataData {
-            signature: signature.to_string(),
-        })
+        Ok(SignTypedDataData { signature })
     }
 
     /// Sign a transaction with an EOA
@@ -362,66 +330,26 @@ impl IAWClient {
         thirdweb_auth: &ThirdwebAuth,
         transaction: &EthereumTypedTransaction<TxEip4844Variant>,
     ) -> Result<SignTransactionData, IAWError> {
-        // Get ThirdwebAuth headers for billing/authentication
-        let mut headers = thirdweb_auth.to_header_map()?;
-
-        // Add IAW service authentication
-        headers.insert(
-            "Authorization",
-            reqwest::header::HeaderValue::from_str(&format!(
-                "Bearer embedded-wallet-token:{auth_token}"
-            ))
-            .map_err(|_| IAWError::AuthError("Invalid auth token format".to_string()))?,
-        );
-
-        // Add content type
-        headers.insert(
-            "Content-Type",
-            reqwest::header::HeaderValue::from_static("application/json"),
-        );
-
-        // Build the request payload
-        let payload = serde_json::json!({
-            "transactionPayload": transaction,
-        });
-
-        // Make the request to IAW service
-        let url = format!("{}/api/v1/enclave-wallet/sign-transaction", self.base_url);
-        let response = self
-            .http_client
-            .post(&url)
-            .headers(headers)
-            .json(&payload)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            return Err(IAWError::ApiError {
-                message: format!(
-                    "Failed to sign transaction - {} {}",
-                    response.status(),
-                    response
-                        .status()
-                        .canonical_reason()
-                        .unwrap_or("Unknown error")
-                ),
-            });
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Request<'a> {
+            transaction_payload: &'a EthereumTypedTransaction<TxEip4844Variant>,
         }
 
-        // Parse the response
-        let signed_response: serde_json::Value = response.json().await?;
+        let payload = Request {
+            transaction_payload: transaction,
+        };
+        let signature = self
+            .post_signature(
+                "sign-transaction",
+                "sign transaction",
+                auth_token,
+                thirdweb_auth,
+                &payload,
+            )
+            .await?;
 
-        // Extract just the signature as requested
-        let signature = signed_response
-            .get("signature")
-            .and_then(|s| s.as_str())
-            .ok_or_else(|| IAWError::ApiError {
-                message: "No signature in response".to_string(),
-            })?;
-
-        Ok(SignTransactionData {
-            signature: signature.to_string(),
-        })
+        Ok(SignTransactionData { signature })
     }
 
     /// Sign an authorization with an EOA
@@ -432,64 +360,35 @@ impl IAWClient {
         _from: Address,
         authorization: &Authorization,
     ) -> Result<SignAuthorizationData, IAWError> {
-        // Get ThirdwebAuth headers for billing/authentication
-        let mut headers = thirdweb_auth.to_header_map()?;
-
-        // Add IAW service authentication
-        headers.insert(
-            "Authorization",
-            reqwest::header::HeaderValue::from_str(&format!(
-                "Bearer embedded-wallet-token:{auth_token}"
-            ))
-            .map_err(|_| IAWError::AuthError("Invalid auth token format".to_string()))?,
-        );
-
-        // Add content type
-        headers.insert(
-            "Content-Type",
-            reqwest::header::HeaderValue::from_static("application/json"),
-        );
-
-        // Build the request payload
-        let payload = serde_json::json!({
-            "address": authorization.address,
-            "chainId": authorization.chain_id,
-            "nonce": authorization.nonce.to_string(),
-        });
-
-        // Make the request to IAW service
-        let url = format!("{}/api/v1/enclave-wallet/sign-authorization", self.base_url);
-        let response = self
-            .http_client
-            .post(&url)
-            .headers(headers)
-            .json(&payload)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            return Err(IAWError::ApiError {
-                message: format!(
-                    "Failed to sign authorization - {} {}",
-                    response.status(),
-                    response
-                        .status()
-                        .canonical_reason()
-                        .unwrap_or("Unknown error")
-                ),
-            });
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Request {
+            address: Address,
+            chain_id: U256,
+            nonce: String,
         }
 
-        // Parse the response
-        let signed_response: serde_json::Value = response.json().await?;
+        let payload = Request {
+            address: authorization.address,
+            chain_id: authorization.chain_id,
+            nonce: authorization.nonce.to_string(),
+        };
+        let response = self
+            .post_json(
+                "sign-authorization",
+                "sign authorization",
+                auth_token,
+                thirdweb_auth,
+                &payload,
+            )
+            .await?;
 
-        // Parse the API response into our custom type
-        let api_response: SignAuthorizationApiResponse = serde_json::from_value(signed_response)
-            .map_err(|e| IAWError::SerializationError {
+        let body = response.bytes().await?;
+        let api_response: SignAuthorizationApiResponse =
+            serde_json::from_slice(&body).map_err(|e| IAWError::SerializationError {
                 message: format!("Failed to parse sign authorization response: {e}"),
             })?;
 
-        // Convert to SignedAuthorization
         let signed_authorization = api_response.into_signed_authorization()?;
 
         Ok(SignAuthorizationData {
@@ -507,78 +406,105 @@ impl IAWClient {
         _from: Address,
         chain_id: ChainId,
     ) -> Result<SignUserOpData, IAWError> {
-        // Compute the userop hash based on version
-        let hash = match &userop {
-            VersionedUserOp::V0_6(op) => compute_user_op_v06_hash(op, entrypoint, chain_id)?,
-            VersionedUserOp::V0_7(op) => compute_user_op_v07_hash(op, entrypoint, chain_id)?,
-        };
-
-        let userop_hash = format!("0x{}", hex::encode(hash.as_slice()));
-        tracing::info!("Computed userop hash: {}", userop_hash);
-        // Get ThirdwebAuth headers for billing/authentication
-        let mut headers = thirdweb_auth.to_header_map()?;
-
-        // Add IAW service authentication
-        headers.insert(
-            "Authorization",
-            reqwest::header::HeaderValue::from_str(&format!(
-                "Bearer embedded-wallet-token:{auth_token}"
-            ))
-            .map_err(|_| IAWError::AuthError("Invalid auth token format".to_string()))?,
-        );
-
-        // Add content type
-        headers.insert(
-            "Content-Type",
-            reqwest::header::HeaderValue::from_static("application/json"),
-        );
-
-        // Build the request payload - sign as hex message
-        let payload = serde_json::json!({
-            "messagePayload": {
-                "message": userop_hash,
-                "isRaw": true,
-                "chainId": chain_id,
-                "originalMessage": serde_json::to_string(&userop).map_err(|e| IAWError::SerializationError { message: e.to_string() })?,
-            }
-        });
-
-        // Make the request to IAW service with explicit timeout
-        let url = format!("{}/api/v1/enclave-wallet/sign-message", self.base_url);
-        let response = self
-            .http_client
-            .post(&url)
-            .headers(headers)
-            .json(&payload)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            return Err(IAWError::ApiError {
-                message: format!(
-                    "Failed to sign userop - {} {}",
-                    response.status(),
-                    response
-                        .status()
-                        .canonical_reason()
-                        .unwrap_or("Unknown error")
-                ),
-            });
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct UserOpMessagePayload<'a> {
+            message: &'a str,
+            is_raw: bool,
+            chain_id: ChainId,
+            original_message: String,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Request<'a> {
+            message_payload: UserOpMessagePayload<'a>,
         }
 
-        // Parse the response
-        let signed_response: serde_json::Value = response.json().await?;
+        let hash = userop.hash_with_custom_entrypoint(chain_id, entrypoint)?;
+        let userop_hash = format!("{hash:#x}");
+        tracing::info!("Computed userop hash: {}", userop_hash);
 
-        // Extract just the signature as requested
-        let signature = signed_response
-            .get("signature")
-            .and_then(|s| s.as_str())
-            .ok_or_else(|| IAWError::ApiError {
-                message: "No signature in response".to_string(),
-            })?;
+        let payload = Request {
+            message_payload: UserOpMessagePayload {
+                message: &userop_hash,
+                is_raw: true,
+                chain_id,
+                original_message: serde_json::to_string(&userop).map_err(|e| {
+                    IAWError::SerializationError {
+                        message: e.to_string(),
+                    }
+                })?,
+            },
+        };
+        let signature = self
+            .post_signature(
+                "sign-message",
+                "sign userop",
+                &auth_token,
+                &thirdweb_auth,
+                &payload,
+            )
+            .await?;
 
-        Ok(SignUserOpData {
-            signature: signature.to_string(),
+        Ok(SignUserOpData { signature })
+    }
+}
+
+#[derive(Deserialize)]
+struct SignatureResponse {
+    signature: Option<serde_json::Value>,
+}
+
+fn extract_signature(response: SignatureResponse) -> Result<String, IAWError> {
+    response
+        .signature
+        .and_then(|v| match v {
+            serde_json::Value::String(s) => Some(s),
+            _ => None,
         })
+        .ok_or_else(|| IAWError::ApiError {
+            message: "No signature in response".to_string(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_headers_marks_authorization_sensitive() {
+        let headers = IAWClient::build_headers(
+            "my-wallet-token",
+            &ThirdwebAuth::SecretKey("my-secret".into()),
+        )
+        .unwrap();
+        let auth = headers
+            .get(reqwest::header::AUTHORIZATION)
+            .expect("Authorization header should be set");
+        assert_eq!(
+            auth.to_str().unwrap(),
+            "Bearer embedded-wallet-token:my-wallet-token"
+        );
+        assert!(auth.is_sensitive());
+    }
+
+    #[test]
+    fn extract_signature_maps_non_string_and_missing_values_to_api_error() {
+        let valid: SignatureResponse =
+            serde_json::from_str(r#"{"signature":"0xdeadbeef"}"#).unwrap();
+        assert_eq!(extract_signature(valid).unwrap(), "0xdeadbeef");
+
+        for body in [
+            r#"{"signature":123}"#,
+            r#"{"signature":null}"#,
+            r#"{"signature":{}}"#,
+            r#"{}"#,
+        ] {
+            let parsed: SignatureResponse = serde_json::from_str(body).unwrap();
+            assert!(
+                matches!(extract_signature(parsed), Err(IAWError::ApiError { .. })),
+                "expected ApiError for body {body}"
+            );
+        }
     }
 }
