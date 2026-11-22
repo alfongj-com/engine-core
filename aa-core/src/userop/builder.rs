@@ -45,31 +45,69 @@ impl<'a, C: Chain> UserOpBuilder<'a, C> {
     }
 
     pub async fn build(self) -> Result<VersionedUserOp, EngineError> {
-        if !matches!(self.config.credential, SigningCredential::Iaw { .. }) {
+        let UserOpBuilderConfig {
+            account_address,
+            signer_address,
+            entrypoint_and_factory,
+            call_gas_limit,
+            call_data,
+            init_call_data,
+            is_deployed,
+            nonce,
+            credential,
+            chain,
+            signer,
+        } = self.config;
+
+        if !matches!(credential, SigningCredential::Iaw { .. }) {
             validate_local_account_profile(
-                &self.config.entrypoint_and_factory,
-                self.config.account_address,
-                self.config.signer_address,
-                &self.config.init_call_data,
+                &entrypoint_and_factory,
+                account_address,
+                signer_address,
+                &init_call_data,
             )?;
         }
-        let mut userop = match self.config.entrypoint_and_factory.version {
-            EntrypointVersion::V0_6 => UserOpBuilderV0_6::new(&self.config).build().await?,
-            EntrypointVersion::V0_7 => UserOpBuilderV0_7::new(&self.config).build().await?,
+        let mut userop = match entrypoint_and_factory.version {
+            EntrypointVersion::V0_6 => {
+                UserOpBuilderV0_6::new(
+                    account_address,
+                    &entrypoint_and_factory,
+                    call_gas_limit,
+                    call_data,
+                    init_call_data,
+                    is_deployed,
+                    nonce,
+                    chain,
+                )
+                .build()
+                .await?
+            }
+            EntrypointVersion::V0_7 => {
+                UserOpBuilderV0_7::new(
+                    account_address,
+                    &entrypoint_and_factory,
+                    call_gas_limit,
+                    call_data,
+                    init_call_data,
+                    is_deployed,
+                    nonce,
+                    chain,
+                )
+                .build()
+                .await?
+            }
         };
 
         tracing::debug!("UserOp built, proceeding with signing");
 
-        let signature = self
-            .config
-            .signer
+        let signature = signer
             .sign(UserOpSignerParams {
-                credentials: self.config.credential.clone(),
-                entrypoint: self.config.entrypoint_and_factory.entrypoint_address,
-                factory_address: self.config.entrypoint_and_factory.factory_address,
+                credentials: credential,
+                entrypoint: entrypoint_and_factory.entrypoint_address,
+                factory_address: entrypoint_and_factory.factory_address,
                 userop: userop.clone(),
-                signer_address: self.config.signer_address,
-                chain_id: self.config.chain.chain_id(),
+                signer_address,
+                chain_id: chain.chain_id(),
             })
             .await?;
 
@@ -198,26 +236,32 @@ struct UserOpBuilderV0_6<'a, C: Chain> {
 }
 
 impl<'a, C: Chain> UserOpBuilderV0_6<'a, C> {
-    pub fn new(config: &UserOpBuilderConfig<'a, C>) -> Self {
-        let initcode: Bytes = if config.is_deployed {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        account_address: Address,
+        entrypoint_and_factory: &EntrypointAndFactoryDetails,
+        call_gas_limit: Option<U256>,
+        call_data: Bytes,
+        init_call_data: Vec<u8>,
+        is_deployed: bool,
+        nonce: U256,
+        chain: &'a C,
+    ) -> Self {
+        let initcode: Bytes = if is_deployed {
             Bytes::default()
         } else {
-            let mut initcode: Vec<u8> = config
-                .entrypoint_and_factory
-                .factory_address
-                .into_array()
-                .to_vec();
-
-            initcode.extend_from_slice(config.init_call_data.as_slice());
+            let mut initcode = Vec::with_capacity(20 + init_call_data.len());
+            initcode.extend_from_slice(entrypoint_and_factory.factory_address.as_slice());
+            initcode.extend_from_slice(&init_call_data);
             Bytes::from(initcode)
         };
         Self {
             userop: UserOperation {
-                sender: config.account_address,
-                nonce: config.nonce,
+                sender: account_address,
+                nonce,
                 init_code: initcode,
-                call_data: config.call_data.clone(),
-                call_gas_limit: config.call_gas_limit.unwrap_or(U256::ZERO),
+                call_data,
+                call_gas_limit: call_gas_limit.unwrap_or(U256::ZERO),
                 verification_gas_limit: U256::ZERO,
                 pre_verification_gas: U256::ZERO,
                 max_fee_per_gas: U256::ZERO,
@@ -225,8 +269,8 @@ impl<'a, C: Chain> UserOpBuilderV0_6<'a, C> {
                 paymaster_and_data: Bytes::default(),
                 signature: Bytes::from(DUMMY_SIGNATURE),
             },
-            entrypoint: config.entrypoint_and_factory.entrypoint_address,
-            chain: config.chain,
+            entrypoint: entrypoint_and_factory.entrypoint_address,
+            chain,
         }
     }
 
@@ -308,12 +352,22 @@ struct UserOpBuilderV0_7<'a, C: Chain> {
 }
 
 impl<'a, C: Chain> UserOpBuilderV0_7<'a, C> {
-    pub fn new(config: &UserOpBuilderConfig<'a, C>) -> Self {
-        let (factory, factory_data) = if !config.is_deployed {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        account_address: Address,
+        entrypoint_and_factory: &EntrypointAndFactoryDetails,
+        call_gas_limit: Option<U256>,
+        call_data: Bytes,
+        init_call_data: Vec<u8>,
+        is_deployed: bool,
+        nonce: U256,
+        chain: &'a C,
+    ) -> Self {
+        let (factory, factory_data) = if !is_deployed {
             // If not deployed, set factory and factory data
             (
-                Some(config.entrypoint_and_factory.factory_address),
-                Some(Bytes::from(config.init_call_data.clone())),
+                Some(entrypoint_and_factory.factory_address),
+                Some(Bytes::from(init_call_data)),
             )
         } else {
             // If deployed, use None for factory and empty bytes for factory data
@@ -322,12 +376,12 @@ impl<'a, C: Chain> UserOpBuilderV0_7<'a, C> {
 
         Self {
             userop: PackedUserOperation {
-                sender: config.account_address,
-                nonce: config.nonce,
+                sender: account_address,
+                nonce,
                 factory,
                 factory_data,
-                call_data: config.call_data.clone(),
-                call_gas_limit: config.call_gas_limit.unwrap_or(U256::ZERO),
+                call_data,
+                call_gas_limit: call_gas_limit.unwrap_or(U256::ZERO),
                 verification_gas_limit: U256::ZERO,
                 pre_verification_gas: U256::ZERO,
                 max_fee_per_gas: U256::ZERO,
@@ -338,8 +392,8 @@ impl<'a, C: Chain> UserOpBuilderV0_7<'a, C> {
                 paymaster_post_op_gas_limit: None,
                 signature: Bytes::from(DUMMY_SIGNATURE),
             },
-            entrypoint: config.entrypoint_and_factory.entrypoint_address,
-            chain: config.chain,
+            entrypoint: entrypoint_and_factory.entrypoint_address,
+            chain,
         }
     }
 

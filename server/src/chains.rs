@@ -5,7 +5,7 @@ use engine_core::{
 };
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Mutex,
+    sync::RwLock,
     time::Duration,
 };
 
@@ -24,7 +24,7 @@ pub struct ThirdwebChainService {
     thirdweb: ThirdwebConfig,
     rpc: EvmRpcConfig,
     configured: HashMap<u64, ThirdwebChain>,
-    fallback: Mutex<ChainCache>,
+    fallback: RwLock<ChainCache>,
 }
 
 impl ThirdwebChainService {
@@ -38,7 +38,7 @@ impl ThirdwebChainService {
             thirdweb: thirdweb.clone(),
             rpc: rpc.clone(),
             configured: HashMap::new(),
-            fallback: Mutex::default(),
+            fallback: RwLock::default(),
         };
         for (id, endpoint) in &rpc.endpoints {
             let chain_id = id.parse::<u64>().ok().filter(|id| *id > 0).ok_or_else(|| {
@@ -83,20 +83,31 @@ impl ChainService for ThirdwebChainService {
         if let Some(chain) = self.configured.get(&chain_id) {
             return Ok(chain.clone());
         }
-        let mut cache = self
-            .fallback
-            .lock()
-            .map_err(|_| EngineError::InternalError {
-                message: "RPC provider cache unavailable".into(),
-            })?;
-        if let Some(chain) = cache.chains.get(&chain_id) {
-            return Ok(chain.clone());
+        {
+            let cache = self
+                .fallback
+                .read()
+                .map_err(|_| EngineError::InternalError {
+                    message: "RPC provider cache unavailable".into(),
+                })?;
+            if let Some(chain) = cache.chains.get(&chain_id) {
+                return Ok(chain.clone());
+            }
         }
         let chain = self.chain_config(chain_id).to_chain_with_rpc(
             None,
             Duration::from_millis(self.rpc.request_timeout_ms),
             Duration::from_millis(self.rpc.connect_timeout_ms),
         )?;
+        let mut cache = self
+            .fallback
+            .write()
+            .map_err(|_| EngineError::InternalError {
+                message: "RPC provider cache unavailable".into(),
+            })?;
+        if let Some(existing) = cache.chains.get(&chain_id) {
+            return Ok(existing.clone());
+        }
         if cache.chains.len() >= FALLBACK_CACHE_CAPACITY {
             if let Some(oldest) = cache.order.pop_front() {
                 cache.chains.remove(&oldest);

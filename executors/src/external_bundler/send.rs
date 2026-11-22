@@ -33,6 +33,7 @@ use crate::{
         calculate_duration_seconds_from_twmq, current_timestamp_ms,
         record_transaction_queued_to_sent,
     },
+    retry::{is_build_error_retryable, is_retryable_rpc_error},
     transaction_registry::TransactionRegistry,
     webhook::{
         WebhookJobHandler,
@@ -915,78 +916,6 @@ fn map_bundler_error(
         inner_error: Some(engine_error),
         had_deployment_lock: deployment_lock_id.is_some(),
         deployment_lock_id,
-    }
-}
-
-// fn is_http_error_code(kind: &engine_core::error::RpcErrorKind, error_code: u16) -> bool {
-//     matches!(kind, engine_core::error::RpcErrorKind::TransportHttpError { status, .. } if *status == error_code)
-// }
-
-/// Determines if an error should be retried based on its type and content
-fn is_build_error_retryable(e: &EngineError) -> bool {
-    match e {
-        // Standard RPC errors - don't retry client errors (4xx)
-        EngineError::RpcError { kind, .. } => !is_client_error(kind),
-
-        // Paymaster and Bundler errors - more restrictive retry policy
-        EngineError::PaymasterError { kind, .. } | EngineError::BundlerError { kind, .. } => {
-            is_retryable_rpc_error(kind)
-        }
-
-        // All other errors are not retryable by default
-        _ => false,
-    }
-}
-
-/// Check if an RPC error represents a client error (4xx) that shouldn't be retried
-fn is_client_error(kind: &RpcErrorKind) -> bool {
-    match kind {
-        RpcErrorKind::TransportHttpError { status, .. } if *status >= 400 && *status < 500 => true,
-        RpcErrorKind::UnsupportedFeature { .. } => true,
-        _ => false,
-    }
-}
-
-/// Determine if an RPC error from paymaster/bundler should be retried
-fn is_retryable_rpc_error(kind: &RpcErrorKind) -> bool {
-    match kind {
-        // Don't retry client errors (4xx)
-        RpcErrorKind::TransportHttpError { status, .. } if *status >= 400 && *status < 500 => false,
-
-        // Don't retry 500 errors that contain revert data (contract reverts)
-        RpcErrorKind::TransportHttpError { status: 500, body } => !contains_revert_data(body),
-
-        // Don't retry specific JSON-RPC error codes
-        RpcErrorKind::ErrorResp(resp) if is_non_retryable_rpc_code(resp.code) => false,
-
-        // Retry other errors (network issues, temporary server errors, etc.)
-        _ => true,
-    }
-}
-
-/// Check if the error body contains revert data indicating a contract revert
-fn contains_revert_data(body: &str) -> bool {
-    // Common revert selectors that indicate contract execution failures
-    const REVERT_SELECTORS: &[&str] = &[
-        "0x08c379a0", // Error(string)
-        "0x4e487b71", // Panic(uint256)
-    ];
-
-    // Check if body contains any revert selectors
-    REVERT_SELECTORS.iter().any(|selector| body.contains(selector)) ||
-    // Also check for common revert-related keywords
-    body.contains("reverted during simulation") ||
-    body.contains("execution reverted") ||
-    body.contains("UserOperation reverted")
-}
-
-/// Check if an RPC error code should not be retried
-fn is_non_retryable_rpc_code(code: i64) -> bool {
-    match code {
-        -32000 => true, // Invalid input / execution error
-        -32001 => true, // Chain does not exist / invalid chain
-        -32603 => true, // Internal error (often indicates invalid params)
-        _ => false,
     }
 }
 

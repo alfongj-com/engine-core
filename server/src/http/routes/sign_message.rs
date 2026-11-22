@@ -3,12 +3,11 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Json},
 };
-use engine_aa_core::signer::SmartAccountSignerBuilder;
+use engine_aa_core::signer::SmartAccountSigner;
 use engine_core::signer::MessageFormat;
 use engine_core::{
-    chain::ChainService,
+    chain::ThirdwebChain,
     credentials::SigningCredential,
-    error::EngineError,
     signer::{AccountSigner, SigningOptions},
 };
 use schemars::JsonSchema;
@@ -17,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::http::{
     error::ApiEngineError,
     extractors::{EngineJson, SigningCredentialsExtractor},
+    routes::build_smart_account_signer,
     server::EngineServerState,
     types::{BatchResultItem, BatchResults},
 };
@@ -89,83 +89,73 @@ pub async fn sign_message(
     EngineJson(request): EngineJson<SignMessageRequest>,
 ) -> Result<impl IntoResponse, ApiEngineError> {
     crate::batch::validate_size(request.params.len())?;
-    // Process a bounded batch in input order
-    let sign_futures = request.params.iter().map(|message_input| {
-        sign_single_message(
-            &state,
-            &signing_credential,
-            &request.signing_options,
-            message_input,
-        )
-    });
 
-    let results: Vec<BatchResultItem<SignResultData>> =
-        crate::batch::collect(sign_futures.collect()).await;
+    if request.params.is_empty() {
+        return Ok((StatusCode::OK, Json(BatchResults { result: Vec::new() })));
+    }
+
+    let results: Vec<BatchResultItem<SignResultData>> = match &request.signing_options {
+        SigningOptions::Eoa(eoa_options) => {
+            let sign_futures = request.params.iter().map(|message_input| {
+                sign_single_eoa_message(&state, &signing_credential, eoa_options, message_input)
+            });
+            crate::batch::collect(sign_futures.collect()).await
+        }
+        SigningOptions::ERC4337(smart_account_options) => {
+            match build_smart_account_signer(&state, &signing_credential, smart_account_options)
+                .await
+            {
+                Ok(smart_signer) => {
+                    let sign_futures = request.params.iter().map(|message_input| {
+                        sign_single_smart_account_message(&smart_signer, message_input)
+                    });
+                    crate::batch::collect(sign_futures.collect()).await
+                }
+                Err(error) => (0..request.params.len())
+                    .map(|_| BatchResultItem::failure(error.clone()))
+                    .collect(),
+            }
+        }
+    };
 
     Ok((StatusCode::OK, Json(BatchResults { result: results })))
 }
 
 // ===== HELPER FUNCTIONS =====
 
-async fn sign_single_message(
+async fn sign_single_eoa_message(
     state: &EngineServerState,
     signing_credential: &SigningCredential,
-    signing_options: &SigningOptions,
+    eoa_options: &engine_core::signer::EoaSigningOptions,
     message_input: &MessageInput,
 ) -> BatchResultItem<SignResultData> {
-    let result = match signing_options {
-        SigningOptions::Eoa(eoa_options) => {
-            // Direct EOA signing
-            state
-                .eoa_signer
-                .sign_message(
-                    eoa_options.clone(),
-                    &message_input.message,
-                    message_input.format,
-                    signing_credential,
-                )
-                .await
-        }
-        SigningOptions::ERC4337(smart_account_options) => {
-            if state.chains.is_configured(smart_account_options.chain_id)
-                && !matches!(signing_credential, SigningCredential::Environment { .. })
-            {
-                return BatchResultItem::failure(EngineError::ValidationError {
-                    message: "Configured RPC access requires the authenticated environment signer"
-                        .into(),
-                });
-            }
-            // Smart account signing via builder
-            match state.chains.get_chain(smart_account_options.chain_id) {
-                Ok(chain) => {
-                    match SmartAccountSignerBuilder::new(
-                        state.eoa_signer.clone(),
-                        signing_credential.clone(),
-                        smart_account_options.clone(),
-                        chain,
-                    )
-                    .build()
-                    .await
-                    {
-                        Ok(smart_signer) => {
-                            smart_signer
-                                .sign_message(&message_input.message, message_input.format)
-                                .await
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(e) => Err(EngineError::ValidationError {
-                    message: format!(
-                        "Failed to get chain {}: {}",
-                        smart_account_options.chain_id, e
-                    ),
-                }),
-            }
-        }
-    };
+    let result = state
+        .eoa_signer
+        .sign_message(
+            eoa_options.clone(),
+            &message_input.message,
+            message_input.format,
+            signing_credential,
+        )
+        .await;
 
     match result {
+        Ok(signature) => BatchResultItem::success(SignResultData {
+            signature,
+            signed_data: message_input.message.clone(),
+        }),
+        Err(e) => BatchResultItem::failure(e),
+    }
+}
+
+async fn sign_single_smart_account_message(
+    smart_signer: &SmartAccountSigner<ThirdwebChain>,
+    message_input: &MessageInput,
+) -> BatchResultItem<SignResultData> {
+    match smart_signer
+        .sign_message(&message_input.message, message_input.format)
+        .await
+    {
         Ok(signature) => BatchResultItem::success(SignResultData {
             signature,
             signed_data: message_input.message.clone(),

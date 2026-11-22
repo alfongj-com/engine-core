@@ -1,14 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
-use engine_core::{
-    credentials::KmsClientCache,
-    signer::{EoaSigner, SolanaSigner},
-    userop::UserOpSigner,
-};
+use engine_core::{credentials::KmsClientCache, signer::EoaSigner, userop::UserOpSigner};
 use engine_executors::{
     eoa::authorization_cache::EoaAuthorizationCache,
     metrics::{ExecutorMetrics, initialize_metrics},
-    solana_executor::rpc_cache::{SolanaRpcCache, SolanaRpcUrls},
 };
 use thirdweb_core::{abi::ThirdwebAbiServiceBuilder, auth::ThirdwebAuth, iaw::IAWClient};
 use thirdweb_engine::{
@@ -141,8 +136,7 @@ async fn main() -> anyhow::Result<()> {
     let signer = Arc::new(UserOpSigner {
         iaw_client: iaw_client.clone(),
     });
-    let eoa_signer = Arc::new(EoaSigner::new(iaw_client.clone()));
-    let solana_signer = Arc::new(SolanaSigner::new(iaw_client));
+    let eoa_signer = Arc::new(EoaSigner::new(iaw_client));
     let redis_client = twmq::redis::Client::open(config.redis.url.as_str())?;
 
     let authorization_cache = EoaAuthorizationCache::new(
@@ -152,18 +146,6 @@ async fn main() -> anyhow::Result<()> {
             .time_to_idle(Duration::from_secs(60))
             .build(),
     );
-
-    // Create Solana RPC cache with configured URLs
-    let solana_rpc_urls = SolanaRpcUrls {
-        devnet: config.solana.devnet.http_url.clone(),
-        mainnet: config.solana.mainnet.http_url.clone(),
-        local: config.solana.local.http_url.clone(),
-    };
-    let solana_rpc_cache = Arc::new(SolanaRpcCache::new_with_status_batching(
-        solana_rpc_urls,
-        config.solana.status_batching_enabled,
-    ));
-    tracing::info!("Solana RPC cache initialized");
 
     let queue_manager = QueueManager::new(
         redis_client.clone(),
@@ -225,8 +207,16 @@ async fn main() -> anyhow::Result<()> {
     let mut server = EngineServer::new(EngineServerState {
         userop_signer: signer.clone(),
         eoa_signer: eoa_signer.clone(),
-        solana_signer: solana_signer.clone(),
-        solana_rpc_cache: solana_rpc_cache.clone(),
+        solana_signer: queue_manager
+            .solana_executor_queue
+            .handler
+            .solana_signer
+            .clone(),
+        solana_rpc_cache: queue_manager
+            .solana_executor_queue
+            .handler
+            .rpc_cache
+            .clone(),
         abi_service: Arc::new(abi_service),
         chains,
         execution_router: Arc::new(execution_router),

@@ -249,7 +249,7 @@ pub async fn read_contract(
         contract_read.prepare_call_with_error_tracking(
             &state.abi_service,
             chain.chain_id(),
-            auth.clone(),
+            auth.as_ref(),
         )
     });
 

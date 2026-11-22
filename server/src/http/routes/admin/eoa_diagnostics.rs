@@ -158,68 +158,58 @@ pub async fn get_eoa_state(
     State(state): State<EngineServerState>,
     Path(eoa_chain): Path<String>,
 ) -> Result<impl IntoResponse, ApiEngineError> {
-    let (eoa, chain_id) = parse_eoa_chain(&eoa_chain)?;
-    let eoa_address: Address = eoa.parse().map_err(|_| {
-        ApiEngineError(engine_core::error::EngineError::ValidationError {
-            message: "Invalid EOA address format".to_string(),
-        })
-    })?;
+    let (eoa_address, chain_id, store) = eoa_store_from_path(&state, &eoa_chain)?;
 
-    // Get Redis connection from the EOA executor queue
-    let eoa_queue = &state.queue_manager.eoa_executor_queue;
-    let redis_conn = eoa_queue.redis.clone();
+    // Fetch all independent EOA state fields concurrently.
+    let (
+        cached_nonce,
+        optimistic_nonce,
+        pending_count,
+        submitted_count,
+        borrowed_count,
+        recycled_nonces,
+        health,
+        manual_reset_scheduled,
+    ) = tokio::join!(
+        store.get_cached_transaction_count(),
+        store.get_optimistic_transaction_count(),
+        store.get_pending_transactions_count(),
+        store.get_submitted_transactions_count(),
+        store.get_borrowed_transactions_count(),
+        store.get_recycled_nonces(),
+        store.get_eoa_health(),
+        store.is_manual_reset_scheduled(),
+    );
 
-    // Get namespace from the config
-    let namespace = state
-        .queue_manager
-        .eoa_executor_queue
-        .handler
-        .namespace
-        .clone();
-    let ttl = state
-        .queue_manager
-        .eoa_executor_queue
-        .handler
-        .completed_transaction_ttl_seconds;
-    let store = EoaExecutorStore::new(redis_conn, namespace, eoa_address, chain_id, ttl);
-
-    // Get all the state information using store methods
-    let cached_nonce = store.get_cached_transaction_count().await.ok();
-    let optimistic_nonce = store.get_optimistic_transaction_count().await.ok();
-    let pending_count = store.get_pending_transactions_count().await.map_err(|e| {
+    let cached_nonce = cached_nonce.ok();
+    let optimistic_nonce = optimistic_nonce.ok();
+    let pending_count = pending_count.map_err(|e| {
         ApiEngineError(engine_core::error::EngineError::InternalError {
             message: format!("Failed to get pending count: {e}"),
         })
     })?;
-    let submitted_count = store
-        .get_submitted_transactions_count()
-        .await
-        .map_err(|e| {
-            ApiEngineError(engine_core::error::EngineError::InternalError {
-                message: format!("Failed to get submitted count: {e}"),
-            })
-        })?;
-    let borrowed_count = store.get_borrowed_transactions_count().await.map_err(|e| {
+    let submitted_count = submitted_count.map_err(|e| {
+        ApiEngineError(engine_core::error::EngineError::InternalError {
+            message: format!("Failed to get submitted count: {e}"),
+        })
+    })?;
+    let borrowed_count = borrowed_count.map_err(|e| {
         ApiEngineError(engine_core::error::EngineError::InternalError {
             message: format!("Failed to get borrowed count: {e}"),
         })
     })?;
-
-    // Get recycled nonces using store methods
-    let recycled_nonces = store.get_recycled_nonces().await.map_err(|e| {
+    let recycled_nonces = recycled_nonces.map_err(|e| {
         ApiEngineError(engine_core::error::EngineError::InternalError {
             message: format!("Failed to get recycled nonces: {e}"),
         })
     })?;
     let recycled_nonces_count = recycled_nonces.len() as u64;
-
-    let health = store.get_eoa_health().await.map_err(|e| {
+    let health = health.map_err(|e| {
         ApiEngineError(engine_core::error::EngineError::InternalError {
             message: format!("Failed to get EOA health: {e}"),
         })
     })?;
-
-    let manual_reset_scheduled = store.is_manual_reset_scheduled().await.map_err(|e| {
+    let manual_reset_scheduled = manual_reset_scheduled.map_err(|e| {
         ApiEngineError(engine_core::error::EngineError::InternalError {
             message: format!("Failed to check if manual reset is scheduled: {e}"),
         })
@@ -252,41 +242,23 @@ pub async fn get_transaction_detail(
     State(state): State<EngineServerState>,
     Path((eoa_chain, transaction_id)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiEngineError> {
-    let (eoa, chain_id) = parse_eoa_chain(&eoa_chain)?;
-    let eoa_address: Address = eoa.parse().map_err(|_| {
-        ApiEngineError(engine_core::error::EngineError::ValidationError {
-            message: "Invalid EOA address format".to_string(),
+    let (_, _, store) = eoa_store_from_path(&state, &eoa_chain)?;
+
+    let (transaction_data, attempts_count) = tokio::join!(
+        store.get_transaction_data(&transaction_id),
+        store.get_transaction_attempts_count(&transaction_id),
+    );
+
+    let transaction_data = transaction_data.map_err(|e| {
+        ApiEngineError(engine_core::error::EngineError::InternalError {
+            message: format!("Failed to get transaction data: {e}"),
         })
     })?;
-
-    // Get Redis connection from the EOA executor queue
-    let eoa_queue = &state.queue_manager.eoa_executor_queue;
-    let redis_conn = eoa_queue.handler.redis.clone();
-
-    // Get namespace from the config
-    let namespace = eoa_queue.handler.namespace.clone();
-    let ttl = eoa_queue.handler.completed_transaction_ttl_seconds;
-    let store = EoaExecutorStore::new(redis_conn, namespace, eoa_address, chain_id, ttl);
-
-    // Get transaction data using store method
-    let transaction_data = store
-        .get_transaction_data(&transaction_id)
-        .await
-        .map_err(|e| {
-            ApiEngineError(engine_core::error::EngineError::InternalError {
-                message: format!("Failed to get transaction data: {e}"),
-            })
-        })?;
-
-    // Get attempts count using store method
-    let attempts_count = store
-        .get_transaction_attempts_count(&transaction_id)
-        .await
-        .map_err(|e| {
-            ApiEngineError(engine_core::error::EngineError::InternalError {
-                message: format!("Failed to get attempts count: {e}"),
-            })
-        })?;
+    let attempts_count = attempts_count.map_err(|e| {
+        ApiEngineError(engine_core::error::EngineError::InternalError {
+            message: format!("Failed to get attempts count: {e}"),
+        })
+    })?;
 
     let response = TransactionDetailResponse {
         transaction_data: transaction_data.map(DiagnosticTransactionData::from),
@@ -306,36 +278,21 @@ pub async fn get_pending_transactions(
     Path(eoa_chain): Path<String>,
     Query(pagination): Query<PaginationQuery>,
 ) -> Result<impl IntoResponse, ApiEngineError> {
-    let (eoa, chain_id) = parse_eoa_chain(&eoa_chain)?;
-    let eoa_address: Address = eoa.parse().map_err(|_| {
-        ApiEngineError(engine_core::error::EngineError::ValidationError {
-            message: "Invalid EOA address format".to_string(),
-        })
-    })?;
-
-    // Get Redis connection from the EOA executor queue
-    let eoa_queue = &state.queue_manager.eoa_executor_queue;
-    let redis_conn = eoa_queue.handler.redis.clone();
-
-    // Get namespace from the config
-    let namespace = eoa_queue.handler.namespace.clone();
-    let ttl = eoa_queue.handler.completed_transaction_ttl_seconds;
-
-    let store = EoaExecutorStore::new(redis_conn, namespace, eoa_address, chain_id, ttl);
+    let (_, _, store) = eoa_store_from_path(&state, &eoa_chain)?;
     let offset = pagination.offset.unwrap_or(0);
     let limit = pagination.limit.unwrap_or(1000).min(1000); // Cap at 100
 
-    // Use store methods to get pending transactions with pagination
-    let pending_txs = store
-        .peek_pending_transactions_paginated(offset, limit)
-        .await
-        .map_err(|e| {
-            ApiEngineError(engine_core::error::EngineError::InternalError {
-                message: format!("Failed to get pending transactions: {e}"),
-            })
-        })?;
+    let (pending_txs, total_count) = tokio::join!(
+        store.peek_pending_transactions_paginated(offset, limit),
+        store.get_pending_transactions_count(),
+    );
 
-    let total_count = store.get_pending_transactions_count().await.map_err(|e| {
+    let pending_txs = pending_txs.map_err(|e| {
+        ApiEngineError(engine_core::error::EngineError::InternalError {
+            message: format!("Failed to get pending transactions: {e}"),
+        })
+    })?;
+    let total_count = total_count.map_err(|e| {
         ApiEngineError(engine_core::error::EngineError::InternalError {
             message: format!("Failed to get pending count: {e}"),
         })
@@ -370,22 +327,7 @@ pub async fn get_submitted_transactions(
     State(state): State<EngineServerState>,
     Path(eoa_chain): Path<String>,
 ) -> Result<impl IntoResponse, ApiEngineError> {
-    let (eoa, chain_id) = parse_eoa_chain(&eoa_chain)?;
-    let eoa_address: Address = eoa.parse().map_err(|_| {
-        ApiEngineError(engine_core::error::EngineError::ValidationError {
-            message: "Invalid EOA address format".to_string(),
-        })
-    })?;
-
-    // Get Redis connection from the EOA executor queue
-    let eoa_queue = &state.queue_manager.eoa_executor_queue;
-    let redis_conn = eoa_queue.handler.redis.clone();
-
-    // Get namespace from the config
-    let namespace = eoa_queue.handler.namespace.clone();
-    let ttl = eoa_queue.handler.completed_transaction_ttl_seconds;
-
-    let store = EoaExecutorStore::new(redis_conn, namespace, eoa_address, chain_id, ttl);
+    let (_, _, store) = eoa_store_from_path(&state, &eoa_chain)?;
 
     // Use store method to get submitted transactions
     let submitted_txs = store.get_all_submitted_transactions().await.map_err(|e| {
@@ -416,22 +358,7 @@ pub async fn get_borrowed_transactions(
     State(state): State<EngineServerState>,
     Path(eoa_chain): Path<String>,
 ) -> Result<impl IntoResponse, ApiEngineError> {
-    let (eoa, chain_id) = parse_eoa_chain(&eoa_chain)?;
-    let eoa_address: Address = eoa.parse().map_err(|_| {
-        ApiEngineError(engine_core::error::EngineError::ValidationError {
-            message: "Invalid EOA address format".to_string(),
-        })
-    })?;
-
-    // Get Redis connection from the EOA executor queue
-    let eoa_queue = &state.queue_manager.eoa_executor_queue;
-    let redis_conn = eoa_queue.handler.redis.clone();
-
-    // Get namespace from the config
-    let namespace = eoa_queue.handler.namespace.clone();
-    let ttl = eoa_queue.handler.completed_transaction_ttl_seconds;
-
-    let store = EoaExecutorStore::new(redis_conn, namespace, eoa_address, chain_id, ttl);
+    let (_, _, store) = eoa_store_from_path(&state, &eoa_chain)?;
 
     // Use store method to get borrowed transactions
     let borrowed_txs = store.peek_borrowed_transactions().await.map_err(|e| {
@@ -466,20 +393,7 @@ pub async fn schedule_manual_reset(
             message: "Online nonce reset is disabled with recovery protection; reconcile retained attempts through the offline recovery tool".into(),
         }));
     }
-    let (eoa, chain_id) = parse_eoa_chain(&eoa_chain)?;
-    let eoa_address: Address = eoa.parse().map_err(|_| {
-        ApiEngineError(engine_core::error::EngineError::ValidationError {
-            message: "Invalid EOA address format".to_string(),
-        })
-    })?;
-
-    let eoa_queue = &state.queue_manager.eoa_executor_queue;
-    let redis_conn = eoa_queue.handler.redis.clone();
-
-    let namespace = eoa_queue.handler.namespace.clone();
-    let ttl = eoa_queue.handler.completed_transaction_ttl_seconds;
-
-    let store = EoaExecutorStore::new(redis_conn, namespace, eoa_address, chain_id, ttl);
+    let (eoa_address, chain_id, store) = eoa_store_from_path(&state, &eoa_chain)?;
 
     store.schedule_manual_reset().await.map_err(|e| {
         ApiEngineError(engine_core::error::EngineError::InternalError {
@@ -510,10 +424,38 @@ pub async fn schedule_manual_reset(
 
 // ===== HELPER FUNCTIONS =====
 
+/// Parse `eoa:chain_id` path segment and construct an [`EoaExecutorStore`].
+fn eoa_store_from_path(
+    state: &EngineServerState,
+    eoa_chain: &str,
+) -> Result<(Address, u64, EoaExecutorStore), ApiEngineError> {
+    let (eoa, chain_id) = parse_eoa_chain(eoa_chain)?;
+    let eoa_address: Address = eoa.parse().map_err(|_| {
+        ApiEngineError(engine_core::error::EngineError::ValidationError {
+            message: "Invalid EOA address format".to_string(),
+        })
+    })?;
+    let handler = &state.queue_manager.eoa_executor_queue.handler;
+    let store = EoaExecutorStore::new(
+        handler.redis.clone(),
+        handler.namespace.clone(),
+        eoa_address,
+        chain_id,
+        handler.completed_transaction_ttl_seconds,
+    );
+    Ok((eoa_address, chain_id, store))
+}
+
 /// Parse eoa:chain_id format
-fn parse_eoa_chain(eoa_chain: &str) -> Result<(String, u64), ApiEngineError> {
-    let parts: Vec<&str> = eoa_chain.split(':').collect();
-    if parts.len() != 2 {
+fn parse_eoa_chain(eoa_chain: &str) -> Result<(&str, u64), ApiEngineError> {
+    let Some((eoa, chain_id_str)) = eoa_chain.split_once(':') else {
+        return Err(ApiEngineError(
+            engine_core::error::EngineError::ValidationError {
+                message: "Invalid format. Expected 'address:chain_id'".to_string(),
+            },
+        ));
+    };
+    if chain_id_str.contains(':') {
         return Err(ApiEngineError(
             engine_core::error::EngineError::ValidationError {
                 message: "Invalid format. Expected 'address:chain_id'".to_string(),
@@ -521,8 +463,7 @@ fn parse_eoa_chain(eoa_chain: &str) -> Result<(String, u64), ApiEngineError> {
         ));
     }
 
-    let eoa = parts[0].to_string();
-    let chain_id = parts[1].parse::<u64>().map_err(|_| {
+    let chain_id = chain_id_str.parse::<u64>().map_err(|_| {
         ApiEngineError(engine_core::error::EngineError::ValidationError {
             message: "Invalid chain_id format".to_string(),
         })
