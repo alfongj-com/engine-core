@@ -96,7 +96,7 @@ impl EoaExecutorEvent {
             event_type: StageEvent::Success,
             payload: SerializableSuccessData {
                 result: EoaSendAttemptSuccessData {
-                    submitted_transaction: submitted_transaction.clone(),
+                    submitted_transaction,
                     eoa_address: self.address,
                 },
             },
@@ -115,10 +115,7 @@ impl EoaExecutorEvent {
             stage_name: EoaExecutorStage::Send.to_string(),
             event_type: StageEvent::Nack,
             payload: SerializableNackData {
-                error: EoaSendAttemptNackData {
-                    nonce,
-                    error: error.clone(),
-                },
+                error: EoaSendAttemptNackData { nonce, error },
                 delay_ms: None,
                 position: RequeuePosition::Last,
                 attempt_number,
@@ -207,7 +204,7 @@ impl EoaExecutorEvent {
             stage_name: EoaExecutorStage::Send.to_string(),
             event_type: StageEvent::Failure,
             payload: SerializableFailData {
-                error: error.clone(),
+                error,
                 final_attempt_number,
             },
         }

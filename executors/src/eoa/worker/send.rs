@@ -206,7 +206,8 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
         // 2. Process recycled nonces first
         let recycled_start = current_timestamp_ms();
-        total_sent += self.process_recycled_nonces().await?;
+        let (recycled_sent, recycled_empty) = self.process_recycled_nonces_with_status().await?;
+        total_sent += recycled_sent;
 
         tracing::info!(
             duration_seconds = calculate_duration_seconds(recycled_start, current_timestamp_ms()),
@@ -220,7 +221,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
         // 3. Only proceed to new nonces if we successfully used all recycled nonces
         let clean_start = current_timestamp_ms();
-        let remaining_recycled = self.store.clean_and_get_recycled_nonces().await?.len();
+        let remaining_recycled = if recycled_empty {
+            0
+        } else {
+            self.store.clean_and_get_recycled_nonces().await?.len()
+        };
 
         tracing::info!(
             duration_seconds = calculate_duration_seconds(clean_start, current_timestamp_ms()),
@@ -280,7 +285,16 @@ impl<C: Chain> EoaExecutorWorker<C> {
         Ok(total_sent)
     }
 
+    #[cfg(test)]
     async fn process_recycled_nonces(&self) -> Result<u32, EoaExecutorWorkerError> {
+        self.process_recycled_nonces_with_status()
+            .await
+            .map(|(sent, _)| sent)
+    }
+
+    async fn process_recycled_nonces_with_status(
+        &self,
+    ) -> Result<(u32, bool), EoaExecutorWorkerError> {
         let mut total_sent: usize = 0;
         let mut is_pending_empty = false;
 
@@ -289,7 +303,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
             let recycled_nonces = self.store.clean_and_get_recycled_nonces().await?;
 
             if recycled_nonces.is_empty() {
-                return Ok(total_sent as u32);
+                return Ok((total_sent as u32, true));
             }
 
             // Get pending transactions to match with recycled nonces
@@ -339,7 +353,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
             if cleaned_results.is_empty() {
                 if retryable_failure {
-                    return Ok(total_sent as u32);
+                    return Ok((total_sent as u32, false));
                 }
                 // Deterministic failures removed work; try another pending batch.
                 continue;
@@ -384,27 +398,28 @@ impl<C: Chain> EoaExecutorWorker<C> {
             if retryable_failure {
                 // Keep failed pending work and its available nonce for the next
                 // cycle. In particular, do not replace it with a NOOP.
-                return Ok(total_sent as u32);
+                return Ok((total_sent as u32, false));
             }
         }
 
         if is_pending_empty {
             let recycled_nonces = self.store.clean_and_get_recycled_nonces().await?;
-            if !recycled_nonces.is_empty() {
-                // send_noop_transaction already commits each NOOP to Redis via
-                // process_noop_transactions before broadcasting.
-                let build_tasks = recycled_nonces
-                    .into_iter()
-                    .map(|nonce| self.send_noop_transaction(nonce));
-
-                let _send_results = futures::stream::iter(build_tasks)
-                    .buffered(self.broadcast_concurrency.min(NOOP_CONCURRENCY))
-                    .collect::<Vec<_>>()
-                    .await;
+            if recycled_nonces.is_empty() {
+                return Ok((total_sent as u32, true));
             }
+            // send_noop_transaction already commits each NOOP to Redis via
+            // process_noop_transactions before broadcasting.
+            let build_tasks = recycled_nonces
+                .into_iter()
+                .map(|nonce| self.send_noop_transaction(nonce));
+
+            let _send_results = futures::stream::iter(build_tasks)
+                .buffered(self.broadcast_concurrency.min(NOOP_CONCURRENCY))
+                .collect::<Vec<_>>()
+                .await;
         }
 
-        Ok(total_sent as u32)
+        Ok((total_sent as u32, false))
     }
 
     /// Clean preparation results to only contain successful transactions.

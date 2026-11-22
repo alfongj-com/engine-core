@@ -8,158 +8,20 @@ use alloy::{
 use serde_json::Value;
 use twmq::redis::Script;
 
-impl super::atomic::AtomicEoaExecutorStore {
-    /// The caller must hold the journal owner lock with no workers/HTTP running.
-    /// Exact journal attempts are restored as borrowed, never as fresh pending work.
-    /// Returns whether retained intent scheduling or its indexes needed repair.
-    pub async fn rebuild_missing_intent(
-        &self,
-        request: &EoaTransactionRequest,
-        replay_key: Option<&str>,
-        retained: &[Value],
-    ) -> Result<bool, TransactionStoreError> {
-        let conflict = || TransactionStoreError::TransactionConflict {
-            transaction_id: request.transaction_id.clone(),
-        };
-        if request.from != self.eoa || request.chain_id != self.chain_id {
-            return Err(conflict());
-        }
-        let payload = serde_json::to_string(request)?;
-        let now = EoaExecutorStore::now();
-        let mut attempts = Vec::new();
-        let mut nonce = None;
-        for (index, value) in retained.iter().enumerate() {
-            let wire = value
-                .get("signedTransaction")
-                .and_then(Value::as_str)
-                .and_then(|wire| wire.strip_prefix("0x"))
-                .ok_or_else(conflict)?;
-            let bytes = hex::decode(wire).map_err(|_| conflict())?;
-            let mut rest = bytes.as_slice();
-            let envelope = TxEnvelope::decode_2718(&mut rest).map_err(|_| conflict())?;
-            if !rest.is_empty() || envelope.encoded_2718() != bytes {
-                return Err(conflict());
-            }
-            let tx = envelope.into_signed();
-            crate::recovery::validate_eoa_wire(request, &tx).map_err(|_| conflict())?;
-            let n = tx.nonce();
-            if n >= (1u64 << 53) - 1
-                || nonce.is_some_and(|old| old != n)
-                || replay_key != Some(format!("evm:{}:{:#x}:{n}", self.chain_id, self.eoa).as_str())
-                || value.get("transactionHash").and_then(Value::as_str)
-                    != Some(tx.hash().to_string().as_str())
-                || value.get("nonce").and_then(Value::as_u64) != Some(n)
-                || value.get("chainId").and_then(Value::as_u64) != Some(self.chain_id)
-            {
-                return Err(conflict());
-            }
-            nonce = Some(n);
-            attempts.push(TransactionAttempt {
-                transaction_id: request.transaction_id.clone(),
-                details: tx,
-                sent_at: now,
-                attempt_number: u32::try_from(index + 1).map_err(|_| conflict())?,
-            });
-        }
-        if replay_key.is_some() != !attempts.is_empty() {
-            return Err(conflict());
-        }
-        // A surviving borrowed field is evidence only after validating its
-        // literal retained wire. Keep its original timestamps, and recheck the
-        // exact JSON witness in the final owner-fenced mutation below.
-        let borrowed_witness: Option<String> = Script::new(
-            r#"
+static BORROWED_WITNESS_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+    Script::new(
+        r#"
             if redis.call('HSTRLEN',KEYS[1],ARGV[1])>33554432 then
                 return redis.error_reply('Borrowed projection exceeds repair bound')
             end
             return redis.call('HGET',KEYS[1],ARGV[1])
         "#,
-        )
-        .key(self.borrowed_transactions_hashmap_name())
-        .arg(&request.transaction_id)
-        .invoke_async(&mut self.redis.clone())
-        .await?;
-        if let Some(encoded) = &borrowed_witness {
-            let observed: BorrowedTransactionData =
-                serde_json::from_str(encoded).map_err(|_| conflict())?;
-            crate::recovery::validate_eoa_wire(request, &observed.signed_transaction)
-                .map_err(|_| conflict())?;
-            let envelope: TxEnvelope = observed.signed_transaction.clone().into();
-            let bytes = envelope.encoded_2718();
-            if observed.transaction_id != request.transaction_id
-                || observed.hash != observed.signed_transaction.hash().to_string()
-                || !attempts.iter().any(|attempt| {
-                    let retained: TxEnvelope = attempt.details.clone().into();
-                    retained.encoded_2718() == bytes
-                })
-            {
-                return Err(conflict());
-            }
-        }
-        // Initial submissions need not have an attempt-list entry. Read a
-        // bounded literal submitted member, then recheck that exact witness in
-        // Lua under the same EOA owner token; never infer it from nonce progress.
-        let mut submitted_witness = String::new();
-        if let Some(nonce) = nonce {
-            let rows: Vec<SubmittedTransactionStringWithNonce> = twmq::redis::cmd("ZRANGEBYSCORE")
-                .arg(self.submitted_transactions_zset_name())
-                .arg(nonce)
-                .arg(nonce)
-                .arg("WITHSCORES")
-                .arg("LIMIT")
-                .arg(0)
-                .arg(129)
-                .query_async(&mut self.redis.clone())
-                .await?;
-            if rows.len() > 128 {
-                return Err(conflict());
-            }
-            for row in rows {
-                let parsed =
-                    SubmittedTransactionDehydrated::from_redis_strings(std::slice::from_ref(&row));
-                let Some(member) = parsed.first() else {
-                    return Err(conflict());
-                };
-                if member.transaction_id != request.transaction_id
-                    || !attempts
-                        .iter()
-                        .any(|a| a.details.hash().to_string() == member.transaction_hash)
-                {
-                    return Err(conflict());
-                }
-                submitted_witness = row.0;
-            }
-        }
-        let borrowed = attempts.last().map(|a| BorrowedTransactionData {
-            transaction_id: request.transaction_id.clone(),
-            signed_transaction: a.details.clone(),
-            queued_at: now,
-            borrowed_at: now,
-            hash: a.details.hash().to_string(),
-        });
-        let encoded_attempts: Vec<String> = attempts
-            .iter()
-            .map(serde_json::to_string)
-            .collect::<std::result::Result<_, _>>()?;
-        let submitted: Vec<String> = attempts
-            .iter()
-            .map(|attempt| {
-                SubmittedTransactionDehydrated {
-                    nonce: attempt.details.nonce(),
-                    transaction_hash: attempt.details.hash().to_string(),
-                    transaction_id: request.transaction_id.clone(),
-                    queued_at: now,
-                    submitted_at: now,
-                }
-                .to_redis_string_with_nonce()
-                .0
-            })
-            .collect();
-        let borrowed = borrowed
-            .map(|b| serde_json::to_string(&b))
-            .transpose()?
-            .unwrap_or_default();
-        let script = Script::new(
+    )
+});
+
+static REBUILD_MISSING_INTENT_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(
+    || {
+        Script::new(
             r#"
             local types = {'hash','zset','hash','list','zset','string','zset','string'}
             for i, expected in ipairs(types) do
@@ -242,8 +104,155 @@ impl super::atomic::AtomicEoaExecutorStore {
             end
             return 1
         "#,
-        );
-        let mut invocation = script.prepare_invoke();
+        )
+    },
+);
+
+impl super::atomic::AtomicEoaExecutorStore {
+    /// The caller must hold the journal owner lock with no workers/HTTP running.
+    /// Exact journal attempts are restored as borrowed, never as fresh pending work.
+    /// Returns whether retained intent scheduling or its indexes needed repair.
+    pub async fn rebuild_missing_intent(
+        &self,
+        request: &EoaTransactionRequest,
+        replay_key: Option<&str>,
+        retained: &[Value],
+    ) -> Result<bool, TransactionStoreError> {
+        let conflict = || TransactionStoreError::TransactionConflict {
+            transaction_id: request.transaction_id.clone(),
+        };
+        if request.from != self.eoa || request.chain_id != self.chain_id {
+            return Err(conflict());
+        }
+        let payload = serde_json::to_string(request)?;
+        let now = EoaExecutorStore::now();
+        let mut attempts = Vec::new();
+        let mut nonce = None;
+        for (index, value) in retained.iter().enumerate() {
+            let wire = value
+                .get("signedTransaction")
+                .and_then(Value::as_str)
+                .and_then(|wire| wire.strip_prefix("0x"))
+                .ok_or_else(conflict)?;
+            let bytes = hex::decode(wire).map_err(|_| conflict())?;
+            let mut rest = bytes.as_slice();
+            let envelope = TxEnvelope::decode_2718(&mut rest).map_err(|_| conflict())?;
+            if !rest.is_empty() || envelope.encoded_2718() != bytes {
+                return Err(conflict());
+            }
+            let tx = envelope.into_signed();
+            crate::recovery::validate_eoa_wire(request, &tx).map_err(|_| conflict())?;
+            let n = tx.nonce();
+            if n >= (1u64 << 53) - 1
+                || nonce.is_some_and(|old| old != n)
+                || replay_key != Some(format!("evm:{}:{:#x}:{n}", self.chain_id, self.eoa).as_str())
+                || value.get("transactionHash").and_then(Value::as_str)
+                    != Some(tx.hash().to_string().as_str())
+                || value.get("nonce").and_then(Value::as_u64) != Some(n)
+                || value.get("chainId").and_then(Value::as_u64) != Some(self.chain_id)
+            {
+                return Err(conflict());
+            }
+            nonce = Some(n);
+            attempts.push(TransactionAttempt {
+                transaction_id: request.transaction_id.clone(),
+                details: tx,
+                sent_at: now,
+                attempt_number: u32::try_from(index + 1).map_err(|_| conflict())?,
+            });
+        }
+        if replay_key.is_some() != !attempts.is_empty() {
+            return Err(conflict());
+        }
+        // A surviving borrowed field is evidence only after validating its
+        // literal retained wire. Keep its original timestamps, and recheck the
+        // exact JSON witness in the final owner-fenced mutation below.
+        let borrowed_witness: Option<String> = BORROWED_WITNESS_SCRIPT
+            .key(self.borrowed_transactions_hashmap_name())
+            .arg(&request.transaction_id)
+            .invoke_async(&mut self.redis.clone())
+            .await?;
+        if let Some(encoded) = &borrowed_witness {
+            let observed: BorrowedTransactionData =
+                serde_json::from_str(encoded).map_err(|_| conflict())?;
+            crate::recovery::validate_eoa_wire(request, &observed.signed_transaction)
+                .map_err(|_| conflict())?;
+            let envelope: TxEnvelope = observed.signed_transaction.clone().into();
+            let bytes = envelope.encoded_2718();
+            if observed.transaction_id != request.transaction_id
+                || observed.hash != observed.signed_transaction.hash().to_string()
+                || !attempts.iter().any(|attempt| {
+                    let retained: TxEnvelope = attempt.details.clone().into();
+                    retained.encoded_2718() == bytes
+                })
+            {
+                return Err(conflict());
+            }
+        }
+        // Initial submissions need not have an attempt-list entry. Read a
+        // bounded literal submitted member, then recheck that exact witness in
+        // Lua under the same EOA owner token; never infer it from nonce progress.
+        let mut submitted_witness = String::new();
+        if let Some(nonce) = nonce {
+            let rows: Vec<SubmittedTransactionStringWithNonce> = twmq::redis::cmd("ZRANGEBYSCORE")
+                .arg(self.submitted_transactions_zset_name())
+                .arg(nonce)
+                .arg(nonce)
+                .arg("WITHSCORES")
+                .arg("LIMIT")
+                .arg(0)
+                .arg(129)
+                .query_async(&mut self.redis.clone())
+                .await?;
+            if rows.len() > 128 {
+                return Err(conflict());
+            }
+            for row in rows {
+                let parsed =
+                    SubmittedTransactionDehydrated::from_redis_strings(std::slice::from_ref(&row));
+                let Some(member) = parsed.first() else {
+                    return Err(conflict());
+                };
+                if member.transaction_id != request.transaction_id
+                    || !attempts
+                        .iter()
+                        .any(|a| a.details.hash().to_string() == member.transaction_hash)
+                {
+                    return Err(conflict());
+                }
+                submitted_witness = row.0;
+            }
+        }
+        let borrowed = attempts.last().map(|a| BorrowedTransactionData {
+            transaction_id: request.transaction_id.clone(),
+            signed_transaction: a.details.clone(),
+            queued_at: now,
+            borrowed_at: now,
+            hash: a.details.hash().to_string(),
+        });
+        let encoded_attempts: Vec<String> = attempts
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<std::result::Result<_, _>>()?;
+        let submitted: Vec<String> = attempts
+            .iter()
+            .map(|attempt| {
+                SubmittedTransactionDehydrated {
+                    nonce: attempt.details.nonce(),
+                    transaction_hash: attempt.details.hash().to_string(),
+                    transaction_id: request.transaction_id.clone(),
+                    queued_at: now,
+                    submitted_at: now,
+                }
+                .to_redis_string_with_nonce()
+                .0
+            })
+            .collect();
+        let borrowed = borrowed
+            .map(|b| serde_json::to_string(&b))
+            .transpose()?
+            .unwrap_or_default();
+        let mut invocation = REBUILD_MISSING_INTENT_SCRIPT.prepare_invoke();
         invocation
             .key(self.transaction_data_key_name(&request.transaction_id))
             .key(self.pending_transactions_zset_name())

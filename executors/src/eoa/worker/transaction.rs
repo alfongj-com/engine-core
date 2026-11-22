@@ -221,10 +221,10 @@ impl<C: Chain> EoaExecutorWorker<C> {
         pending_transaction: &PendingTransaction,
         nonce: u64,
     ) -> Result<BorrowedTransaction, EoaExecutorWorkerError> {
-        // Get transaction data
-        let tx_data = pending_transaction.user_request.clone();
         // Build and sign transaction
-        let signed_tx = self.build_and_sign_transaction(&tx_data, nonce).await?;
+        let signed_tx = self
+            .build_and_sign_transaction(&pending_transaction.user_request, nonce)
+            .await?;
 
         Ok(BorrowedTransaction {
             data: BorrowedTransactionData {

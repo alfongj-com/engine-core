@@ -156,20 +156,12 @@ pub(crate) async fn rebuild(
                 }
             };
             let key = queues.transaction_registry.registry_key();
-            let result: i32 = redis::Script::new(
-                r#"
-                local t=redis.call('TYPE',KEYS[1]).ok
-                if t~='none' and t~='hash' then return -1 end
-                local old=redis.call('HGET',KEYS[1],ARGV[1])
-                if old and old~=ARGV[2] then return -1 end
-                redis.call('HSET',KEYS[1],ARGV[1],ARGV[2]);return 1
-            "#,
-            )
-            .key(key)
-            .arg(id)
-            .arg(queue_name)
-            .invoke_async(&mut queues.eoa_executor_queue.redis.clone())
-            .await?;
+            let result: i32 = RESTORE_REGISTRY_SCRIPT
+                .key(key)
+                .arg(id)
+                .arg(queue_name)
+                .invoke_async(&mut queues.eoa_executor_queue.redis.clone())
+                .await?;
             anyhow::ensure!(result > 0, "Transaction registry conflicts with journal");
             journal.ensure_healthy().await?;
         }
@@ -177,14 +169,23 @@ pub(crate) async fn rebuild(
     Ok(summary)
 }
 
-async fn restore_solana_admission(
-    redis: &redis::aio::ConnectionManager,
-    storage: &SolanaTransactionStorage,
-    data: &SolanaExecutorJobData,
-) -> anyhow::Result<bool> {
-    let fingerprint = solana_admission_fingerprint(data)?;
-    let result: i32 = redis::Script::new(
-        r#"
+static RESTORE_REGISTRY_SCRIPT: std::sync::LazyLock<redis::Script> =
+    std::sync::LazyLock::new(|| {
+        redis::Script::new(
+            r#"
+            local t=redis.call('TYPE',KEYS[1]).ok
+            if t~='none' and t~='hash' then return -1 end
+            local old=redis.call('HGET',KEYS[1],ARGV[1])
+            if old and old~=ARGV[2] then return -1 end
+            redis.call('HSET',KEYS[1],ARGV[1],ARGV[2]);return 1
+        "#,
+        )
+    });
+
+static RESTORE_SOLANA_ADMISSION_SCRIPT: std::sync::LazyLock<redis::Script> =
+    std::sync::LazyLock::new(|| {
+        redis::Script::new(
+            r#"
         local t=redis.call('TYPE',KEYS[1]).ok
         if t~='none' and t~='hash' then return -1 end
         local f=redis.call('HGET',KEYS[1],'fingerprint')
@@ -194,27 +195,11 @@ async fn restore_solana_admission(
         if f and state=='active' then return 0 end
         redis.call('HSET',KEYS[1],'fingerprint',ARGV[1],'state','active');return 1
     "#,
-    )
-    .key(storage.admission_key(&data.transaction_id))
-    .arg(fingerprint)
-    .invoke_async(&mut redis.clone())
-    .await?;
-    anyhow::ensure!(result >= 0, "Solana admission conflicts with journal");
-    Ok(result == 1)
-}
+        )
+    });
 
-/// Preserve a live job's counters/order; restore missing scheduling only after
-/// every type, payload, terminal/cancellation and live-lease check succeeds.
-async fn restore_job<H: DurableExecution>(
-    queue: &Queue<H>,
-    id: &str,
-    data: &H::JobData,
-) -> anyhow::Result<bool> {
-    let payload = serde_json::to_string(data)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
-    let result: i32 = redis::Script::new(
+static RESTORE_JOB_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+    redis::Script::new(
         r#"
         local types={'hash','hash','list','hash','zset','set','set','list','list','hash'}
         for i,t in ipairs(types) do
@@ -268,29 +253,58 @@ async fn restore_job<H: DurableExecution>(
         return 1
     "#,
     )
-    .key(queue.job_data_hash_name())
-    .key(queue.job_meta_hash_name(id))
-    .key(queue.pending_list_name())
-    .key(queue.active_hash_name())
-    .key(queue.delayed_zset_name())
-    .key(queue.dedupe_set_name())
-    .key(queue.pending_cancellation_set_name())
-    .key(queue.success_list_name())
-    .key(queue.failed_list_name())
-    .key(queue.job_result_hash_name())
-    .arg(id)
-    .arg(payload)
-    .arg(now)
-    .arg(
-        if queue.options.idempotency_mode == IdempotencyMode::Active {
-            1
-        } else {
-            0
-        },
-    )
-    .arg(format!("twmq:{}:job:{id}:lease:", queue.name()))
-    .invoke_async(&mut queue.redis.clone())
-    .await?;
+});
+
+async fn restore_solana_admission(
+    redis: &redis::aio::ConnectionManager,
+    storage: &SolanaTransactionStorage,
+    data: &SolanaExecutorJobData,
+) -> anyhow::Result<bool> {
+    let fingerprint = solana_admission_fingerprint(data)?;
+    let result: i32 = RESTORE_SOLANA_ADMISSION_SCRIPT
+        .key(storage.admission_key(&data.transaction_id))
+        .arg(fingerprint)
+        .invoke_async(&mut redis.clone())
+        .await?;
+    anyhow::ensure!(result >= 0, "Solana admission conflicts with journal");
+    Ok(result == 1)
+}
+
+/// Preserve a live job's counters/order; restore missing scheduling only after
+/// every type, payload, terminal/cancellation and live-lease check succeeds.
+async fn restore_job<H: DurableExecution>(
+    queue: &Queue<H>,
+    id: &str,
+    data: &H::JobData,
+) -> anyhow::Result<bool> {
+    let payload = serde_json::to_string(data)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let result: i32 = RESTORE_JOB_SCRIPT
+        .key(queue.job_data_hash_name())
+        .key(queue.job_meta_hash_name(id))
+        .key(queue.pending_list_name())
+        .key(queue.active_hash_name())
+        .key(queue.delayed_zset_name())
+        .key(queue.dedupe_set_name())
+        .key(queue.pending_cancellation_set_name())
+        .key(queue.success_list_name())
+        .key(queue.failed_list_name())
+        .key(queue.job_result_hash_name())
+        .arg(id)
+        .arg(payload)
+        .arg(now)
+        .arg(
+            if queue.options.idempotency_mode == IdempotencyMode::Active {
+                1
+            } else {
+                0
+            },
+        )
+        .arg(format!("twmq:{}:job:{id}:lease:", queue.name()))
+        .invoke_async(&mut queue.redis.clone())
+        .await?;
     anyhow::ensure!(
         result >= 0,
         "Queue projection conflicts with journal or has a live lease"

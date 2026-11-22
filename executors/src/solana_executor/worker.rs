@@ -650,7 +650,7 @@ impl SolanaExecutorJobHandler {
             SolanaTransactionInput::Serialized(_) => CommitmentConfig::processed(),
             SolanaTransactionInput::Instructions(_) => CommitmentConfig::finalized(),
         };
-        self.verify_lock(lock, transaction_id).await?;
+        // storage.get_attempt atomically checks owns_processing_lock before reading.
         let mut stored_attempt = self
             .storage
             .get_attempt(transaction_id, lock)

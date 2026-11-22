@@ -201,14 +201,8 @@ pub(crate) async fn terminal_eoa_projection(
     nonce: u64,
 ) -> Result<Option<B256>, EngineError> {
     let payload = serde_json::to_value(request).map_err(unavailable)?;
-    validate_reconciliation_payload(journal, "eoa", &request.transaction_id, &payload).await?;
-    let Some(admission) = journal
-        .admission("eoa", &request.transaction_id)
-        .await
-        .map_err(crate::recovery::from_journal_error)?
-    else {
-        return Err(unavailable("Missing durable admission"));
-    };
+    let admission =
+        validate_reconciliation_payload(journal, "eoa", &request.transaction_id, &payload).await?;
     if admission.state != recovery::AdmissionState::Terminal {
         return Ok(None);
     }
@@ -241,7 +235,7 @@ pub(crate) async fn validate_reconciliation_payload(
     kind: &str,
     id: &str,
     payload: &serde_json::Value,
-) -> Result<(), EngineError> {
+) -> Result<recovery::AdmissionRecord, EngineError> {
     journal
         .ensure_healthy()
         .await
@@ -256,5 +250,5 @@ pub(crate) async fn validate_reconciliation_payload(
             "Reconciliation payload is changed or quarantined",
         ));
     }
-    Ok(())
+    Ok(admission)
 }

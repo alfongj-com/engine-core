@@ -13,7 +13,7 @@ use twmq::hooks::TransactionContext;
 use twmq::job::{BorrowedJob, JobError, JobResult, RequeuePosition, ToJobResult};
 use twmq::{DurableExecution, FailHookData, NackHookData, Queue, SuccessHookData, UserCancellable};
 
-use crate::webhook::envelope::{BareWebhookNotificationEnvelope, WebhookNotificationEnvelope};
+use crate::webhook::envelope::{BareWebhookNotificationEnvelope, StageEvent};
 
 pub mod destination;
 pub mod envelope;
@@ -53,6 +53,14 @@ pub struct WebhookRetryConfig {
     pub initial_delay_ms: u64,
     pub max_delay_ms: u64,
     pub backoff_factor: f64,
+}
+
+impl WebhookRetryConfig {
+    fn retry_delay(&self, attempts: u32) -> Duration {
+        let exponent = attempts.saturating_sub(1).min(i32::MAX as u32) as i32;
+        let delay_ms = self.initial_delay_ms as f64 * self.backoff_factor.powi(exponent);
+        Duration::from_millis(delay_ms.min(self.max_delay_ms as f64) as u64)
+    }
 }
 
 impl Default for WebhookRetryConfig {
@@ -250,8 +258,6 @@ impl DurableExecution for WebhookJobHandler {
 
             // Canonical message to sign: "timestamp.body"
             // The dot (.) is a common separator.
-            let message_to_sign = format!("{}.{}", timestamp_str, payload.body);
-
             type HmacSha256 = Hmac<sha2::Sha256>;
             let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
                 .map_err(|e| {
@@ -259,7 +265,9 @@ impl DurableExecution for WebhookJobHandler {
                 })
                 .map_err_fail()?;
 
-            mac.update(message_to_sign.as_bytes());
+            mac.update(timestamp_str.as_bytes());
+            mac.update(b".");
+            mac.update(payload.body.as_bytes());
             let signature_bytes = mac.finalize().into_bytes();
             let signature_hex = hex::encode(signature_bytes);
 
@@ -364,14 +372,7 @@ impl DurableExecution for WebhookJobHandler {
 
                     if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
                         if job.job.attempts < self.retry_config.max_attempts {
-                            let delay_ms = self.retry_config.initial_delay_ms as f64
-                                * self
-                                    .retry_config
-                                    .backoff_factor
-                                    .powi(job.job.attempts as i32 - 1); // Use current attempts for backoff
-                            let delay_ms =
-                                (delay_ms.min(self.retry_config.max_delay_ms as f64)) as u64;
-                            let delay = Duration::from_millis(delay_ms);
+                            let delay = self.retry_config.retry_delay(job.job.attempts);
 
                             tracing::warn!(
                                 job_id = job.job.id,
@@ -425,13 +426,7 @@ impl DurableExecution for WebhookJobHandler {
                 }
 
                 if job.job.attempts < self.retry_config.max_attempts {
-                    let delay_ms = self.retry_config.initial_delay_ms as f64
-                        * self
-                            .retry_config
-                            .backoff_factor
-                            .powi(job.job.attempts as i32 - 1); // Use current attempts for backoff
-                    let delay_ms = (delay_ms.min(self.retry_config.max_delay_ms as f64)) as u64;
-                    let delay = Duration::from_millis(delay_ms);
+                    let delay = self.retry_config.retry_delay(job.job.attempts);
 
                     tracing::warn!(
                         job_id = job.job.id,
@@ -685,76 +680,78 @@ mod tests {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BorrowedWebhookNotificationEnvelope<'a, T: Serialize> {
+    notification_id: &'a str,
+    transaction_id: &'a str,
+    timestamp: u64,
+    executor_name: &'a str,
+    stage_name: &'a str,
+    event_type: &'a StageEvent,
+    payload: &'a T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_target_url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_metadata: Option<&'a str>,
+}
+
 pub fn queue_webhook_envelopes<T: Serialize + Clone>(
     envelope: BareWebhookNotificationEnvelope<T>,
     webhook_options: Vec<WebhookOptions>,
     tx: &mut TransactionContext<'_>,
     webhook_queue: Arc<Queue<WebhookJobHandler>>,
 ) -> Result<(), TwmqError> {
+    if webhook_options.is_empty() {
+        return Ok(());
+    }
+
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    let serialised_webhook_envelopes =
-        webhook_options
-            .iter()
-            .map(|webhook_option| {
-                let webhook_notification_envelope =
-                    envelope.clone().into_webhook_notification_envelope(
-                        now,
-                        webhook_option.url.clone(),
-                        webhook_option.user_metadata.clone(),
-                    );
-                let serialised_envelope = serde_json::to_string(&webhook_notification_envelope)?;
-                Ok((
-                    serialised_envelope,
-                    webhook_notification_envelope,
-                    webhook_option.clone(),
-                ))
-            })
-            .collect::<Result<
-                Vec<(String, WebhookNotificationEnvelope<T>, WebhookOptions)>,
-                serde_json::Error,
-            >>()?;
+    let user_agent = format!("{}/{}", envelope.executor_name, envelope.stage_name);
 
-    let webhook_payloads = serialised_webhook_envelopes
-        .into_iter()
-        .map(
-            |(serialised_envelope, webhook_notification_envelope, webhook_option)| {
-                let payload = WebhookJobPayload {
-                    url: webhook_option.url,
-                    body: serialised_envelope,
-                    headers: Some(
-                        [
-                            ("Content-Type".to_string(), "application/json".to_string()),
-                            (
-                                "User-Agent".to_string(),
-                                format!("{}/{}", envelope.executor_name, envelope.stage_name),
-                            ),
-                        ]
-                        .into_iter()
-                        .collect(),
-                    ),
-                    hmac_secret: webhook_option.secret, // TODO: Add HMAC support if needed
-                    http_method: Some("POST".to_string()),
-                };
-                (payload, webhook_notification_envelope)
-            },
-        )
-        .collect::<Vec<_>>();
+    let mut webhook_payloads = Vec::with_capacity(webhook_options.len());
+    for webhook_option in webhook_options {
+        let notification_id = uuid::Uuid::new_v4().to_string();
+        let serialised_envelope = serde_json::to_string(&BorrowedWebhookNotificationEnvelope {
+            notification_id: &notification_id,
+            transaction_id: &envelope.transaction_id,
+            timestamp: now,
+            executor_name: &envelope.executor_name,
+            stage_name: &envelope.stage_name,
+            event_type: &envelope.event_type,
+            payload: &envelope.payload,
+            delivery_target_url: Some(webhook_option.url.as_str()),
+            user_metadata: webhook_option.user_metadata.as_deref(),
+        })?;
 
-    for (payload, webhook_notification_envelope) in webhook_payloads {
+        let payload = WebhookJobPayload {
+            url: webhook_option.url,
+            body: serialised_envelope,
+            headers: Some(
+                [
+                    ("Content-Type".to_string(), "application/json".to_string()),
+                    ("User-Agent".to_string(), user_agent.clone()),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            hmac_secret: webhook_option.secret, // TODO: Add HMAC support if needed
+            http_method: Some("POST".to_string()),
+        };
+        webhook_payloads.push((payload, notification_id));
+    }
+
+    for (payload, notification_id) in webhook_payloads {
         let mut webhook_job = webhook_queue.clone().job(payload);
-        webhook_job.options.id = format!(
-            "{}_{}_webhook",
-            webhook_notification_envelope.transaction_id,
-            webhook_notification_envelope.notification_id
-        );
+        webhook_job.options.id = format!("{}_{}_webhook", envelope.transaction_id, notification_id);
 
         tx.queue_job(webhook_job)?;
         tracing::info!(
-            transaction_id = webhook_notification_envelope.transaction_id,
-            executor = webhook_notification_envelope.executor_name,
-            stage = webhook_notification_envelope.stage_name,
-            event = ?webhook_notification_envelope.event_type,
-            notification_id = webhook_notification_envelope.notification_id,
+            transaction_id = envelope.transaction_id,
+            executor = envelope.executor_name,
+            stage = envelope.stage_name,
+            event = ?envelope.event_type,
+            notification_id = notification_id,
             "Queued webhook notification"
         );
     }

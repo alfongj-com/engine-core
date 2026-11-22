@@ -29,26 +29,47 @@ fn invalid(message: impl std::fmt::Display) -> EoaExecutorWorkerError {
 }
 
 impl<C: Chain> EoaExecutorWorker<C> {
-    fn gap_replay_key(&self) -> String {
+    pub(super) fn gap_replay_key(&self) -> String {
         format!("{}:gap_replay", self.store.eoa_health_key_name())
     }
 
+    #[cfg(test)]
     pub(super) async fn replay_submitted_gap(
         &self,
         latest: u64,
         cached_high_water: u64,
+    ) -> Result<(), EoaExecutorWorkerError> {
+        self.replay_submitted_gap_with_cache(latest, cached_high_water, None, &mut None)
+            .await
+    }
+
+    pub(super) async fn replay_submitted_gap_with_cache(
+        &self,
+        latest: u64,
+        cached_high_water: u64,
+        prefetched_state: Option<Option<String>>,
+        cached_health: &mut Option<crate::eoa::store::EoaHealth>,
     ) -> Result<(), EoaExecutorWorkerError> {
         let Some(journal) = recovery::global() else {
             return Ok(());
         };
         let key = self.gap_replay_key();
         let mut redis = self.store.redis.clone();
-        let stored: Option<String> = redis.get(&key).await.map_err(invalid)?;
+        let stored: Option<String> = match prefetched_state {
+            Some(stored) => stored,
+            None => redis.get(&key).await.map_err(invalid)?,
+        };
         let now = EoaExecutorStore::now();
         let mut state = match stored {
             Some(encoded) => serde_json::from_str::<GapReplayState>(&encoded).map_err(invalid)?,
             None => {
-                let health = self.get_eoa_health().await?;
+                let health = match cached_health.as_ref() {
+                    Some(h) => h,
+                    None => {
+                        let loaded = self.get_eoa_health().await?;
+                        cached_health.insert(loaded)
+                    }
+                };
                 let rollback = latest < cached_high_water;
                 let stalled =
                     now.saturating_sub(health.last_nonce_movement_at) >= NONCE_STALL_LIMIT_MS;
@@ -87,32 +108,45 @@ impl<C: Chain> EoaExecutorWorker<C> {
         }
         // Actual observed nonce progress, never an ambiguous send response,
         // refreshes the gas-bump clock while the high-water floor is retained.
-        if latest > state.latest_observed {
-            let mut health = self.get_eoa_health().await?;
+        let health_update = if latest > state.latest_observed {
+            let health = match cached_health.as_mut() {
+                Some(h) => h,
+                None => {
+                    let loaded = self.get_eoa_health().await?;
+                    cached_health.insert(loaded)
+                }
+            };
             health.last_nonce_movement_at = now;
-            self.store.update_health_data(&health).await?;
             state.latest_observed = latest;
+            Some(serde_json::to_string(health).map_err(invalid)?)
+        } else {
+            None
+        };
+        let should_replay = now >= state.next_at;
+        if should_replay {
+            // Reserve the cooldown before any RPC. A crash/error consumes this
+            // round; a reclaimed worker observes the same persisted deadline.
+            state.next_at = now.saturating_add(GAP_REPLAY_INTERVAL_MS);
+        }
+        let encoded = if health_update.is_some() || should_replay {
             let encoded = serde_json::to_string(&state).map_err(invalid)?;
+            let health_key = self.store.eoa_health_key_name();
             let _: () = self
                 .store
                 .with_lock_check(|pipe| {
+                    if let Some(ref health_json) = health_update {
+                        pipe.set(&health_key, health_json);
+                    }
                     pipe.set(&key, &encoded);
                 })
                 .await?;
-        }
-        if now < state.next_at {
+            encoded
+        } else {
+            return Ok(());
+        };
+        if !should_replay {
             return Ok(());
         }
-        // Reserve the cooldown before any RPC. A crash/error consumes this
-        // round; a reclaimed worker observes the same persisted deadline.
-        state.next_at = now.saturating_add(GAP_REPLAY_INTERVAL_MS);
-        let encoded = serde_json::to_string(&state).map_err(invalid)?;
-        let _: () = self
-            .store
-            .with_lock_check(|pipe| {
-                pipe.set(&key, &encoded);
-            })
-            .await?;
         crate::finality::check_continuity(&self.chain)
             .await
             .map_err(crate::recovery::eoa_error)?;

@@ -109,9 +109,8 @@ pub(crate) async fn before_eoa(
     validate("eoa", &request.transaction_id, request)
         .await
         .map_err(eoa_error)?;
-    validate_eoa_wire(request, tx)?;
+    let wire_bytes = validate_eoa_wire_bytes(request, tx)?;
     let transaction = tx.tx();
-    let envelope: TxEnvelope = tx.clone().into();
     let replay_key = format!(
         "evm:{}:{:#x}:{}",
         request.chain_id,
@@ -126,7 +125,7 @@ pub(crate) async fn before_eoa(
             json!({
                 "transactionHash": tx.hash().to_string(), "chainId": request.chain_id,
                 "sender": request.from, "nonce": transaction.nonce(),
-                "signedTransaction": format!("0x{}", hex::encode(envelope.encoded_2718())),
+                "signedTransaction": format!("0x{}", hex::encode(&wire_bytes)),
             }),
         )
         .await
@@ -137,7 +136,23 @@ pub(crate) fn validate_eoa_wire(
     request: &EoaTransactionRequest,
     tx: &Signed<TypedTransaction>,
 ) -> Result<(), EoaExecutorWorkerError> {
-    validate_signed_hash(tx)?;
+    validate_eoa_wire_bytes(request, tx).map(|_| ())
+}
+
+#[cfg(test)]
+fn validate_noop_wire(
+    chain_id: u64,
+    sender: alloy::primitives::Address,
+    tx: &Signed<TypedTransaction>,
+) -> Result<(), EoaExecutorWorkerError> {
+    validate_noop_wire_bytes(chain_id, sender, tx).map(|_| ())
+}
+
+fn validate_eoa_wire_bytes(
+    request: &EoaTransactionRequest,
+    tx: &Signed<TypedTransaction>,
+) -> Result<Vec<u8>, EoaExecutorWorkerError> {
+    let wire_bytes = validate_signed_hash(tx)?;
     let transaction = tx.tx();
     let expected_authorizations = match &request.transaction_type_data {
         Some(engine_core::transaction::TransactionTypeData::Eip7702(data)) => {
@@ -160,7 +175,7 @@ pub(crate) fn validate_eoa_wire(
             "Signed transaction does not match its durable admission",
         ));
     }
-    Ok(())
+    Ok(wire_bytes)
 }
 
 pub(crate) async fn reserve_noop(
@@ -201,7 +216,7 @@ pub(crate) async fn before_noop(
     let Some(journal) = recovery::global() else {
         return Ok(());
     };
-    validate_noop_wire(chain_id, sender, tx)?;
+    let wire_bytes = validate_noop_wire_bytes(chain_id, sender, tx)?;
     let expected_id = format!("__engine_noop:{chain_id}:{sender:#x}:{}", tx.tx().nonce());
     if id != expected_id {
         return Err(eoa_required("NOOP ID does not match its nonce reservation"));
@@ -214,7 +229,6 @@ pub(crate) async fn before_noop(
         )
         .await
         .map_err(eoa_journal_error)?;
-    let envelope: TxEnvelope = tx.clone().into();
     let replay_key = format!("evm:{chain_id}:{sender:#x}:{}", tx.tx().nonce());
     journal
         .before_broadcast(
@@ -224,19 +238,19 @@ pub(crate) async fn before_noop(
             json!({
                 "transactionHash": tx.hash().to_string(), "chainId":chain_id,
                 "sender":sender, "nonce":tx.tx().nonce(),
-                "signedTransaction":format!("0x{}", hex::encode(envelope.encoded_2718())),
+                "signedTransaction":format!("0x{}", hex::encode(&wire_bytes)),
             }),
         )
         .await
         .map_err(eoa_journal_error)
 }
 
-fn validate_noop_wire(
+fn validate_noop_wire_bytes(
     chain_id: u64,
     sender: alloy::primitives::Address,
     tx: &Signed<TypedTransaction>,
-) -> Result<(), EoaExecutorWorkerError> {
-    validate_signed_hash(tx)?;
+) -> Result<Vec<u8>, EoaExecutorWorkerError> {
+    let wire_bytes = validate_signed_hash(tx)?;
     let transaction = tx.tx();
     if transaction.chain_id() != Some(chain_id)
         || transaction.to() != Some(sender)
@@ -256,19 +270,20 @@ fn validate_noop_wire(
             "Signed NOOP does not match its durable reservation",
         ));
     }
-    Ok(())
+    Ok(wire_bytes)
 }
 
 /// Alloy's Signed deserializer accepts a cached hash without recomputing it.
 /// The durable identity must refer to the bytes we actually authorize/broadcast.
-fn validate_signed_hash(tx: &Signed<TypedTransaction>) -> Result<(), EoaExecutorWorkerError> {
+fn validate_signed_hash(tx: &Signed<TypedTransaction>) -> Result<Vec<u8>, EoaExecutorWorkerError> {
     let envelope: TxEnvelope = tx.clone().into();
-    if alloy::primitives::keccak256(envelope.encoded_2718()) != *tx.hash() {
+    let wire_bytes = envelope.encoded_2718();
+    if alloy::primitives::keccak256(&wire_bytes) != *tx.hash() {
         return Err(eoa_required(
             "Cached transaction hash does not match signed wire bytes",
         ));
     }
-    Ok(())
+    Ok(wire_bytes)
 }
 
 #[cfg(test)]
