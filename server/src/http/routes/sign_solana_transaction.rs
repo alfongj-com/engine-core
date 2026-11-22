@@ -4,13 +4,15 @@ use axum::{
     response::{IntoResponse, Json},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as Base64Engine};
-use engine_core::{error::EngineError, execution_options::solana::SolanaPriorityFee};
+use engine_core::{
+    credentials::SigningCredential, error::EngineError,
+    execution_options::solana::SolanaPriorityFee,
+};
 use engine_solana_core::transaction::{
     SolanaTransaction, SolanaTransactionInput, encode_transaction_wire,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use solana_signer::Signer;
 
 use crate::http::{
     error::ApiEngineError,
@@ -75,12 +77,12 @@ pub async fn sign_solana_transaction(
         "Processing Solana transaction signing request"
     );
 
-    if signing_credential
-        .solana_keypair()
-        .map_err(ApiEngineError)?
-        .pubkey()
-        != signer_address
-    {
+    let SigningCredential::SolanaEnvironment { public_key } = &signing_credential else {
+        return Err(ApiEngineError(EngineError::ValidationError {
+            message: "A configured Solana signer is required".into(),
+        }));
+    };
+    if *public_key != signer_address {
         return Err(ApiEngineError(EngineError::ValidationError {
             message: "Configured Solana key does not match the requested signer".into(),
         }));

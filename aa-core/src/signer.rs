@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use alloy::{
     dyn_abi::TypedData,
-    primitives::{Address, B256, hex, keccak256},
+    primitives::{Address, B256, eip191_hash_message, hex, keccak256},
     sol,
     sol_types::{SolCall, SolValue, eip712_domain},
 };
@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::{
     account_factory::{AccountFactory, get_account_factory},
-    smart_account::{DeterminedSmartAccount, SmartAccount, SmartAccountFromSalt},
+    smart_account::{DeterminedSmartAccount, SmartAccount},
 };
 
 sol! {
@@ -73,35 +73,35 @@ impl<C: Chain + Clone> SmartAccountSignerBuilder<C> {
         // 1. Parse Account Salt using the helper method
         let salt_data = self.options.get_salt_data()?;
 
-        // 2. Determine Smart Account
-        let smart_account = match self.options.smart_account_address {
-            Some(address) => DeterminedSmartAccount { address },
-            None => SmartAccountFromSalt {
-                admin_address: self.options.signer_address,
-                chain: &self.chain,
-                factory_address: self.options.entrypoint_details.factory_address,
-                salt_data: &salt_data,
-            }
-            .to_determined_smart_account()
-            .await
-            .map_err(|e| EngineError::ValidationError {
-                message: format!("Failed to determine smart account: {e}"),
-            })?,
-        };
-
         let factory = get_account_factory(
             &self.chain,
             self.options.entrypoint_details.factory_address,
             None,
         );
-        let init_calldata = factory.init_calldata(self.options.signer_address, salt_data);
-        let impl_address = factory.implementation_address().await?;
 
-        // Check if factory supports 712 pattern
-        let supports_712_factory = self
-            .check_712_factory_support(impl_address)
-            .await
-            .unwrap_or(false);
+        // 2. Determine Smart Account concurrently with factory implementation + 712 pattern detection
+        let smart_account_fut = async {
+            match self.options.smart_account_address {
+                Some(address) => Ok(DeterminedSmartAccount { address }),
+                None => factory
+                    .predict_address(&self.options.signer_address, &salt_data)
+                    .await
+                    .map(|address| DeterminedSmartAccount { address })
+                    .map_err(|e| EngineError::ValidationError {
+                        message: format!("Failed to determine smart account: {e}"),
+                    }),
+            }
+        };
+
+        let supports_712_fut = async {
+            let impl_address = factory.implementation_address().await?;
+            Ok::<bool, EngineError>(self.check_712_factory_support(impl_address).await)
+        };
+
+        let (smart_account, supports_712_factory) =
+            tokio::try_join!(smart_account_fut, supports_712_fut)?;
+
+        let init_calldata = factory.init_calldata(self.options.signer_address, salt_data);
 
         Ok(SmartAccountSigner {
             options: self.options,
@@ -114,7 +114,7 @@ impl<C: Chain + Clone> SmartAccountSignerBuilder<C> {
         })
     }
 
-    async fn check_712_factory_support(&self, impl_address: Address) -> Result<bool, EngineError> {
+    async fn check_712_factory_support(&self, impl_address: Address) -> bool {
         let impl_contract =
             AccountImplementationContract::new(impl_address, self.chain.provider().clone());
 
@@ -122,8 +122,8 @@ impl<C: Chain + Clone> SmartAccountSignerBuilder<C> {
         let dummy_hash = B256::ZERO;
 
         match impl_contract.getMessageHash(dummy_hash).call().await {
-            Ok(response) => Ok(response != B256::ZERO),
-            Err(_) => Ok(false),
+            Ok(response) => response != B256::ZERO,
+            Err(_) => false,
         }
     }
 }
@@ -273,7 +273,7 @@ impl<C: Chain + Clone> SmartAccountSigner<C> {
     }
 
     /// Create ERC-6492 signature for undeployed accounts
-    async fn create_erc6492_signature(&self, signature: &str) -> Result<String, EngineError> {
+    fn create_erc6492_signature(&self, signature: &str) -> Result<String, EngineError> {
         let signature_bytes = hex::decode(signature.strip_prefix("0x").unwrap_or(signature))
             .map_err(|_| EngineError::ValidationError {
                 message: "Invalid signature hex".to_string(),
@@ -292,11 +292,7 @@ impl<C: Chain + Clone> SmartAccountSigner<C> {
     /// Hash message according to format
     fn hash_message(&self, message: &str, format: MessageFormat) -> B256 {
         match format {
-            MessageFormat::Text => {
-                let prefixed =
-                    format!("\x19Ethereum Signed Message:\n{}{}", message.len(), message);
-                keccak256(prefixed.as_bytes())
-            }
+            MessageFormat::Text => eip191_hash_message(message.as_bytes()),
             MessageFormat::Hex => {
                 let bytes = hex::decode(message.strip_prefix("0x").unwrap_or(message))
                     .unwrap_or_else(|_| message.as_bytes().to_vec());
@@ -331,7 +327,7 @@ impl<C: Chain + Clone> SmartAccountSigner<C> {
             // }
         } else {
             // Create ERC-6492 signature for undeployed accounts
-            self.create_erc6492_signature(&signature).await
+            self.create_erc6492_signature(&signature)
         }
     }
 
@@ -362,7 +358,7 @@ impl<C: Chain + Clone> SmartAccountSigner<C> {
             // }
         } else {
             // Create ERC-6492 signature for undeployed accounts
-            self.create_erc6492_signature(&signature).await
+            self.create_erc6492_signature(&signature)
         }
     }
 }
@@ -418,6 +414,16 @@ mod tests {
             assert_eq!(suffix, ERC6492_MAGIC_SUFFIX);
             let decoded = <(Address, Bytes, Bytes)>::abi_decode_params(body).unwrap();
             assert_eq!(decoded, (Address::ZERO, calldata.into(), signature.into()));
+        }
+    }
+
+    #[test]
+    fn eip191_hash_matches_manual_prefix() {
+        for message in ["", "hello world", "Unicode: 🔐"] {
+            let expected = keccak256(
+                format!("\x19Ethereum Signed Message:\n{}{}", message.len(), message).as_bytes(),
+            );
+            assert_eq!(eip191_hash_message(message.as_bytes()), expected);
         }
     }
 }

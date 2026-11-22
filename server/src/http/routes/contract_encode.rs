@@ -119,7 +119,7 @@ pub async fn encode_contract(
 
     // Prepare a bounded batch in input order
     let prepare_futures = request.params.iter().map(|contract_call| {
-        contract_call.prepare_call_with_error_tracking(&state.abi_service, chain_id, auth.clone())
+        contract_call.prepare_call_with_error_tracking(&state.abi_service, chain_id, auth.as_ref())
     });
 
     let preparation_results: Vec<ContractOperationResult<PreparedContractCall>> =

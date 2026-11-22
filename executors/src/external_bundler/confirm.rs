@@ -596,20 +596,10 @@ where
                 lock_id,
             );
 
-            let failure_reason = match fail_data.error {
-                UserOpConfirmationError::ReceiptNotAvailable { .. } => {
-                    "Max confirmation attempts exceeded"
-                }
-                UserOpConfirmationError::StaleJob { .. } => {
-                    "Confirmation job aged out after exceeding max retry lifetime"
-                }
-                _ => "Confirmation job failed permanently",
-            };
-
             tracing::error!(
                 transaction_id = job.job.data.transaction_id,
                 account_address = ?job.job.data.account_address,
-                reason = failure_reason,
+                reason = "Confirmation job failed permanently",
                 "Added lock release to transaction pipeline due to permanent failure"
             );
         }
