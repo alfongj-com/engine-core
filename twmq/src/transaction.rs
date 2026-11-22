@@ -24,19 +24,7 @@ impl TransactionConnections {
         }
     }
 
-    async fn checkout(&self) -> Result<MultiplexedConnection, TwmqError> {
-        let connection = self.idle.lock().expect("transaction pool poisoned").pop();
-        if let Some(mut connection) = connection {
-            // A restarted Redis leaves dead sockets in the idle pool. Probe
-            // before WATCH, where replacing a connection cannot replay writes.
-            if matches!(tokio::time::timeout(
-                IDLE_PROBE_TIMEOUT,
-                redis::cmd("PING").query_async::<String>(&mut connection),
-            ).await, Ok(Ok(reply)) if reply == "PONG")
-            {
-                return Ok(connection);
-            }
-        }
+    async fn open_fresh(&self) -> Result<MultiplexedConnection, TwmqError> {
         let config = redis::AsyncConnectionConfig::new()
             .set_connection_timeout(CONNECTION_TIMEOUT)
             .set_response_timeout(RESPONSE_TIMEOUT);
@@ -44,6 +32,13 @@ impl TransactionConnections {
             .client
             .get_multiplexed_async_connection_with_config(&config)
             .await?)
+    }
+
+    async fn checkout_with_origin(&self) -> Result<(MultiplexedConnection, bool), TwmqError> {
+        if let Some(connection) = self.idle.lock().expect("transaction pool poisoned").pop() {
+            return Ok((connection, true));
+        }
+        Ok((self.open_fresh().await?, false))
     }
 
     fn checkin(&self, connection: MultiplexedConnection) {
@@ -59,20 +54,51 @@ impl TransactionConnections {
         &self,
         queue: QueueType,
         lease_key: &str,
-        pipeline: &Pipeline,
+        mut pipeline: Pipeline,
     ) -> Result<bool, TwmqError> {
-        let mut connection = timings::measure(queue, Phase::Connection, self.checkout()).await?;
-        let mut transaction = pipeline.clone();
-        transaction.atomic();
+        let (mut connection, mut from_pool) =
+            timings::measure(queue, Phase::Connection, self.checkout_with_origin()).await?;
+        pipeline.atomic();
         for _ in 0..10 {
-            timings::measure(
-                queue,
-                Phase::Watch,
-                redis::cmd("WATCH")
-                    .arg(lease_key)
-                    .query_async::<()>(&mut connection),
-            )
-            .await?;
+            if from_pool {
+                from_pool = false;
+                // A restarted Redis leaves dead sockets in the idle pool. Use the
+                // initial connection-local, read-only WATCH as the liveness probe:
+                // replacing a dead socket before EXISTS/EXEC cannot replay writes.
+                let timer = Timer::start(queue, Phase::Watch);
+                let watch_result = tokio::time::timeout(
+                    IDLE_PROBE_TIMEOUT,
+                    redis::cmd("WATCH")
+                        .arg(lease_key)
+                        .query_async::<()>(&mut connection),
+                )
+                .await;
+                match watch_result {
+                    Ok(Ok(())) => timer.finish(Outcome::Success),
+                    Ok(Err(_)) | Err(_) => {
+                        timer.finish(Outcome::Error);
+                        connection =
+                            timings::measure(queue, Phase::Connection, self.open_fresh()).await?;
+                        timings::measure(
+                            queue,
+                            Phase::Watch,
+                            redis::cmd("WATCH")
+                                .arg(lease_key)
+                                .query_async::<()>(&mut connection),
+                        )
+                        .await?;
+                    }
+                }
+            } else {
+                timings::measure(
+                    queue,
+                    Phase::Watch,
+                    redis::cmd("WATCH")
+                        .arg(lease_key)
+                        .query_async::<()>(&mut connection),
+                )
+                .await?;
+            }
             if !timings::measure(
                 queue,
                 Phase::OwnerRead,
@@ -90,7 +116,7 @@ impl TransactionConnections {
                 return Ok(false);
             }
             let timer = Timer::start(queue, Phase::Exec);
-            let result = transaction
+            let result = pipeline
                 .query_async::<Option<Vec<redis::Value>>>(&mut connection)
                 .await;
             timer.finish(match &result {
@@ -130,7 +156,7 @@ mod tests {
         pipeline.incr(&effects, 1);
 
         for lease_exists in [true, false] {
-            let mut idle = pool.checkout().await.unwrap();
+            let (mut idle, _) = pool.checkout_with_origin().await.unwrap();
             let id: i64 = redis::cmd("CLIENT")
                 .arg("ID")
                 .query_async(&mut idle)
@@ -155,7 +181,11 @@ mod tests {
             assert_eq!(
                 tokio::time::timeout(
                     Duration::from_secs(3),
-                    pool.commit_if_leased(crate::metrics::QueueType::Single, &lease, &pipeline)
+                    pool.commit_if_leased(
+                        crate::metrics::QueueType::Single,
+                        &lease,
+                        pipeline.clone()
+                    )
                 )
                 .await
                 .expect("stale idle connection blocked acknowledgement")

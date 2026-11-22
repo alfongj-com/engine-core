@@ -1,13 +1,20 @@
 //! Queue timing uses only fixed labels. Durations are client-observed elapsed
 //! time, including socket/Redis scheduling; they are not Redis CPU measurements.
-use prometheus::{HistogramOpts, HistogramVec, Registry};
-use std::sync::{Arc, LazyLock, RwLock};
+use prometheus::{Histogram, HistogramOpts, HistogramVec, Registry};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
 
+const QUEUE_TYPE_COUNT: usize = 2;
+const PHASE_COUNT: usize = 11;
+const OUTCOME_COUNT: usize = 6;
+const HISTOGRAM_SLOT_COUNT: usize = QUEUE_TYPE_COUNT * PHASE_COUNT * OUTCOME_COUNT;
+
 #[derive(Clone, Copy)]
+#[repr(usize)]
 pub(crate) enum QueueType {
-    Single,
-    Multilane,
+    Single = 0,
+    Multilane = 1,
 }
 impl QueueType {
     fn label(self) -> &'static str {
@@ -18,18 +25,19 @@ impl QueueType {
     }
 }
 #[derive(Clone, Copy)]
+#[repr(usize)]
 pub(crate) enum Phase {
-    DispatchWait,
-    PopBatch,
-    RedisPop,
-    RedisPrune,
-    Handler,
-    Complete,
-    Connection,
-    Watch,
-    OwnerRead,
-    Exec,
-    Unwatch,
+    DispatchWait = 0,
+    PopBatch = 1,
+    RedisPop = 2,
+    RedisPrune = 3,
+    Handler = 4,
+    Complete = 5,
+    Connection = 6,
+    Watch = 7,
+    OwnerRead = 8,
+    Exec = 9,
+    Unwatch = 10,
 }
 impl Phase {
     fn label(self) -> &'static str {
@@ -49,13 +57,14 @@ impl Phase {
     }
 }
 #[derive(Clone, Copy)]
+#[repr(usize)]
 pub(crate) enum Outcome {
-    Success,
-    Error,
-    Cancelled,
-    Conflict,
-    Requeue,
-    Fail,
+    Success = 0,
+    Error = 1,
+    Cancelled = 2,
+    Conflict = 3,
+    Requeue = 4,
+    Fail = 5,
 }
 impl Outcome {
     fn label(self) -> &'static str {
@@ -72,6 +81,7 @@ impl Outcome {
 
 pub struct QueueMetrics {
     duration: HistogramVec,
+    histograms: [OnceLock<Histogram>; HISTOGRAM_SLOT_COUNT],
 }
 impl QueueMetrics {
     pub fn new(registry: &Registry) -> Result<Self, prometheus::Error> {
@@ -80,36 +90,49 @@ impl QueueMetrics {
             .buckets(vec![0.0001,0.0005,0.001,0.005,0.01,0.05,0.1,0.5,1.,5.,15.,60.,300.]),
             &["queue_type","phase","outcome"])?;
         registry.register(Box::new(duration.clone()))?;
-        Ok(Self { duration })
+        Ok(Self {
+            duration,
+            histograms: std::array::from_fn(|_| OnceLock::new()),
+        })
+    }
+
+    fn observe(&self, queue: QueueType, phase: Phase, outcome: Outcome, seconds: f64) {
+        let slot =
+            (queue as usize * PHASE_COUNT + phase as usize) * OUTCOME_COUNT + outcome as usize;
+        let histogram = self.histograms[slot].get_or_init(|| {
+            self.duration
+                .with_label_values(&[queue.label(), phase.label(), outcome.label()])
+        });
+        histogram.observe(seconds);
     }
 }
+static METRICS_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static METRICS: RwLock<Option<Arc<QueueMetrics>>> = RwLock::new(None);
-static DEFAULT: LazyLock<Arc<QueueMetrics>> = LazyLock::new(|| {
-    Arc::new(QueueMetrics::new(&Registry::new()).expect("fixed queue metric definition"))
-});
 pub fn initialize_metrics(metrics: QueueMetrics) {
     *METRICS.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(metrics));
+    METRICS_INITIALIZED.store(true, Ordering::Release);
 }
-fn metrics() -> Arc<QueueMetrics> {
-    METRICS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_else(|| DEFAULT.clone())
+fn metrics() -> Option<Arc<QueueMetrics>> {
+    if !METRICS_INITIALIZED.load(Ordering::Acquire) {
+        return None;
+    }
+    METRICS.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub(crate) struct Timer {
-    metrics: Arc<QueueMetrics>,
-    started: Instant,
+    metrics: Option<Arc<QueueMetrics>>,
+    started: Option<Instant>,
     queue: QueueType,
     phase: Phase,
     outcome: Outcome,
 }
 impl Timer {
     pub(crate) fn start(queue: QueueType, phase: Phase) -> Self {
+        let metrics = metrics();
+        let started = metrics.as_ref().map(|_| Instant::now());
         Self {
-            metrics: metrics(),
-            started: Instant::now(),
+            metrics,
+            started,
             queue,
             phase,
             outcome: Outcome::Cancelled,
@@ -135,10 +158,14 @@ impl Timer {
 }
 impl Drop for Timer {
     fn drop(&mut self) {
-        self.metrics
-            .duration
-            .with_label_values(&[self.queue.label(), self.phase.label(), self.outcome.label()])
-            .observe(self.started.elapsed().as_secs_f64());
+        if let (Some(metrics), Some(started)) = (&self.metrics, self.started) {
+            metrics.observe(
+                self.queue,
+                self.phase,
+                self.outcome,
+                started.elapsed().as_secs_f64(),
+            );
+        }
     }
 }
 pub(crate) async fn measure<T, E>(
@@ -159,8 +186,8 @@ mod tests {
         let registry = Registry::new();
         let metrics = Arc::new(QueueMetrics::new(&registry).unwrap());
         let timer = || Timer {
-            metrics: metrics.clone(),
-            started: Instant::now(),
+            metrics: Some(metrics.clone()),
+            started: Some(Instant::now()),
             queue: QueueType::Single,
             phase: Phase::Handler,
             outcome: Outcome::Cancelled,

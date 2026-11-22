@@ -616,3 +616,69 @@ async fn pruning_final_reference_clears_deferred_cancellation() {
         cleanup(&mut conn, &format!("twmq_multilane:{}", queue.queue_id())).await;
     }
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn zero_batch_housekeeping_preserves_round_robin_lane_order() {
+    let queue = queue().await;
+    queue
+        .push_to_lane("a", JobOptions::new(1).with_id("a1"))
+        .await
+        .unwrap();
+    queue
+        .push_to_lane("a", JobOptions::new(2).with_id("a2"))
+        .await
+        .unwrap();
+    queue
+        .push_to_lane("b", JobOptions::new(3).with_id("b1"))
+        .await
+        .unwrap();
+    queue
+        .push_to_lane("b", JobOptions::new(4).with_id("b2"))
+        .await
+        .unwrap();
+
+    let first = queue.pop_batch_jobs(1).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].0, "a");
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(queue.pop_batch_jobs(0).await.unwrap().is_empty());
+
+    let second = queue.pop_batch_jobs(1).await.unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        second[0].0, "b",
+        "zero-size housekeeping poll must not reset lane scheduling order"
+    );
+
+    let mut conn = queue.redis.clone();
+    cleanup(&mut conn, &format!("twmq_multilane:{}", queue.queue_id())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn multilane_zero_second_lease_rejects_pop_without_removing_pending_jobs() {
+    let mut queue = queue().await;
+    Arc::get_mut(&mut queue).unwrap().options.lease_duration = Duration::ZERO;
+    queue
+        .push_to_lane("a", JobOptions::new(1).with_id("a1"))
+        .await
+        .unwrap();
+
+    assert!(queue.pop_batch_jobs(1).await.is_err());
+
+    let mut conn = queue.redis.clone();
+    let pending: Vec<String> = conn
+        .lrange(queue.lane_pending_list_name("a"), 0, -1)
+        .await
+        .unwrap();
+    assert_eq!(pending, vec!["a1"]);
+    assert_eq!(
+        conn.hlen::<_, usize>(queue.lane_active_hash_name("a"))
+            .await
+            .unwrap(),
+        0
+    );
+    cleanup(&mut conn, &format!("twmq_multilane:{}", queue.queue_id())).await;
+}

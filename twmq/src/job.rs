@@ -12,12 +12,18 @@ pub enum RequeuePosition {
     Last,
 }
 
+impl RequeuePosition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RequeuePosition::First => "first",
+            RequeuePosition::Last => "last",
+        }
+    }
+}
+
 impl Display for RequeuePosition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RequeuePosition::First => write!(f, "first"),
-            RequeuePosition::Last => write!(f, "last"),
-        }
+        f.write_str(self.as_str())
     }
 }
 
