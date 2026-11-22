@@ -201,11 +201,13 @@ impl<H: DurableExecution> QueueBuilder<H, HasRedis, HasName, HasHandler> {
             RedisSource::ConnectionManager(manager, client) => (manager, client),
         };
 
+        let keys = crate::QueueKeys::new(&name);
         Ok(Queue {
             redis,
             #[cfg(test)]
             poll_count: std::sync::atomic::AtomicUsize::new(0),
             transaction_connections: crate::transaction::TransactionConnections::new(client),
+            keys,
             name,
             options: self.options.unwrap_or_default(),
             handler: Arc::new(handler),
