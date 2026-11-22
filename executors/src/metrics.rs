@@ -140,6 +140,17 @@ fn get_metrics() -> Arc<ExecutorMetrics> {
     }
 }
 
+fn get_operation_metrics() -> Arc<operations::OperationMetrics> {
+    let instance = EXECUTOR_METRICS_INSTANCE.read().unwrap();
+    match instance.as_ref() {
+        Some(metrics) => metrics.operations.clone(),
+        None => {
+            drop(instance);
+            DEFAULT_EXECUTOR_METRICS.operations.clone()
+        }
+    }
+}
+
 /// Export metrics in Prometheus format from the default registry
 /// For custom registries, the binary crate should handle metrics export directly
 pub fn export_default_metrics() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {

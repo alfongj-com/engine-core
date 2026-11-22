@@ -374,6 +374,18 @@ impl From<BorrowedTransactionData> for SubmittedTransactionDehydrated {
         SubmittedTransactionDehydrated {
             nonce: data.signed_transaction.nonce(),
             transaction_hash: data.signed_transaction.hash().to_string(),
+            transaction_id: data.transaction_id,
+            queued_at: data.queued_at,
+            submitted_at: EoaExecutorStore::now(),
+        }
+    }
+}
+
+impl From<&BorrowedTransactionData> for SubmittedTransactionDehydrated {
+    fn from(data: &BorrowedTransactionData) -> Self {
+        SubmittedTransactionDehydrated {
+            nonce: data.signed_transaction.nonce(),
+            transaction_hash: data.signed_transaction.hash().to_string(),
             transaction_id: data.transaction_id.clone(),
             queued_at: data.queued_at,
             submitted_at: EoaExecutorStore::now(),
@@ -385,10 +397,58 @@ impl From<BorrowedTransaction> for SubmittedTransaction {
     fn from(data: BorrowedTransaction) -> Self {
         SubmittedTransaction {
             data: data.data.into(),
+            user_request: data.user_request,
+        }
+    }
+}
+
+impl From<&BorrowedTransaction> for SubmittedTransaction {
+    fn from(data: &BorrowedTransaction) -> Self {
+        SubmittedTransaction {
+            data: (&data.data).into(),
             user_request: data.user_request.clone(),
         }
     }
 }
+
+static SUBMITTED_PAGE_SCRIPT: std::sync::LazyLock<twmq::redis::Script> =
+    std::sync::LazyLock::new(|| {
+        twmq::redis::Script::new(
+            r#"
+            local eligible = redis.call('ZCOUNT', KEYS[1], '-inf', ARGV[1])
+            if eligible == 0 then return {{}, 0} end
+            local first = tonumber(ARGV[2]) % eligible
+            local take = math.min(tonumber(ARGV[3]), eligible)
+            local head = math.min(take, eligible - first)
+            local rows = redis.call('ZRANGE', KEYS[1], first, first + head - 1, 'WITHSCORES')
+            if head < take then
+                local tail = redis.call('ZRANGE', KEYS[1], 0, take - head - 1, 'WITHSCORES')
+                for _, value in ipairs(tail) do rows[#rows + 1] = value end
+            end
+            return {rows, (first + take) % eligible}
+            "#,
+        )
+    });
+
+static ADD_TRANSACTION_SCRIPT: std::sync::LazyLock<twmq::redis::Script> = std::sync::LazyLock::new(
+    || {
+        twmq::redis::Script::new(
+            r#"
+            local existing = redis.call('HGET', KEYS[1], 'user_request')
+            if existing then
+                if existing == ARGV[2] then return 0 end
+                return -1
+            end
+            -- A partial/corrupt record also needs reconciliation, not overwrite.
+            if redis.call('EXISTS', KEYS[1]) == 1 then return -1 end
+            if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then return -2 end
+            redis.call('HSET', KEYS[1], 'user_request', ARGV[2], 'status', 'pending', 'created_at', ARGV[3])
+            redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
+            return 1
+        "#,
+        )
+    },
+);
 
 /// Type of nonce allocation for transaction processing
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -494,10 +554,10 @@ impl EoaExecutorStore {
         let borrowed_key = self.borrowed_transactions_hashmap_name();
         let mut conn = self.redis.clone();
 
-        let borrowed_map: HashMap<String, String> = conn.hgetall(&borrowed_key).await?;
-        let mut result = Vec::new();
+        let borrowed_values: Vec<String> = conn.hvals(&borrowed_key).await?;
+        let mut result = Vec::with_capacity(borrowed_values.len());
 
-        for (_transaction_id, transaction_json) in borrowed_map {
+        for transaction_json in borrowed_values {
             let borrowed_data: BorrowedTransactionData = serde_json::from_str(&transaction_json)?;
             result.push(borrowed_data);
         }
@@ -545,22 +605,7 @@ impl EoaExecutorStore {
         }
         // Bound the read even if a future caller passes an untrusted limit.
         let limit = limit.min(4096);
-        let script = twmq::redis::Script::new(
-            r#"
-            local eligible = redis.call('ZCOUNT', KEYS[1], '-inf', ARGV[1])
-            if eligible == 0 then return {{}, 0} end
-            local first = tonumber(ARGV[2]) % eligible
-            local take = math.min(tonumber(ARGV[3]), eligible)
-            local head = math.min(take, eligible - first)
-            local rows = redis.call('ZRANGE', KEYS[1], first, first + head - 1, 'WITHSCORES')
-            if head < take then
-                local tail = redis.call('ZRANGE', KEYS[1], 0, take - head - 1, 'WITHSCORES')
-                for _, value in ipairs(tail) do rows[#rows + 1] = value end
-            end
-            return {rows, (first + take) % eligible}
-            "#,
-        );
-        let (rows, next): (Vec<SubmittedTransactionStringWithNonce>, usize) = script
+        let (rows, next): (Vec<SubmittedTransactionStringWithNonce>, usize) = SUBMITTED_PAGE_SCRIPT
             .key(self.submitted_transactions_zset_name())
             .arg(format!("({count}"))
             // Lua numbers are exact integers only through 2^53. An old/corrupt
@@ -882,10 +927,16 @@ impl EoaExecutorStore {
         transaction_id: &str,
     ) -> Result<Option<TransactionData>, TransactionStoreError> {
         let tx_data_key = self.transaction_data_key_name(transaction_id);
+        let attempts_key = self.transaction_attempts_list_name(transaction_id);
         let mut conn = self.redis.clone();
 
-        // Get the hash data (the transaction data is stored as a hash)
-        let hash_data: HashMap<String, String> = conn.hgetall(&tx_data_key).await?;
+        // Pipeline hash data and attempts list into a single Redis round trip
+        let (hash_data, attempts_json_list): (HashMap<String, String>, Vec<String>) =
+            twmq::redis::pipe()
+                .hgetall(&tx_data_key)
+                .lrange(&attempts_key, 0, -1)
+                .query_async(&mut conn)
+                .await?;
 
         if hash_data.is_empty() {
             return Ok(None);
@@ -919,10 +970,7 @@ impl EoaExecutorStore {
                     transaction_id: transaction_id.to_string(),
                 })?;
 
-        // Extract attempts from separate list
-        let attempts_key = self.transaction_attempts_list_name(transaction_id);
-        let attempts_json_list: Vec<String> = conn.lrange(&attempts_key, 0, -1).await?;
-        let mut attempts = Vec::new();
+        let mut attempts = Vec::with_capacity(attempts_json_list.len());
         for attempt_json in attempts_json_list {
             if let Ok(attempt) = serde_json::from_str::<TransactionAttempt>(&attempt_json) {
                 attempts.push(attempt);
@@ -936,6 +984,37 @@ impl EoaExecutorStore {
             receipt,
             attempts,
         }))
+    }
+
+    /// Lightweight HMGET fetching only `user_request` and `created_at` for gas-bump checks
+    pub(crate) async fn get_transaction_request_and_created_at(
+        &self,
+        transaction_id: &str,
+    ) -> Result<Option<(EoaTransactionRequest, u64)>, TransactionStoreError> {
+        let tx_data_key = self.transaction_data_key_name(transaction_id);
+        let mut conn = self.redis.clone();
+
+        let (user_request_json, created_at_str): (Option<String>, Option<String>) =
+            twmq::redis::cmd("HMGET")
+                .arg(&tx_data_key)
+                .arg("user_request")
+                .arg("created_at")
+                .query_async(&mut conn)
+                .await?;
+
+        let (Some(user_request_json), Some(created_at_str)) = (user_request_json, created_at_str)
+        else {
+            return Ok(None);
+        };
+
+        let user_request: EoaTransactionRequest = serde_json::from_str(&user_request_json)?;
+        let created_at = created_at_str.parse::<u64>().map_err(|_| {
+            TransactionStoreError::TransactionNotFound {
+                transaction_id: transaction_id.to_string(),
+            }
+        })?;
+
+        Ok(Some((user_request, created_at)))
     }
 
     /// Get cached transaction count
@@ -962,27 +1041,15 @@ impl EoaExecutorStore {
 
         // Admission is immutable for the lifetime of the retained request. A
         // retry must never turn a borrowed/submitted/completed intent pending.
-        let outcome: i64 = twmq::redis::Script::new(r#"
-            local existing = redis.call('HGET', KEYS[1], 'user_request')
-            if existing then
-                if existing == ARGV[2] then return 0 end
-                return -1
-            end
-            -- A partial/corrupt record also needs reconciliation, not overwrite.
-            if redis.call('EXISTS', KEYS[1]) == 1 then return -1 end
-            if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then return -2 end
-            redis.call('HSET', KEYS[1], 'user_request', ARGV[2], 'status', 'pending', 'created_at', ARGV[3])
-            redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
-            return 1
-        "#)
-        .key(self.transaction_data_key_name(transaction_id))
-        .key(self.pending_transactions_zset_name())
-        .arg(transaction_id)
-        .arg(user_request_json)
-        .arg(now)
-        .arg(MAX_PENDING_TRANSACTIONS)
-        .invoke_async(&mut self.redis.clone())
-        .await?;
+        let outcome: i64 = ADD_TRANSACTION_SCRIPT
+            .key(self.transaction_data_key_name(transaction_id))
+            .key(self.pending_transactions_zset_name())
+            .arg(transaction_id)
+            .arg(user_request_json)
+            .arg(now)
+            .arg(MAX_PENDING_TRANSACTIONS)
+            .invoke_async(&mut self.redis.clone())
+            .await?;
 
         if outcome == -2 {
             return Err(TransactionStoreError::CapacityExceeded);

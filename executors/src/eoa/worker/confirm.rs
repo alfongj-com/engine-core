@@ -145,49 +145,87 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 }
             })?;
 
-        if self.store.is_manual_reset_scheduled().await? {
+        // Pipeline initial state reads into a single Redis round trip
+        let (manual_reset, mut cached_tx_count, initial_health_json, initial_gap_replay): (
+            bool,
+            Option<u64>,
+            Option<String>,
+            Option<String>,
+        ) = twmq::redis::pipe()
+            .exists(self.store.manual_reset_key_name())
+            .get(self.store.last_transaction_count_key_name())
+            .get(self.store.eoa_health_key_name())
+            .get(self.gap_replay_key())
+            .query_async(&mut self.store.redis.clone())
+            .await
+            .map_err(TransactionStoreError::from)?;
+
+        let mut cached_health: Option<crate::eoa::store::EoaHealth> = initial_health_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(TransactionStoreError::from)?;
+        let mut prefetched_gap_replay = Some(initial_gap_replay);
+
+        if manual_reset {
             tracing::info!("Manual reset scheduled, executing now");
             match self.store.reset_nonces(transaction_counts.latest).await {
                 Err(TransactionStoreError::UnresolvedNonceReservations) => {
                     tracing::warn!("Deferring manual nonce reset until signed attempts settle");
                 }
-                result => result?,
+                Ok(()) => {
+                    cached_tx_count = Some(transaction_counts.latest);
+                    cached_health = None;
+                    prefetched_gap_replay = None;
+                }
+                Err(e) => return Err(e.into()),
             }
         }
 
-        let cached_transaction_count = match self.store.get_cached_transaction_count().await {
-            Err(e) => match e {
-                TransactionStoreError::NonceSyncRequired { .. } => {
-                    tracing::warn!(
-                        cached_transaction_count = transaction_counts.latest,
-                        "Nonce sync required, store was uninitialized, updating cached transaction count with current chain transaction count"
-                    );
-                    self.store
-                        .update_cached_transaction_count(transaction_counts.latest)
-                        .await?;
-                    transaction_counts.latest
-                }
-                _ => return Err(e.into()),
-            },
-            Ok(cached_nonce) => cached_nonce,
+        let cached_transaction_count = match cached_tx_count {
+            Some(cached_nonce) => cached_nonce,
+            None => {
+                tracing::warn!(
+                    cached_transaction_count = transaction_counts.latest,
+                    "Nonce sync required, store was uninitialized, updating cached transaction count with current chain transaction count"
+                );
+                self.store
+                    .update_cached_transaction_count(transaction_counts.latest)
+                    .await?;
+                cached_health = None;
+                transaction_counts.latest
+            }
         };
 
         // A rollback or a stalled submitted suffix can contain many nonce gaps.
         // Recover existing wires on a separate bounded cadence; neither an RPC
         // error nor an accepted rebroadcast is counted as new useful work.
-        self.replay_submitted_gap(transaction_counts.latest, cached_transaction_count)
-            .await?;
+        self.replay_submitted_gap_with_cache(
+            transaction_counts.latest,
+            cached_transaction_count,
+            prefetched_gap_replay,
+            &mut cached_health,
+        )
+        .await?;
 
         // Only canonical nonce progress resets the stall clock. A sequencer's
         // preconfirmation can stay ahead indefinitely without inclusion.
         if transaction_counts.latest <= cached_transaction_count {
-            let current_health = self.get_eoa_health().await?;
+            let current_health = match cached_health.as_ref() {
+                Some(health) => health,
+                None => {
+                    let loaded = self.get_eoa_health().await?;
+                    cached_health.insert(loaded)
+                }
+            };
             let now = EoaExecutorStore::now();
             // No nonce progress - check if we should attempt gas bumping for stalled nonce
             let time_since_movement = now.saturating_sub(current_health.last_nonce_movement_at);
 
             // Check if EOA has sufficient funds before attempting gas bump
             let is_out_of_funds = current_health.balance <= current_health.balance_threshold;
+            let balance = current_health.balance;
+            let balance_threshold = current_health.balance_threshold;
 
             // These indexed counts cost one Redis round trip only after a
             // threshold is reached. Mined-but-unfinalized attempts and an idle
@@ -212,8 +250,8 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     tracing::warn!(
                         time_since_movement = time_since_movement,
                         stall_timeout = NONCE_STALL_LIMIT_MS,
-                        balance = ?current_health.balance,
-                        balance_threshold = ?current_health.balance_threshold,
+                        balance = ?balance,
+                        balance_threshold = ?balance_threshold,
                         "Nonce has been stalled, but EOA is out of funds - skipping gas bump"
                     );
                 } else {
@@ -238,6 +276,8 @@ impl<C: Chain> EoaExecutorWorker<C> {
                             "Gas bump failed; preserving submitted intent for reconciliation"
                         );
                     }
+                    // Gas bump may have updated balance_threshold or last_nonce_movement_at
+                    cached_health = None;
                 }
             }
 
@@ -289,11 +329,15 @@ impl<C: Chain> EoaExecutorWorker<C> {
             self.store
                 .update_cached_transaction_count(transaction_counts.latest)
                 .await?;
+            cached_health = None;
         }
 
         // Settlement polling has its own cadence; provisional nonce observation
         // above still frees the mempool window on every send cycle.
-        let mut health = self.get_eoa_health().await?;
+        let mut health = match cached_health {
+            Some(health) => health,
+            None => self.get_eoa_health().await?,
+        };
         let now = EoaExecutorStore::now();
         if now.saturating_sub(health.last_finality_poll_at) < FINALITY_POLL_INTERVAL_MS {
             return Ok(CleanupReport::default());
@@ -321,8 +365,10 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 MAX_RECEIPTS_PER_POLL,
             )
             .await?;
-        health.finality_scan_offset = next_offset;
-        self.store.update_health_data(&health).await?;
+        if next_offset != health.finality_scan_offset {
+            health.finality_scan_offset = next_offset;
+            self.store.update_health_data(&health).await?;
+        }
         if waiting_txs.is_empty() {
             return Ok(CleanupReport::default());
         }
@@ -463,21 +509,16 @@ impl<C: Chain> EoaExecutorWorker<C> {
             )
             .await?;
 
-        // If we confirmed any transactions, update the health timestamp even if latest hasn't caught up yet
-        // This handles the case where flashblocks preconfirmed is ahead of latest
-        if !successes.is_empty() {
-            // Update health timestamp to reflect nonce movement from confirmations
-            if let Ok(mut health) = self.get_eoa_health().await {
-                let now = EoaExecutorStore::now();
-                health.last_nonce_movement_at = now;
-                health.last_confirmation_at = now;
-                if let Err(e) = self.store.update_health_data(&health).await {
-                    tracing::warn!(
-                        error = ?e,
-                        "Failed to update health timestamp after confirming transactions"
-                    );
-                }
-            }
+        // Update health timestamp to reflect nonce movement from confirmations
+        // even if latest hasn't caught up yet (e.g. flashblocks preconfirmed ahead of latest)
+        let now = EoaExecutorStore::now();
+        health.last_nonce_movement_at = now;
+        health.last_confirmation_at = now;
+        if let Err(e) = self.store.update_health_data(&health).await {
+            tracing::warn!(
+                error = ?e,
+                "Failed to update health timestamp after confirming transactions"
+            );
         }
 
         Ok(report)
@@ -501,6 +542,55 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .get_submitted_transactions_for_nonce(expected_nonce)
             .await?;
 
+        // Identify newest transaction and validate stall age via lightweight HMGET
+        // before spending receipt RPCs on transactions that are ineligible for a bump.
+        let newest_transaction = if submitted_transactions.len() == 1 {
+            submitted_transactions.first()
+        } else {
+            submitted_transactions
+                .iter()
+                .max_by_key(|tx| tx.submitted_at)
+        };
+
+        let Some(newest_transaction) = newest_transaction else {
+            tracing::warn!(
+                nonce = expected_nonce,
+                "Stalled nonce has no original request; preserving recovery evidence for reconciliation"
+            );
+            return Ok(false);
+        };
+
+        let Some((user_request, created_at)) = self
+            .store
+            .get_transaction_request_and_created_at(&newest_transaction.transaction_id)
+            .await?
+        else {
+            tracing::warn!(
+                nonce = expected_nonce,
+                "Stalled nonce has no original request; preserving recovery evidence for reconciliation"
+            );
+            return Ok(false);
+        };
+
+        let transaction_id = &newest_transaction.transaction_id;
+        tracing::info!(
+            transaction_id = ?transaction_id,
+            nonce = expected_nonce,
+            "Found newest transaction for gas bump"
+        );
+
+        let time_since_queuing = EoaExecutorStore::now().saturating_sub(created_at);
+        if time_since_queuing < NONCE_STALL_LIMIT_MS {
+            tracing::warn!(
+                transaction_id = ?transaction_id,
+                nonce = expected_nonce,
+                time_since_queuing = time_since_queuing,
+                stall_timeout = NONCE_STALL_LIMIT_MS,
+                "Transaction has not been queued for long enough, skipping gas bump"
+            );
+            return Ok(false);
+        }
+
         // A consumed nonce may briefly disagree with a receipt backend. Never
         // replace a canonically included attempt just because latest-count is stale.
         for attempt in &submitted_transactions {
@@ -520,206 +610,156 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
         }
 
-        // Load transaction data for all IDs and find the newest one
-        let newest_transaction = if submitted_transactions.len() == 1 {
-            submitted_transactions.first()
-        } else {
-            submitted_transactions
-                .iter()
-                .max_by_key(|tx| tx.submitted_at)
-        };
-
-        let newest_transaction_data = match newest_transaction {
-            Some(tx) => self.store.get_transaction_data(&tx.transaction_id).await?,
-            None => None,
-        };
-
-        if let Some(newest_transaction_data) = newest_transaction_data {
-            tracing::info!(
-                transaction_id = ?newest_transaction_data.transaction_id,
-                nonce = expected_nonce,
-                "Found newest transaction for gas bump"
-            );
-
-            let time_since_queuing =
-                EoaExecutorStore::now().saturating_sub(newest_transaction_data.created_at);
-
-            if time_since_queuing < NONCE_STALL_LIMIT_MS {
-                tracing::warn!(
-                    transaction_id = ?newest_transaction_data.transaction_id,
-                    nonce = expected_nonce,
-                    time_since_queuing = time_since_queuing,
-                    stall_timeout = NONCE_STALL_LIMIT_MS,
-                    "Transaction has not been queued for long enough, skipping gas bump"
-                );
-                return Ok(false);
-            }
-
-            // Get the latest attempt to extract gas values from
-            // Build typed transaction -> manually bump -> sign
-            let typed_tx = match self
-                .build_typed_transaction(&newest_transaction_data.user_request, expected_nonce)
-                .await
-            {
-                Ok(tx) => tx,
-                Err(e) => {
-                    // Check if this is a balance threshold issue during simulation
-                    if let EoaExecutorWorkerError::TransactionSimulationFailed {
-                        inner_error, ..
-                    } = &e
-                    {
-                        if should_update_balance_threshold(inner_error)
-                            && let Err(e) = self.update_balance_threshold().await
-                        {
-                            tracing::error!("Failed to update balance threshold: {}", e);
-                        }
-                    } else if let EoaExecutorWorkerError::RpcError { inner_error, .. } = &e
-                        && should_update_balance_threshold(inner_error)
+        // Build typed transaction -> manually bump -> sign
+        let typed_tx = match self
+            .build_typed_transaction(&user_request, expected_nonce)
+            .await
+        {
+            Ok(tx) => tx,
+            Err(e) => {
+                // Check if this is a balance threshold issue during simulation
+                if let EoaExecutorWorkerError::TransactionSimulationFailed { inner_error, .. } = &e
+                {
+                    if should_update_balance_threshold(inner_error)
                         && let Err(e) = self.update_balance_threshold().await
                     {
                         tracing::error!("Failed to update balance threshold: {}", e);
                     }
-                    // Check if nonce has moved ahead since we started the gas bump
-                    // This handles the race condition where the original transaction
-                    // confirmed between our initial nonce check and the gas bump attempt
-                    let fresh_transaction_counts = match self
-                        .chain
-                        .provider()
-                        .get_transaction_counts_with_flashblocks_support(
-                            self.eoa,
-                            self.chain.use_pending_for_preconfirmation(),
-                        )
-                        .await
-                    {
-                        Ok(counts) => counts,
-                        Err(rpc_error) => {
-                            tracing::warn!(
-                                transaction_id = ?newest_transaction_data.transaction_id,
-                                nonce = expected_nonce,
-                                error = ?e,
-                                rpc_check_error = %engine_core::error::rpc_error_diagnostic(&rpc_error),
-                                "Failed to build typed transaction for gas bump and also failed to check nonce"
-                            );
-                            return Err(e);
-                        }
-                    };
-
-                    // If nonce has moved ahead, the transaction likely confirmed
-                    // Break out of gas bump flow and let regular confirmation flow handle it
-                    if fresh_transaction_counts.latest > expected_nonce {
-                        tracing::info!(
-                            transaction_id = ?newest_transaction_data.transaction_id,
+                } else if let EoaExecutorWorkerError::RpcError { inner_error, .. } = &e
+                    && should_update_balance_threshold(inner_error)
+                    && let Err(e) = self.update_balance_threshold().await
+                {
+                    tracing::error!("Failed to update balance threshold: {}", e);
+                }
+                // Check if nonce has moved ahead since we started the gas bump
+                // This handles the race condition where the original transaction
+                // confirmed between our initial nonce check and the gas bump attempt
+                let fresh_transaction_counts = match self
+                    .chain
+                    .provider()
+                    .get_transaction_counts_with_flashblocks_support(
+                        self.eoa,
+                        self.chain.use_pending_for_preconfirmation(),
+                    )
+                    .await
+                {
+                    Ok(counts) => counts,
+                    Err(rpc_error) => {
+                        tracing::warn!(
+                            transaction_id = ?transaction_id,
                             nonce = expected_nonce,
-                            current_preconfirmed_nonce = fresh_transaction_counts.preconfirmed,
-                            current_latest_nonce = fresh_transaction_counts.latest,
-                            "Gas bump simulation failed after canonical nonce progress; returning to confirmation flow"
+                            error = ?e,
+                            rpc_check_error = %engine_core::error::rpc_error_diagnostic(&rpc_error),
+                            "Failed to build typed transaction for gas bump and also failed to check nonce"
                         );
-
-                        if let Ok(mut health) = self.get_eoa_health().await {
-                            let now = EoaExecutorStore::now();
-                            health.last_nonce_movement_at = now;
-                            health.last_confirmation_at = now;
-                            if let Err(update_err) = self.store.update_health_data(&health).await {
-                                tracing::warn!(
-                                    error = ?update_err,
-                                    nonce = expected_nonce,
-                                    "Detected nonce movement but failed to refresh health data"
-                                );
-                            }
-                        }
-                        // Return success to break out of gas bump flow
-                        // The regular confirmation flow will handle the confirmed transaction
-                        return Ok(true);
+                        return Err(e);
                     }
+                };
 
-                    tracing::warn!(
-                        transaction_id = ?newest_transaction_data.transaction_id,
+                // If nonce has moved ahead, the transaction likely confirmed
+                // Break out of gas bump flow and let regular confirmation flow handle it
+                if fresh_transaction_counts.latest > expected_nonce {
+                    tracing::info!(
+                        transaction_id = ?transaction_id,
                         nonce = expected_nonce,
                         current_preconfirmed_nonce = fresh_transaction_counts.preconfirmed,
                         current_latest_nonce = fresh_transaction_counts.latest,
-                        error = ?e,
-                        "Failed to build typed transaction for gas bump and nonce has not moved ahead"
+                        "Gas bump simulation failed after canonical nonce progress; returning to confirmation flow"
                     );
-                    return Err(e);
+
+                    if let Ok(mut health) = self.get_eoa_health().await {
+                        let now = EoaExecutorStore::now();
+                        health.last_nonce_movement_at = now;
+                        health.last_confirmation_at = now;
+                        if let Err(update_err) = self.store.update_health_data(&health).await {
+                            tracing::warn!(
+                                error = ?update_err,
+                                nonce = expected_nonce,
+                                "Detected nonce movement but failed to refresh health data"
+                            );
+                        }
+                    }
+                    // Return success to break out of gas bump flow
+                    // The regular confirmation flow will handle the confirmed transaction
+                    return Ok(true);
                 }
-            };
-            let Some(bumped_typed_tx) = self.apply_gas_bump_to_typed_transaction(
-                typed_tx,
-                120,
-                &newest_transaction_data.user_request,
-            ) else {
-                tracing::info!(
-                    transaction_id = ?newest_transaction_data.transaction_id,
+
+                tracing::warn!(
+                    transaction_id = ?transaction_id,
                     nonce = expected_nonce,
-                    "Caller fee ceiling leaves no permitted increase; preserving submitted intent"
+                    current_preconfirmed_nonce = fresh_transaction_counts.preconfirmed,
+                    current_latest_nonce = fresh_transaction_counts.latest,
+                    error = ?e,
+                    "Failed to build typed transaction for gas bump and nonce has not moved ahead"
                 );
-                return Ok(false);
-            };
-            let bumped_tx = match self
-                .sign_transaction(
-                    bumped_typed_tx,
-                    &newest_transaction_data.user_request.signing_credential,
-                )
-                .await
-            {
-                Ok(tx) => tx,
-                Err(e) => {
-                    tracing::warn!(
-                        transaction_id = ?newest_transaction_data.transaction_id,
-                        nonce = expected_nonce,
-                        error = ?e,
-                        "Failed to sign transaction for gas bump"
-                    );
-                    return Err(e);
-                }
-            };
-
-            // Record the gas bump attempt
-            self.store
-                .add_gas_bump_attempt(
-                    &SubmittedTransactionDehydrated {
-                        nonce: expected_nonce,
-                        transaction_hash: bumped_tx.hash().to_string(),
-                        transaction_id: newest_transaction_data.transaction_id.clone(),
-                        submitted_at: EoaExecutorStore::now(),
-                        queued_at: newest_transaction_data.created_at,
-                    },
-                    bumped_tx.clone(),
-                )
-                .await?;
-
-            // Send the bumped transaction
-            crate::recovery::before_eoa(&newest_transaction_data.user_request, &bumped_tx).await?;
-            let tx_envelope = bumped_tx.into();
-            match self.chain.provider().send_tx_envelope(tx_envelope).await {
-                Ok(_) => {
-                    tracing::info!(
-                        transaction_id = ?newest_transaction_data.transaction_id,
-                        nonce = expected_nonce,
-                        "Successfully sent gas bumped transaction"
-                    );
-                    Ok(true)
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        transaction_id = ?newest_transaction_data.transaction_id,
-                        nonce = expected_nonce,
-                        error = %engine_core::error::rpc_error_diagnostic(&e),
-                        "Failed to send gas bumped transaction"
-                    );
-                    // Don't fail the worker, just log the error
-                    Err(EoaExecutorWorkerError::RpcError {
-                        message: String::from("Failed to send gas bumped transaction"),
-                        inner_error: e.to_engine_error(&self.chain),
-                    })
-                }
+                return Err(e);
             }
-        } else {
-            tracing::warn!(
+        };
+        let Some(bumped_typed_tx) =
+            self.apply_gas_bump_to_typed_transaction(typed_tx, 120, &user_request)
+        else {
+            tracing::info!(
+                transaction_id = ?transaction_id,
                 nonce = expected_nonce,
-                "Stalled nonce has no original request; preserving recovery evidence for reconciliation"
+                "Caller fee ceiling leaves no permitted increase; preserving submitted intent"
             );
-            Ok(false)
+            return Ok(false);
+        };
+        let bumped_tx = match self
+            .sign_transaction(bumped_typed_tx, &user_request.signing_credential)
+            .await
+        {
+            Ok(tx) => tx,
+            Err(e) => {
+                tracing::warn!(
+                    transaction_id = ?transaction_id,
+                    nonce = expected_nonce,
+                    error = ?e,
+                    "Failed to sign transaction for gas bump"
+                );
+                return Err(e);
+            }
+        };
+
+        // Record the gas bump attempt
+        self.store
+            .add_gas_bump_attempt(
+                &SubmittedTransactionDehydrated {
+                    nonce: expected_nonce,
+                    transaction_hash: bumped_tx.hash().to_string(),
+                    transaction_id: transaction_id.clone(),
+                    submitted_at: EoaExecutorStore::now(),
+                    queued_at: created_at,
+                },
+                bumped_tx.clone(),
+            )
+            .await?;
+
+        // Send the bumped transaction
+        crate::recovery::before_eoa(&user_request, &bumped_tx).await?;
+        let tx_envelope = bumped_tx.into();
+        match self.chain.provider().send_tx_envelope(tx_envelope).await {
+            Ok(_) => {
+                tracing::info!(
+                    transaction_id = ?transaction_id,
+                    nonce = expected_nonce,
+                    "Successfully sent gas bumped transaction"
+                );
+                Ok(true)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    transaction_id = ?transaction_id,
+                    nonce = expected_nonce,
+                    error = %engine_core::error::rpc_error_diagnostic(&e),
+                    "Failed to send gas bumped transaction"
+                );
+                // Don't fail the worker, just log the error
+                Err(EoaExecutorWorkerError::RpcError {
+                    message: String::from("Failed to send gas bumped transaction"),
+                    inner_error: e.to_engine_error(&self.chain),
+                })
+            }
         }
     }
 }

@@ -175,6 +175,20 @@ async fn coordinate(transport: Arc<BoundedRpcSender>, mut receiver: mpsc::Receiv
                     if pending.is_empty() { deadline = Some(Instant::now() + COLLECTION_DELAY); }
                     pending.push(poll);
                 }
+                while pending.len() < MAX_SIGNATURES {
+                    match receiver.try_recv() {
+                        Ok(poll) => {
+                            if !poll.reply.is_closed() {
+                                if pending.is_empty() {
+                                    deadline = Some(Instant::now() + COLLECTION_DELAY);
+                                }
+                                pending.push(poll);
+                            }
+                        }
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => return,
+                    }
+                }
             }
             _ = in_flight.next(), if !in_flight.is_empty() => {}
             _ = async {
@@ -257,6 +271,9 @@ async fn dispatch(transport: Arc<BoundedRpcSender>, mut batch: Vec<Poll>) {
     match result {
         Ok(response) => {
             for (poll, status) in batch.into_iter().zip(response.value) {
+                if poll.reply.is_closed() {
+                    continue;
+                }
                 let result = validate_status(status, response.context.slot)
                     .map(|status| json!({"context": response.context, "value": [status]}));
                 let _ = poll.reply.send(result);

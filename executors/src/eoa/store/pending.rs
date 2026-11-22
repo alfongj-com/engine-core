@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use alloy::{consensus::Transaction, primitives::Address};
-use twmq::redis::{AsyncCommands, Pipeline, aio::MultiplexedConnection};
+use twmq::redis::{Pipeline, aio::MultiplexedConnection};
 
 use crate::eoa::{
     EoaExecutorStore,
@@ -58,10 +58,18 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
 
         validate_unique_allocations(self.transactions)?;
 
-        // Get current optimistic nonce
-        let current_optimistic: Option<u64> = conn
-            .get(self.keys.optimistic_transaction_count_key_name())
-            .await?;
+        // Pipeline optimistic nonce read with pending membership check (ZMSCORE)
+        let mut pipe = twmq::redis::pipe();
+        pipe.get(self.keys.optimistic_transaction_count_key_name());
+        let mut zmscore = twmq::redis::cmd("ZMSCORE");
+        zmscore.arg(self.keys.pending_transactions_zset_name());
+        for tx in self.transactions {
+            zmscore.arg(&tx.transaction_id);
+        }
+        pipe.add_command(zmscore);
+        let (current_optimistic, scores): (Option<u64>, Vec<Option<u64>>) =
+            pipe.query_async(conn).await?;
+
         let current_optimistic_nonce =
             current_optimistic.ok_or(TransactionStoreError::NonceSyncRequired {
                 eoa: self.eoa,
@@ -74,7 +82,7 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
             .iter()
             .map(|tx| tx.signed_transaction.nonce())
             .collect();
-        nonces.sort();
+        nonces.sort_unstable();
 
         // Check that nonces are sequential with no gaps
         for (i, &nonce) in nonces.iter().enumerate() {
@@ -99,23 +107,11 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
             });
         }
 
-        // Verify all transactions exist in pending queue using batched ZSCORE calls
-        if !self.transactions.is_empty() {
-            let mut pipe = twmq::redis::pipe();
-            for tx in self.transactions {
-                pipe.zscore(
-                    self.keys.pending_transactions_zset_name(),
-                    &tx.transaction_id,
-                );
-            }
-            let scores: Vec<Option<u64>> = pipe.query_async(conn).await?;
-
-            for (tx, score) in self.transactions.iter().zip(scores.iter()) {
-                if score.is_none() {
-                    return Err(TransactionStoreError::TransactionNotInPendingQueue {
-                        transaction_id: tx.transaction_id.clone(),
-                    });
-                }
+        for (tx, score) in self.transactions.iter().zip(scores.iter()) {
+            if score.is_none() {
+                return Err(TransactionStoreError::TransactionNotInPendingQueue {
+                    transaction_id: tx.transaction_id.clone(),
+                });
             }
         }
 
@@ -141,12 +137,23 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
         let pending_key = self.keys.pending_transactions_zset_name();
         let optimistic_key = self.keys.optimistic_transaction_count_key_name();
 
-        for (tx, borrowed_json) in self.transactions.iter().zip(serialized_transactions.iter()) {
-            // Remove from pending queue
-            pipeline.zrem(&pending_key, &tx.transaction_id);
+        let pending_ids: Vec<&str> = self
+            .transactions
+            .iter()
+            .map(|tx| tx.transaction_id.as_str())
+            .collect();
+        let borrowed_entries: Vec<(&str, &str)> = self
+            .transactions
+            .iter()
+            .zip(serialized_transactions.iter())
+            .map(|(tx, json)| (tx.transaction_id.as_str(), json.as_str()))
+            .collect();
 
+        if !pending_ids.is_empty() {
+            // Remove from pending queue
+            pipeline.zrem(&pending_key, &pending_ids);
             // Add to borrowed state
-            pipeline.hset(&borrowed_key, &tx.transaction_id, borrowed_json);
+            pipeline.hset_multiple(&borrowed_key, &borrowed_entries);
         }
 
         let new_optimistic_tx_count = self
@@ -209,10 +216,17 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithRecycledNonces<'_> {
 
         validate_unique_allocations(self.transactions)?;
 
-        // Get all recycled nonces
-        let recycled_nonces: HashSet<u64> = conn
-            .zrange(self.keys.recycled_nonces_zset_name(), 0, -1)
-            .await?;
+        // Pipeline recycled nonces read with pending membership check (ZMSCORE)
+        let mut pipe = twmq::redis::pipe();
+        pipe.zrange(self.keys.recycled_nonces_zset_name(), 0, -1);
+        let mut zmscore = twmq::redis::cmd("ZMSCORE");
+        zmscore.arg(self.keys.pending_transactions_zset_name());
+        for tx in self.transactions {
+            zmscore.arg(&tx.transaction_id);
+        }
+        pipe.add_command(zmscore);
+        let (recycled_nonces, scores): (HashSet<u64>, Vec<Option<u64>>) =
+            pipe.query_async(conn).await?;
 
         // Verify all nonces are in recycled set
         for tx in self.transactions {
@@ -222,23 +236,11 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithRecycledNonces<'_> {
             }
         }
 
-        // Verify all transactions exist in pending queue using batched ZSCORE calls
-        if !self.transactions.is_empty() {
-            let mut pipe = twmq::redis::pipe();
-            for tx in self.transactions {
-                pipe.zscore(
-                    self.keys.pending_transactions_zset_name(),
-                    &tx.transaction_id,
-                );
-            }
-            let scores: Vec<Option<u64>> = pipe.query_async(conn).await?;
-
-            for (tx, score) in self.transactions.iter().zip(scores.iter()) {
-                if score.is_none() {
-                    return Err(TransactionStoreError::TransactionNotInPendingQueue {
-                        transaction_id: tx.transaction_id.clone(),
-                    });
-                }
+        for (tx, score) in self.transactions.iter().zip(scores.iter()) {
+            if score.is_none() {
+                return Err(TransactionStoreError::TransactionNotInPendingQueue {
+                    transaction_id: tx.transaction_id.clone(),
+                });
             }
         }
 
@@ -264,17 +266,30 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithRecycledNonces<'_> {
         let pending_key = self.keys.pending_transactions_zset_name();
         let borrowed_key = self.keys.borrowed_transactions_hashmap_name();
 
-        for (tx, borrowed_json) in self.transactions.iter().zip(serialized_transactions.iter()) {
-            let nonce = tx.signed_transaction.nonce();
+        let nonces: Vec<u64> = self
+            .transactions
+            .iter()
+            .map(|tx| tx.signed_transaction.nonce())
+            .collect();
+        let pending_ids: Vec<&str> = self
+            .transactions
+            .iter()
+            .map(|tx| tx.transaction_id.as_str())
+            .collect();
+        let borrowed_entries: Vec<(&str, &str)> = self
+            .transactions
+            .iter()
+            .zip(serialized_transactions.iter())
+            .map(|(tx, json)| (tx.transaction_id.as_str(), json.as_str()))
+            .collect();
 
-            // Remove nonce from recycled set
-            pipeline.zrem(&recycled_key, nonce);
-
+        if !pending_ids.is_empty() {
+            // Remove nonces from recycled set
+            pipeline.zrem(&recycled_key, &nonces);
             // Remove from pending queue
-            pipeline.zrem(&pending_key, &tx.transaction_id);
-
+            pipeline.zrem(&pending_key, &pending_ids);
             // Add to borrowed state
-            pipeline.hset(&borrowed_key, &tx.transaction_id, borrowed_json);
+            pipeline.hset_multiple(&borrowed_key, &borrowed_entries);
         }
 
         self.transactions.len()

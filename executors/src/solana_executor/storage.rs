@@ -114,18 +114,118 @@ fn processing_script(body: &str) -> redis::Script {
     redis::Script::new(&format!("{PROCESSING_LOCK_OWNERSHIP}\n{body}"))
 }
 
+static RELEASE_LOCK_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+    redis::Script::new(
+        r#"
+        if redis.call("get", KEYS[1]) == ARGV[1] then
+            return redis.call("del", KEYS[1])
+        else
+            return 0
+        end
+        "#,
+    )
+});
+
+static STILL_HELD_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+    processing_script("return owns_processing_lock(KEYS[1], ARGV[1]) and 1 or 0")
+});
+
+static ACQUIRE_LOCK_WITH_LEASE_SCRIPT: std::sync::LazyLock<redis::Script> =
+    std::sync::LazyLock::new(|| {
+        processing_script(
+            r#"
+            local owner = {metadata_key=KEYS[2], lease_key=KEYS[3], token=ARGV[1]}
+            if not owner_is_live(owner) then return -1 end
+            local old = redis.call('GET', KEYS[1])
+            if old then
+                local ok, record = pcall(cjson.decode, old)
+                if not ok or type(record) ~= 'table' or record.version ~= 1
+                    or not owner_is_well_formed(record.owner) then return 0 end
+                if owner_is_live(record.owner) then return 0 end
+            end
+            redis.call('SET', KEYS[1], ARGV[2], 'EX', 120)
+            return 1
+        "#,
+        )
+    });
+
+static STORE_ATTEMPT_IF_NOT_EXISTS_SCRIPT: std::sync::LazyLock<redis::Script> =
+    std::sync::LazyLock::new(|| {
+        processing_script(
+            r#"
+            local lock_key = KEYS[1]
+            local lock_value = ARGV[1]
+            local attempt_key = KEYS[2]
+            local attempt_json = ARGV[2]
+
+            -- Check if we still hold the lock
+            if not owns_processing_lock(lock_key, lock_value) then
+                return redis.error_reply('ERR lock lost')
+            end
+
+            -- Try to store attempt if it doesn't exist
+            local result = redis.call('SET', attempt_key, attempt_json, 'NX')
+            if result then
+                return 1
+            else
+                return 0
+            end
+            "#,
+        )
+    });
+
+static GET_ATTEMPT_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+    processing_script(
+        r#"
+        local lock_key = KEYS[1]
+        local lock_value = ARGV[1]
+        local attempt_key = KEYS[2]
+
+        -- Check if we still hold the lock
+        if not owns_processing_lock(lock_key, lock_value) then
+            return redis.error_reply('ERR lock lost')
+        end
+
+        -- Get the attempt
+        redis.call('PERSIST', attempt_key)
+        return redis.call('GET', attempt_key)
+        "#,
+    )
+});
+
+static UPDATE_ATTEMPT_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+    processing_script(
+        r#"
+        local lock_key = KEYS[1]
+        local lock_value = ARGV[1]
+        local attempt_key = KEYS[2]
+        local attempt_json = ARGV[2]
+
+        -- Check if we still hold the lock
+        if not owns_processing_lock(lock_key, lock_value) then
+            return redis.error_reply('ERR lock lost')
+        end
+
+        -- Update the attempt
+        redis.call('SET', attempt_key, attempt_json)
+        return 1
+        "#,
+    )
+});
+
 /// Represents a lock held on a transaction
 /// When dropped, the lock is automatically released
 pub struct TransactionLock {
     redis: ConnectionManager,
     lock_key: String,
     lock_value: String,
+    released: bool,
 }
 
 impl TransactionLock {
     /// Check if we still hold the lock
     pub async fn still_held(&self) -> Result<bool, redis::RedisError> {
-        processing_script("return owns_processing_lock(KEYS[1], ARGV[1]) and 1 or 0")
+        STILL_HELD_SCRIPT
             .key(&self.lock_key)
             .arg(&self.lock_value)
             .invoke_async::<i32>(&mut self.redis.clone())
@@ -134,46 +234,36 @@ impl TransactionLock {
     }
 
     /// Explicitly release the lock
-    pub async fn release(self) -> Result<(), redis::RedisError> {
-        // Use Lua script to atomically check and delete only if we own the lock
-        let script = r#"
-            if redis.call("get", KEYS[1]) == ARGV[1] then
-                return redis.call("del", KEYS[1])
-            else
-                return 0
-            end
-        "#;
-
-        let _: i32 = redis::Script::new(script)
+    pub async fn release(mut self) -> Result<(), redis::RedisError> {
+        let _: i32 = RELEASE_LOCK_SCRIPT
             .key(&self.lock_key)
             .arg(&self.lock_value)
             .invoke_async(&mut self.redis.clone())
             .await?;
 
+        self.released = true;
         Ok(())
     }
 }
 
 impl Drop for TransactionLock {
     fn drop(&mut self) {
+        if self.released {
+            return;
+        }
         // Best effort release on drop (fire and forget)
-        let redis = self.redis.clone();
-        let lock_key = self.lock_key.clone();
-        let lock_value = self.lock_value.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut redis = self.redis.clone();
+        let lock_key = std::mem::take(&mut self.lock_key);
+        let lock_value = std::mem::take(&mut self.lock_value);
 
-        tokio::spawn(async move {
-            let script = r#"
-                if redis.call("get", KEYS[1]) == ARGV[1] then
-                    return redis.call("del", KEYS[1])
-                else
-                    return 0
-                end
-            "#;
-
-            let _: Result<i32, _> = redis::Script::new(script)
+        handle.spawn(async move {
+            let _: Result<i32, _> = RELEASE_LOCK_SCRIPT
                 .key(&lock_key)
                 .arg(&lock_value)
-                .invoke_async(&mut redis.clone())
+                .invoke_async(&mut redis)
                 .await;
         });
     }
@@ -308,6 +398,7 @@ impl SolanaTransactionStorage {
                 redis: self.redis.clone(),
                 lock_key,
                 lock_value,
+                released: false,
             })
         }
     }
@@ -331,33 +422,20 @@ impl SolanaTransactionStorage {
             },
         })
         .to_string();
-        let result: i32 = processing_script(
-            r#"
-            local owner = {metadata_key=KEYS[2], lease_key=KEYS[3], token=ARGV[1]}
-            if not owner_is_live(owner) then return -1 end
-            local old = redis.call('GET', KEYS[1])
-            if old then
-                local ok, record = pcall(cjson.decode, old)
-                if not ok or type(record) ~= 'table' or record.version ~= 1
-                    or not owner_is_well_formed(record.owner) then return 0 end
-                if owner_is_live(record.owner) then return 0 end
-            end
-            redis.call('SET', KEYS[1], ARGV[2], 'EX', 120)
-            return 1
-        "#,
-        )
-        .key(&lock_key)
-        .key(lease.metadata_key())
-        .key(lease.lease_key())
-        .arg(lease.token())
-        .arg(&lock_value)
-        .invoke_async(&mut self.redis.clone())
-        .await?;
+        let result: i32 = ACQUIRE_LOCK_WITH_LEASE_SCRIPT
+            .key(&lock_key)
+            .key(lease.metadata_key())
+            .key(lease.lease_key())
+            .arg(lease.token())
+            .arg(&lock_value)
+            .invoke_async(&mut self.redis.clone())
+            .await?;
         match result {
             1 => Ok(TransactionLock {
                 redis: self.redis.clone(),
                 lock_key,
                 lock_value,
+                released: false,
             }),
             -1 => Err(LockError::QueueLeaseLost),
             _ => Err(LockError::AlreadyLocked),
@@ -382,30 +460,7 @@ impl SolanaTransactionStorage {
             redis::RedisError::from((redis::ErrorKind::TypeError, "serialization", e.to_string()))
         })?;
 
-        // Lua script to atomically verify lock and store attempt
-        let script = processing_script(
-            r#"
-            local lock_key = KEYS[1]
-            local lock_value = ARGV[1]
-            local attempt_key = KEYS[2]
-            local attempt_json = ARGV[2]
-            
-            -- Check if we still hold the lock
-            if not owns_processing_lock(lock_key, lock_value) then
-                return redis.error_reply('ERR lock lost')
-            end
-            
-            -- Try to store attempt if it doesn't exist
-            local result = redis.call('SET', attempt_key, attempt_json, 'NX')
-            if result then
-                return 1
-            else
-                return 0
-            end
-            "#,
-        );
-
-        let result: Result<i32, redis::RedisError> = script
+        let result: Result<i32, redis::RedisError> = STORE_ATTEMPT_IF_NOT_EXISTS_SCRIPT
             .key(&lock.lock_key)
             .key(&attempt_key)
             .arg(&lock.lock_value)
@@ -463,25 +518,7 @@ impl SolanaTransactionStorage {
     ) -> Result<Option<SolanaTransactionAttempt>, redis::RedisError> {
         let attempt_key = self.attempt_key(transaction_id);
 
-        // Lua script to atomically verify lock and get attempt
-        let script = processing_script(
-            r#"
-            local lock_key = KEYS[1]
-            local lock_value = ARGV[1]
-            local attempt_key = KEYS[2]
-            
-            -- Check if we still hold the lock
-            if not owns_processing_lock(lock_key, lock_value) then
-                return redis.error_reply('ERR lock lost')
-            end
-            
-            -- Get the attempt
-            redis.call('PERSIST', attempt_key)
-            return redis.call('GET', attempt_key)
-            "#,
-        );
-
-        let result: Result<Option<String>, redis::RedisError> = script
+        let result: Result<Option<String>, redis::RedisError> = GET_ATTEMPT_SCRIPT
             .key(&lock.lock_key)
             .key(&attempt_key)
             .arg(&lock.lock_value)
@@ -528,26 +565,7 @@ impl SolanaTransactionStorage {
             redis::RedisError::from((redis::ErrorKind::TypeError, "serialization", e.to_string()))
         })?;
 
-        // Lua script to atomically verify lock and update attempt
-        let script = processing_script(
-            r#"
-            local lock_key = KEYS[1]
-            local lock_value = ARGV[1]
-            local attempt_key = KEYS[2]
-            local attempt_json = ARGV[2]
-            
-            -- Check if we still hold the lock
-            if not owns_processing_lock(lock_key, lock_value) then
-                return redis.error_reply('ERR lock lost')
-            end
-            
-            -- Update the attempt
-            redis.call('SET', attempt_key, attempt_json)
-            return 1
-            "#,
-        );
-
-        let result: Result<i32, redis::RedisError> = script
+        let result: Result<i32, redis::RedisError> = UPDATE_ATTEMPT_SCRIPT
             .key(&lock.lock_key)
             .key(&attempt_key)
             .arg(&lock.lock_value)

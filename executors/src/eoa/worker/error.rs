@@ -298,7 +298,7 @@ impl SubmissionResult {
         };
         SubmissionResult {
             result,
-            transaction: borrowed_transaction.clone().into(),
+            transaction: borrowed_transaction.into(),
         }
     }
 }
