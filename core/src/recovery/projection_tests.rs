@@ -274,9 +274,9 @@ async fn make_legacy(f: &Fixture) {
 async fn stage_pending(j: &Arc<RecoveryJournal>) -> Control {
     j.db(|conn| {
         let tx = conn.transaction()?;
-        let old = advance(&tx)?;
+        let transition = advance(&tx)?;
         commit_transaction(tx)?;
-        Ok(old)
+        Ok(transition.previous)
     })
     .await
     .unwrap()
