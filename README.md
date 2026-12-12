@@ -200,7 +200,33 @@ Or build locally from source:
 docker build -f server/Dockerfile -t engine-core .
 ```
 
-See [`server/DOCKER.md`](server/DOCKER.md) for container environment variables, volume mounts for the mandatory SQLite journal (`/app/data`), and Compose examples.
+Because normal startup refuses a missing recovery journal, mount a persistent volume at `/app/data` and initialize the journal **once** for a fresh deployment:
+
+```sh
+# 1. Initialize the SQLite recovery journal once on a fresh namespace/volume
+docker run --rm \
+  -v engine-data:/app/data \
+  -e APP_ENVIRONMENT=production \
+  -e APP__REDIS__URL=redis://host.docker.internal:6379 \
+  -e APP__SERVER__PORT=8080 \
+  -e APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD="$ENGINE_DIAGNOSTIC_PASSWORD" \
+  -e APP__QUEUE__EXECUTION_NAMESPACE=local-dev \
+  -e APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite \
+  ghcr.io/alfongj-com/engine-core/server:nightly --initialize-recovery
+
+# 2. Start the server (add ENGINE_PRIVATE_KEY / ENGINE_SIGNING_TOKEN and APP__EVM_RPC__* as needed)
+docker run -p 8080:8080 \
+  -v engine-data:/app/data \
+  -e APP_ENVIRONMENT=production \
+  -e APP__REDIS__URL=redis://host.docker.internal:6379 \
+  -e APP__SERVER__PORT=8080 \
+  -e APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD="$ENGINE_DIAGNOSTIC_PASSWORD" \
+  -e APP__QUEUE__EXECUTION_NAMESPACE=local-dev \
+  -e APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite \
+  ghcr.io/alfongj-com/engine-core/server:nightly
+```
+
+See [`server/DOCKER.md`](server/DOCKER.md) for full container environment variables, Compose examples, and operational notes.
 
 ### Build & Run Locally
 

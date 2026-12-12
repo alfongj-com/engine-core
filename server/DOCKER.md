@@ -26,36 +26,52 @@ The following environment variables must be set when running the container:
 # Redis Configuration
 APP__REDIS__URL=redis://localhost:6379
 
-# Thirdweb Configuration
+# Mandatory Recovery Journal & Admin Auth
+APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite
+APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=replace_with_strong_password
+
+# Queue Configuration
+APP__QUEUE__EXECUTION_NAMESPACE=your_namespace
+APP__QUEUE__WEBHOOK_WORKERS=10
+APP__QUEUE__EXTERNAL_BUNDLER_SEND_WORKERS=5
+APP__QUEUE__USEROP_CONFIRM_WORKERS=5
+
+# Server Configuration (optional; server_production.yaml defaults to 3069)
+APP__SERVER__HOST=0.0.0.0
+APP__SERVER__PORT=8080
+
+# Thirdweb Configuration (only required for legacy unconfigured-chain routing)
 APP__THIRDWEB__SECRET=your_secret_key_here
 APP__THIRDWEB__CLIENT_ID=your_client_id_here
 APP__THIRDWEB__URLS__RPC=https://your-rpc-url.com
 APP__THIRDWEB__URLS__BUNDLER=https://your-bundler-url.com
 APP__THIRDWEB__URLS__PAYMASTER=https://your-paymaster-url.com
 APP__THIRDWEB__URLS__ABI_SERVICE=https://your-abi-service-url.com
-
-# Queue Configuration (optional)
-APP__QUEUE__EXECUTION_NAMESPACE=your_namespace
-APP__QUEUE__WEBHOOK_WORKERS=10
-APP__QUEUE__EXTERNAL_BUNDLER_SEND_WORKERS=5
-APP__QUEUE__USEROP_CONFIRM_WORKERS=5
-
-# Server Configuration (optional)
-APP__SERVER__HOST=0.0.0.0
-APP__SERVER__PORT=8080
 ```
 
 ### Basic Run Command
 
+Normal startup refuses a missing recovery journal. Mount a persistent volume at `/app/data` and run `--initialize-recovery` **once** for a fresh deployment (never re-initialize over existing work):
+
 ```bash
-docker run -p 8080:8080 \
+# 1. Initialize the SQLite recovery journal once
+docker run --rm \
+  -v engine-data:/app/data \
   -e APP__REDIS__URL=redis://host.docker.internal:6379 \
-  -e APP__THIRDWEB__SECRET=your_secret_key \
-  -e APP__THIRDWEB__CLIENT_ID=your_client_id \
-  -e APP__THIRDWEB__URLS__RPC=https://your-rpc-url.com \
-  -e APP__THIRDWEB__URLS__BUNDLER=https://your-bundler-url.com \
-  -e APP__THIRDWEB__URLS__PAYMASTER=https://your-paymaster-url.com \
-  -e APP__THIRDWEB__URLS__ABI_SERVICE=https://your-abi-service-url.com \
+  -e APP__SERVER__PORT=8080 \
+  -e APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD="$ENGINE_DIAGNOSTIC_PASSWORD" \
+  -e APP__QUEUE__EXECUTION_NAMESPACE=production \
+  -e APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite \
+  thirdweb-engine --initialize-recovery
+
+# 2. Start the server
+docker run -p 8080:8080 \
+  -v engine-data:/app/data \
+  -e APP__REDIS__URL=redis://host.docker.internal:6379 \
+  -e APP__SERVER__PORT=8080 \
+  -e APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD="$ENGINE_DIAGNOSTIC_PASSWORD" \
+  -e APP__QUEUE__EXECUTION_NAMESPACE=production \
+  -e APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite \
   thirdweb-engine
 ```
 
@@ -66,32 +82,30 @@ Create a `.env` file with your configuration:
 ```bash
 # .env file
 APP__REDIS__URL=redis://localhost:6379
-APP__THIRDWEB__SECRET=your_secret_key_here
-APP__THIRDWEB__CLIENT_ID=your_client_id_here
-APP__THIRDWEB__URLS__RPC=https://your-rpc-url.com
-APP__THIRDWEB__URLS__BUNDLER=https://your-bundler-url.com
-APP__THIRDWEB__URLS__PAYMASTER=https://your-paymaster-url.com
-APP__THIRDWEB__URLS__ABI_SERVICE=https://your-abi-service-url.com
+APP__SERVER__PORT=8080
+APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=replace_with_strong_password
 APP__QUEUE__EXECUTION_NAMESPACE=production
+APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite
 ```
 
-Then run:
+Then initialize once and run:
 ```bash
-docker run -p 8080:8080 --env-file .env thirdweb-engine
+docker run --rm -v engine-data:/app/data --env-file .env thirdweb-engine --initialize-recovery
+docker run -p 8080:8080 -v engine-data:/app/data --env-file .env thirdweb-engine
 ```
 
 ## GitHub Container Registry
 
-The Docker image is automatically built and published to GitHub Container Registry when tags are pushed.
+The Docker image is automatically built and published to GitHub Container Registry on `main` pushes (`:nightly`) and version tags (`:v*`).
 
 ### Pulling from GHCR
 
 ```bash
-# Pull latest version
-docker pull ghcr.io/[your-org]/[your-repo]/server:latest
+# Pull latest nightly build
+docker pull ghcr.io/alfongj-com/engine-core/server:nightly
 
-# Pull specific version
-docker pull ghcr.io/[your-org]/[your-repo]/server:v1.0.0
+# Pull specific release version
+docker pull ghcr.io/alfongj-com/engine-core/server:v1.0.0
 ```
 
 ### Authentication for Private Registry
@@ -106,11 +120,9 @@ echo $GITHUB_TOKEN | docker login ghcr.io -u USERNAME --password-stdin
 Create a `docker-compose.yml` file for local development:
 
 ```yaml
-version: '3.8'
-
 services:
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.2-alpine
     ports:
       - "6379:6379"
     healthcheck:
@@ -120,25 +132,30 @@ services:
       retries: 5
 
   thirdweb-engine:
-    image: thirdweb-engine:latest
+    image: ghcr.io/alfongj-com/engine-core/server:nightly
     ports:
       - "8080:8080"
+    volumes:
+      - engine-data:/app/data
     environment:
       - APP__REDIS__URL=redis://redis:6379
-      - APP__THIRDWEB__SECRET=${APP__THIRDWEB__SECRET}
-      - APP__THIRDWEB__CLIENT_ID=${APP__THIRDWEB__CLIENT_ID}
-      - APP__THIRDWEB__URLS__RPC=${APP__THIRDWEB__URLS__RPC}
-      - APP__THIRDWEB__URLS__BUNDLER=${APP__THIRDWEB__URLS__BUNDLER}
-      - APP__THIRDWEB__URLS__PAYMASTER=${APP__THIRDWEB__URLS__PAYMASTER}
-      - APP__THIRDWEB__URLS__ABI_SERVICE=${APP__THIRDWEB__URLS__ABI_SERVICE}
+      - APP__SERVER__PORT=8080
+      - APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=${ENGINE_DIAGNOSTIC_PASSWORD}
+      - APP__QUEUE__EXECUTION_NAMESPACE=local-dev
+      - APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite
     depends_on:
       redis:
         condition: service_healthy
+
+volumes:
+  engine-data:
 ```
 
-Run with Docker Compose:
+Initialize the journal once on a fresh volume, then start the stack:
 ```bash
-docker-compose up -d
+docker compose up -d redis
+docker compose run --rm thirdweb-engine --initialize-recovery
+docker compose up -d
 ```
 
 ## Configuration
