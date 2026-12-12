@@ -526,6 +526,9 @@ impl<C: Chain> EoaExecutorWorker<C> {
     #[tracing::instrument(skip_all)]
     async fn recover_borrowed_state(&self) -> Result<u32, EoaExecutorWorkerError> {
         let borrowed_transactions = self.store.peek_borrowed_transactions().await?;
+        if borrowed_transactions.is_empty() {
+            return Ok(0);
+        }
         let mut borrowed_transactions = self.store.hydrate_all(borrowed_transactions).await?;
 
         if borrowed_transactions.is_empty() {
@@ -544,7 +547,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
         // Restore it to submitted and revalidate the final receipt; never rebroadcast.
         let mut submission_results = Vec::new();
         let mut to_broadcast = Vec::new();
-        for borrowed in &borrowed_transactions {
+        for borrowed in borrowed_transactions {
             let terminal_hash = if let Some(journal) = engine_core::recovery::global() {
                 crate::finality::terminal_eoa_projection(
                     &journal,
@@ -557,8 +560,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 None
             };
             if let Some(hash) = terminal_hash {
-                let mut transaction: crate::eoa::store::SubmittedTransaction =
-                    borrowed.clone().into();
+                let mut transaction: crate::eoa::store::SubmittedTransaction = borrowed.into();
                 transaction.data.transaction_hash = hash.to_string();
                 submission_results.push(SubmissionResult {
                     transaction,
@@ -574,7 +576,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     ),
                 )
                 .await?;
-                to_broadcast.push(borrowed.clone());
+                to_broadcast.push(borrowed);
             }
         }
         // Broadcast tuning must not increase the existing borrowed-receipt
@@ -602,7 +604,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                         && receipt.block_hash.is_some()
                     {
                         return SubmissionResult {
-                            transaction: borrowed.clone().into(),
+                            transaction: borrowed.into(),
                             result: crate::eoa::store::SubmissionResultType::Reconcile,
                         };
                     }

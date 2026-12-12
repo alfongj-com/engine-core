@@ -322,7 +322,9 @@ async fn test_delay_position_ordering() {
 
     cleanup_redis_keys(&redis_conn, &queue_name).await;
 
-    let short_delay = Duration::from_secs(1);
+    // Use >= 2s because twmq schedules delayed jobs at 1-second UNIX timestamp resolution;
+    // a 1s delay pushed near a second boundary can already be due on the worker's first poll.
+    let short_delay = Duration::from_secs(2);
 
     // Push jobs in specific order:
     // 1. Normal job (no delay) - should process first

@@ -81,6 +81,14 @@ async fn state_with_rpc(
     client: twmq::redis::Client,
     evm_rpc: thirdweb_engine::EvmRpcConfig,
 ) -> EngineServerState {
+    state_with_rpc_and_fallback_url(client, evm_rpc, "invalid").await
+}
+
+async fn state_with_rpc_and_fallback_url(
+    client: twmq::redis::Client,
+    evm_rpc: thirdweb_engine::EvmRpcConfig,
+    fallback_rpc_host: &str,
+) -> EngineServerState {
     let config = QueueConfig {
         webhook_workers: 1,
         external_bundler_send_workers: 1,
@@ -105,7 +113,7 @@ async fn state_with_rpc(
                 client_id: "test".into(),
                 secret: "test".into(),
                 urls: thirdweb_engine::ThirdwebUrls {
-                    rpc: "invalid".into(),
+                    rpc: fallback_rpc_host.into(),
                     bundler: "invalid".into(),
                     paymaster: "invalid".into(),
                     abi_service: rpc_url.into(),
@@ -1169,4 +1177,81 @@ async fn legacy_signers_require_operator_access_before_admission_and_preserve_ba
     }
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires redis-server"]
+async fn eoa_single_transaction_rejects_invalid_chain_config_before_admission() {
+    let (_redis, client) = start_redis().await;
+    let state = state_with_rpc_and_fallback_url(
+        client.clone(),
+        thirdweb_engine::EvmRpcConfig::default(),
+        "misconfigured host",
+    )
+    .await;
+
+    let request: engine_core::execution_options::SendTransactionRequest =
+        serde_json::from_value(json!({
+            "executionOptions": {
+                "type": "EOA",
+                "chainId": "137",
+                "from": "0x1111111111111111111111111111111111111111",
+                "idempotencyKey": "eoa-bad-chain"
+            },
+            "params": [{
+                "to": "0x2222222222222222222222222222222222222222",
+                "value": "0x0",
+                "data": "0x"
+            }]
+        }))
+        .unwrap();
+
+    let err = state
+        .execution_router
+        .execute(
+            request,
+            RpcCredentials::Thirdweb(thirdweb_core::auth::ThirdwebAuth::SecretKey("test".into())),
+            SigningCredential::Environment {
+                address: alloy::primitives::Address::repeat_byte(0x11),
+            },
+        )
+        .await
+        .expect_err("single-tx EOA must reject invalid fallback RPC before admission");
+
+    match err {
+        engine_core::error::EngineError::InternalError { message } => {
+            assert!(
+                message.contains("Failed to get chain: Bad RPC configuration"),
+                "unexpected error message: {message}"
+            );
+        }
+        other => panic!("expected InternalError, got {other:?}"),
+    }
+
+    assert!(
+        state
+            .queue_manager
+            .transaction_registry
+            .get_transaction_queue("eoa-bad-chain")
+            .await
+            .unwrap()
+            .is_none(),
+        "rejected EOA request must not be registered"
+    );
+    assert_eq!(
+        state
+            .queue_manager
+            .eoa_executor_queue
+            .count(JobStatus::Pending)
+            .await
+            .unwrap(),
+        0,
+        "rejected EOA request must not be queued"
+    );
+    let mut conn = client.get_connection_manager().await.unwrap();
+    let eoa_keys: Vec<String> = conn.keys("api_safety:*").await.unwrap();
+    assert!(
+        eoa_keys.is_empty(),
+        "rejected EOA request must not persist EOA store state: {eoa_keys:?}"
+    );
 }

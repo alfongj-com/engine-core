@@ -14,7 +14,11 @@ use engine_core::{
     finality::FinalityPolicy,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Clone)]
 enum Mode {

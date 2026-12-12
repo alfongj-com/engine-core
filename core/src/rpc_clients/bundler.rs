@@ -157,9 +157,13 @@ impl BundlerClient {
         signature: &str,
         authorization: Option<&SignedAuthorization>,
     ) -> TransportResult<String> {
-        let params = serde_json::json!([eoa_address, wrapped_calls, signature, authorization]);
-
-        let response: TwExecuteResponse = self.inner.request("tw_execute", params).await?;
+        let response: TwExecuteResponse = self
+            .inner
+            .request(
+                "tw_execute",
+                (eoa_address, wrapped_calls, signature, authorization),
+            )
+            .await?;
 
         Ok(response.queue_id)
     }
@@ -169,10 +173,10 @@ impl BundlerClient {
         &self,
         transaction_id: &str,
     ) -> TransportResult<TwGetTransactionHashResponse> {
-        let params = serde_json::json!([transaction_id]);
-
-        let response: TwGetTransactionHashResponse =
-            self.inner.request("tw_getTransactionHash", params).await?;
+        let response: TwGetTransactionHashResponse = self
+            .inner
+            .request("tw_getTransactionHash", [transaction_id])
+            .await?;
 
         Ok(response)
     }

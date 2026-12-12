@@ -202,6 +202,94 @@ impl AtomicEoaExecutorStore {
         .await
     }
 
+    async fn sleep_retry_backoff(&self, retry_count: u32, operation: &str) {
+        let delay_ms = RETRY_BASE_DELAY_MS * (1 << (retry_count - 1).min(6));
+        let backoff = OperationTimer::start(
+            ExecutorFamily::Eoa,
+            MetricChain::Evm(self.chain_id),
+            ExecutorOperation::RedisBackoff,
+        );
+        tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+        backoff.finish(OperationOutcome::Success);
+        tracing::debug!(
+            retry_count = retry_count,
+            delay_ms = delay_ms,
+            eoa = ?self.eoa,
+            chain_id = self.chain_id,
+            operation = operation,
+            "Retrying atomic operation"
+        );
+    }
+
+    async fn watch_and_verify_owner(
+        &self,
+        conn: &mut MultiplexedConnection,
+        lock_key: &str,
+        extra_watch_keys: &[String],
+    ) -> Result<(), TransactionStoreError> {
+        let mut watch_cmd = twmq::redis::cmd("WATCH");
+        watch_cmd.arg(lock_key);
+        for key in extra_watch_keys {
+            watch_cmd.arg(key);
+        }
+        let _: () = measure_eoa(
+            self.chain_id,
+            ExecutorOperation::RedisWatch,
+            watch_cmd.query_async(conn),
+        )
+        .await?;
+
+        let current_owner: Option<String> = measure_eoa(
+            self.chain_id,
+            ExecutorOperation::RedisOwnerRead,
+            conn.get(lock_key),
+        )
+        .await?;
+        if current_owner.as_deref() != Some(self.worker_id()) {
+            let _: () = twmq::redis::cmd("UNWATCH").query_async(conn).await?;
+            return Err(self.eoa_lock_lost_error());
+        }
+        Ok(())
+    }
+
+    async fn commit_watched_pipeline(
+        &self,
+        conn: &mut MultiplexedConnection,
+        lock_key: &str,
+        pipeline: &Pipeline,
+    ) -> Result<bool, TransactionStoreError> {
+        let timer = OperationTimer::start(
+            ExecutorFamily::Eoa,
+            MetricChain::Evm(self.chain_id),
+            ExecutorOperation::RedisCommit,
+        );
+        let execution = pipeline
+            .query_async::<Option<Vec<twmq::redis::Value>>>(conn)
+            .await;
+        timer.finish(match &execution {
+            Ok(Some(_)) => OperationOutcome::Success,
+            Ok(None) => OperationOutcome::Conflict,
+            Err(_) => OperationOutcome::Error,
+        });
+        match execution {
+            Ok(Some(_)) => Ok(true),
+            Ok(None) => {
+                // WATCH failed, check if it was our lock or another watched key
+                let still_own_lock: Option<String> = measure_eoa(
+                    self.chain_id,
+                    ExecutorOperation::RedisOwnerRead,
+                    conn.get(lock_key),
+                )
+                .await?;
+                if still_own_lock.as_deref() != Some(self.worker_id()) {
+                    return Err(self.eoa_lock_lost_error());
+                }
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Build Redis writes and commit them only while this worker owns the EOA.
     /// The closure may run again after a conflict, so it should only build commands.
     pub async fn with_lock_check<F, T, R>(&self, operation: F) -> Result<T, TransactionStoreError>
@@ -232,89 +320,24 @@ impl AtomicEoaExecutorStore {
                 });
             }
 
-            // Exponential backoff after first retry
             if retry_count > 0 {
-                let delay_ms = RETRY_BASE_DELAY_MS * (1 << (retry_count - 1).min(6));
-                let backoff = OperationTimer::start(
-                    ExecutorFamily::Eoa,
-                    MetricChain::Evm(self.chain_id),
-                    ExecutorOperation::RedisBackoff,
-                );
-                tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
-                backoff.finish(OperationOutcome::Success);
-                tracing::debug!(
-                    retry_count = retry_count,
-                    delay_ms = delay_ms,
-                    eoa = ?self.eoa(),
-                    chain_id = self.chain_id(),
-                    "Retrying lock check operation"
-                );
+                self.sleep_retry_backoff(retry_count, "lock check").await;
             }
 
-            // WATCH the EOA lock
-            let _: () = measure_eoa(
-                self.chain_id,
-                ExecutorOperation::RedisWatch,
-                twmq::redis::cmd("WATCH").arg(&lock_key).query_async(conn),
-            )
-            .await?;
-
-            // Check if we still own the lock
-            let current_owner: Option<String> = measure_eoa(
-                self.chain_id,
-                ExecutorOperation::RedisOwnerRead,
-                conn.get(&lock_key),
-            )
-            .await?;
-            match current_owner {
-                Some(owner) if owner == self.worker_id() => {
-                    // We still own it, proceed
-                }
-                _ => {
-                    // Lost ownership - immediately fail
-                    let _: () = twmq::redis::cmd("UNWATCH").query_async(conn).await?;
-                    return Err(self.eoa_lock_lost_error());
-                }
-            }
+            self.watch_and_verify_owner(conn, &lock_key, &[]).await?;
 
             // Build pipeline with operation
             let mut pipeline = twmq::redis::pipe();
             pipeline.atomic();
             let result = operation(&mut pipeline);
 
-            // Execute with WATCH protection
-            let timer = OperationTimer::start(
-                ExecutorFamily::Eoa,
-                MetricChain::Evm(self.chain_id),
-                ExecutorOperation::RedisCommit,
-            );
-            let execution = pipeline
-                .query_async::<Option<Vec<twmq::redis::Value>>>(conn)
-                .await;
-            timer.finish(match &execution {
-                Ok(Some(_)) => OperationOutcome::Success,
-                Ok(None) => OperationOutcome::Conflict,
-                Err(_) => OperationOutcome::Error,
-            });
-            match execution {
-                Ok(Some(_)) => return Ok(T::from(result)),
-                Ok(None) => {
-                    // WATCH failed, check if it was our lock or someone else's
-                    let still_own_lock: Option<String> = measure_eoa(
-                        self.chain_id,
-                        ExecutorOperation::RedisOwnerRead,
-                        conn.get(&lock_key),
-                    )
-                    .await?;
-                    if still_own_lock.as_deref() != Some(self.worker_id()) {
-                        return Err(self.eoa_lock_lost_error());
-                    }
-                    // Our lock is fine, someone else's WATCH failed - retry
-                    retry_count += 1;
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
+            if self
+                .commit_watched_pipeline(conn, &lock_key, &pipeline)
+                .await?
+            {
+                return Ok(T::from(result));
             }
+            retry_count += 1;
         }
     }
 
@@ -326,6 +349,7 @@ impl AtomicEoaExecutorStore {
         safe_tx: &T,
     ) -> Result<T::OperationResult, TransactionStoreError> {
         let lock_key = self.eoa_lock_key_name();
+        let watch_keys = safe_tx.watch_keys();
         let wait = OperationTimer::start(
             ExecutorFamily::Eoa,
             MetricChain::Evm(self.chain_id),
@@ -349,54 +373,12 @@ impl AtomicEoaExecutorStore {
                 });
             }
 
-            // Exponential backoff after first retry
             if retry_count > 0 {
-                let delay_ms = RETRY_BASE_DELAY_MS * (1 << (retry_count - 1).min(6));
-                let backoff = OperationTimer::start(
-                    ExecutorFamily::Eoa,
-                    MetricChain::Evm(self.chain_id),
-                    ExecutorOperation::RedisBackoff,
-                );
-                tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
-                backoff.finish(OperationOutcome::Success);
-                tracing::debug!(
-                    retry_count = retry_count,
-                    delay_ms = delay_ms,
-                    eoa = ?self.eoa,
-                    chain_id = self.chain_id,
-                    operation = safe_tx.name(),
-                    "Retrying atomic operation"
-                );
+                self.sleep_retry_backoff(retry_count, safe_tx.name()).await;
             }
 
-            // WATCH all specified keys including lock
-            let mut watch_cmd = twmq::redis::cmd("WATCH");
-            watch_cmd.arg(&lock_key);
-            for key in safe_tx.watch_keys() {
-                watch_cmd.arg(key);
-            }
-            let _: () = measure_eoa(
-                self.chain_id,
-                ExecutorOperation::RedisWatch,
-                watch_cmd.query_async(conn),
-            )
-            .await?;
-
-            // Check lock ownership
-            let current_owner: Option<String> = measure_eoa(
-                self.chain_id,
-                ExecutorOperation::RedisOwnerRead,
-                conn.get(&lock_key),
-            )
-            .await?;
-            if current_owner.as_deref() != Some(self.worker_id()) {
-                let _: () = twmq::redis::cmd("UNWATCH").query_async(conn).await?;
-                return Err(TransactionStoreError::LockLost {
-                    eoa: self.eoa,
-                    chain_id: self.chain_id,
-                    worker_id: self.worker_id().to_string(),
-                });
-            }
+            self.watch_and_verify_owner(conn, &lock_key, &watch_keys)
+                .await?;
 
             // Execute validation
             match measure_eoa(
@@ -412,42 +394,13 @@ impl AtomicEoaExecutorStore {
                     pipeline.atomic();
                     let result = safe_tx.operation(&mut pipeline, validation_data);
 
-                    let timer = OperationTimer::start(
-                        ExecutorFamily::Eoa,
-                        MetricChain::Evm(self.chain_id),
-                        ExecutorOperation::RedisCommit,
-                    );
-                    let execution = pipeline
-                        .query_async::<Option<Vec<twmq::redis::Value>>>(conn)
-                        .await;
-                    timer.finish(match &execution {
-                        Ok(Some(_)) => OperationOutcome::Success,
-                        Ok(None) => OperationOutcome::Conflict,
-                        Err(_) => OperationOutcome::Error,
-                    });
-                    match execution {
-                        Ok(Some(_)) => return Ok(result),
-                        Ok(None) => {
-                            // WATCH failed, check if it was our lock
-                            let still_own_lock: Option<String> = measure_eoa(
-                                self.chain_id,
-                                ExecutorOperation::RedisOwnerRead,
-                                conn.get(&lock_key),
-                            )
-                            .await?;
-                            if still_own_lock.as_deref() != Some(self.worker_id()) {
-                                return Err(TransactionStoreError::LockLost {
-                                    eoa: self.eoa,
-                                    chain_id: self.chain_id,
-                                    worker_id: self.worker_id().to_string(),
-                                });
-                            }
-                            // State changed, retry
-                            retry_count += 1;
-                            continue;
-                        }
-                        Err(error) => return Err(error.into()),
+                    if self
+                        .commit_watched_pipeline(conn, &lock_key, &pipeline)
+                        .await?
+                    {
+                        return Ok(result);
                     }
+                    retry_count += 1;
                 }
                 Err(e) => {
                     // Validation failed, unwatch and return error
@@ -464,8 +417,8 @@ impl AtomicEoaExecutorStore {
         health: &EoaHealth,
     ) -> Result<(), TransactionStoreError> {
         let health_json = serde_json::to_string(health)?;
+        let health_key = self.eoa_health_key_name();
         self.with_lock_check(|pipeline| {
-            let health_key = self.eoa_health_key_name();
             pipeline.set(&health_key, &health_json);
         })
         .await
@@ -480,14 +433,21 @@ impl AtomicEoaExecutorStore {
         current_chain_tx_count: u64,
     ) -> Result<(), TransactionStoreError> {
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let health_key = self.eoa_health_key_name();
+        let optimistic_key = self.optimistic_transaction_count_key_name();
+        let tx_count_key = self.last_transaction_count_key_name();
 
-        // First, read current health data
-        let current_health = self.get_eoa_health().await?;
-        let optimistic_nonce = match self.get_optimistic_transaction_count().await {
-            Ok(nonce) => Some(nonce),
-            Err(TransactionStoreError::NonceSyncRequired { .. }) => None,
-            Err(e) => return Err(e),
-        };
+        // Pipeline both independent reads into a single Redis round trip
+        let (health_json, optimistic_nonce): (Option<String>, Option<u64>) = twmq::redis::pipe()
+            .get(&health_key)
+            .get(&optimistic_key)
+            .query_async(&mut self.redis.clone())
+            .await?;
+
+        let current_health: Option<EoaHealth> = health_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
 
         // Prepare health update if health data exists
         let health_update = if let Some(mut health) = current_health {
@@ -503,54 +463,37 @@ impl AtomicEoaExecutorStore {
         } else {
             tracing::info!(
                 current_chain_tx_count = current_chain_tx_count,
-                "No health data found, initializing with fresh data"
+                "No health data found, skipping health data update"
             );
             None
         };
 
-        self.with_lock_check(|pipeline| {
-            let tx_count_key = self.last_transaction_count_key_name();
+        if let Some(optimistic_nonce) = optimistic_nonce {
+            if current_chain_tx_count > optimistic_nonce {
+                tracing::warn!(
+                    current_chain_tx_count = current_chain_tx_count,
+                    optimistic_nonce = optimistic_nonce,
+                    "Optimistic nonce was behind fresh chain transaction count, updating to match"
+                );
+            }
+        } else {
+            tracing::info!(
+                current_chain_tx_count = current_chain_tx_count,
+                "Initializing optimistic nonce for new EOA"
+            );
+        }
 
+        self.with_lock_check(|pipeline| {
             // Update cached transaction count
             pipeline.set(&tx_count_key, current_chain_tx_count);
 
-            if let Some(optimistic_nonce) = optimistic_nonce {
-                if current_chain_tx_count > optimistic_nonce {
-                    tracing::warn!(
-                        current_chain_tx_count = current_chain_tx_count,
-                        optimistic_nonce = optimistic_nonce,
-                        "Optimistic nonce was behind fresh chain transaction count, updating to match"
-                    );
-                    pipeline.set(
-                        self.optimistic_transaction_count_key_name(),
-                        current_chain_tx_count,
-                    );
-                }
-            } else {
-                // Initialize optimistic nonce for new EOAs
-                tracing::info!(
-                    current_chain_tx_count = current_chain_tx_count,
-                    "Initializing optimistic nonce for new EOA"
-                );
-                pipeline.set(
-                    self.optimistic_transaction_count_key_name(),
-                    current_chain_tx_count,
-                );
+            if optimistic_nonce.is_none_or(|nonce| current_chain_tx_count > nonce) {
+                pipeline.set(&optimistic_key, current_chain_tx_count);
             }
 
             // Update health data only if it exists
             if let Some(ref health_json) = health_update {
-                let health_key = self.eoa_health_key_name();
                 pipeline.set(&health_key, health_json);
-                tracing::info!(
-                    current_chain_tx_count = current_chain_tx_count,
-                    "Updated health data with last nonce movement at {now}"
-                );
-            } else {
-                tracing::info!(
-                    current_chain_tx_count = current_chain_tx_count,
-                    "No health data found, skipping health data update"
-                );
             }
         })
         .await
@@ -766,7 +709,8 @@ impl AtomicEoaExecutorStore {
         pipeline.atomic();
 
         let pending_key = self.pending_transactions_zset_name();
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let now_str = (chrono::Utc::now().timestamp_millis().max(0) as u64).to_string();
+        let ttl_seconds = self.completed_transaction_ttl_seconds as i64;
 
         // Remove all transaction IDs from pending state in a single ZREM operation
         let transaction_ids: Vec<&str> = failures
@@ -779,13 +723,18 @@ impl AtomicEoaExecutorStore {
         // Update transaction data with failure for each transaction
         for (pending_transaction, error) in &failures {
             let tx_data_key = self.transaction_data_key_name(&pending_transaction.transaction_id);
+            let failure_reason = error.to_string();
 
-            pipeline.hset(&tx_data_key, "completed_at", now);
-            pipeline.hset(&tx_data_key, "failure_reason", error.to_string());
-            pipeline.hset(&tx_data_key, "status", "failed");
+            pipeline.hset_multiple(
+                &tx_data_key,
+                &[
+                    ("completed_at", now_str.as_str()),
+                    ("failure_reason", failure_reason.as_str()),
+                    ("status", "failed"),
+                ],
+            );
 
             // Add TTL expiration
-            let ttl_seconds = self.completed_transaction_ttl_seconds as i64;
             pipeline.expire(&tx_data_key, ttl_seconds);
             pipeline.expire(
                 self.transaction_attempts_list_name(&pending_transaction.transaction_id),
@@ -793,17 +742,15 @@ impl AtomicEoaExecutorStore {
             );
         }
 
-        // Queue webhooks for all failures
+        // Queue webhooks for failures with configured destinations
         let mut tx_context = webhook_queue.transaction_context_from_pipeline(&mut pipeline);
         for (pending_transaction, error) in &failures {
-            let event = EoaExecutorEvent {
-                transaction_id: pending_transaction.transaction_id.clone(),
-                address: pending_transaction.user_request.from,
-            };
-
-            let fail_envelope = event.transaction_failed_envelope(error.clone(), 1);
-
             if !pending_transaction.user_request.webhook_options.is_empty() {
+                let event = EoaExecutorEvent {
+                    transaction_id: pending_transaction.transaction_id.clone(),
+                    address: pending_transaction.user_request.from,
+                };
+                let fail_envelope = event.transaction_failed_envelope(error.clone(), 1);
                 if let Err(e) = queue_webhook_envelopes(
                     fail_envelope,
                     pending_transaction.user_request.webhook_options.clone(),
@@ -1027,11 +974,12 @@ impl SafeRedisTransaction for CommitPendingCleanup<'_> {
         conn: &mut MultiplexedConnection,
         _store: &EoaExecutorStore,
     ) -> Result<(), TransactionStoreError> {
-        let mut pipeline = twmq::redis::pipe();
+        let mut zmscore = twmq::redis::cmd("ZMSCORE");
+        zmscore.arg(self.keys.pending_transactions_zset_name());
         for id in &self.transaction_ids {
-            pipeline.zscore(self.keys.pending_transactions_zset_name(), id);
+            zmscore.arg(*id);
         }
-        let scores: Vec<Option<u64>> = pipeline.query_async(conn).await?;
+        let scores: Vec<Option<u64>> = zmscore.query_async(conn).await?;
         for (id, score) in self.transaction_ids.iter().zip(scores) {
             if score.is_none() {
                 return Err(TransactionStoreError::TransactionNotInPendingQueue {

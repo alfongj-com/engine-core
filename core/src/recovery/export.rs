@@ -170,37 +170,72 @@ impl Serialize for Rows<'_> {
     }
 }
 
-fn export_row(row: &rusqlite::Row<'_>, kind: RowKind) -> Result<Value> {
+#[derive(Serialize)]
+struct AttemptExportRow {
+    id: String,
+    replay_key: String,
+    digest: String,
+    attempt: Value,
+}
+
+#[derive(Serialize)]
+struct TerminalExportRow {
+    id: String,
+    evidence: Value,
+}
+
+#[derive(Serialize)]
+struct SolanaRecoveryExportRow {
+    id: String,
+    attempt_digest: String,
+    broadcasts: u32,
+    last_broadcast_at: u64,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ExportRow {
+    Admission(AdmissionRecord),
+    Attempt(AttemptExportRow),
+    Terminal(TerminalExportRow),
+    Checkpoint((String, String)),
+    HaltedChain(String),
+    SolanaRecovery(SolanaRecoveryExportRow),
+}
+
+fn export_row(row: &rusqlite::Row<'_>, kind: RowKind) -> Result<ExportRow> {
     let json_field = |index| -> Result<Value> {
         let body: String = row.get(index)?;
         serde_json::from_str(&body).map_err(|_| RecoveryError::Storage)
     };
     Ok(match kind {
-        RowKind::Admissions => {
-            let record = AdmissionRecord {
-                id: row.get(0)?,
-                kind: row.get(1)?,
-                fingerprint: row.get(2)?,
-                payload: json_field(3)?,
-                state: AdmissionState::parse(&row.get::<_, String>(4)?)?,
-                replay_key: row.get(5)?,
-            };
-            serde_json::to_value(record).map_err(|_| RecoveryError::Storage)?
-        }
-        RowKind::Attempts => {
-            serde_json::json!({"id":row.get::<_,String>(0)?,"replay_key":row.get::<_,String>(1)?,"digest":row.get::<_,String>(2)?,"attempt":json_field(3)?})
-        }
-        RowKind::Terminal => {
-            serde_json::json!({"id":row.get::<_,String>(0)?,"evidence":json_field(1)?})
-        }
+        RowKind::Admissions => ExportRow::Admission(AdmissionRecord {
+            id: row.get(0)?,
+            kind: row.get(1)?,
+            fingerprint: row.get(2)?,
+            payload: json_field(3)?,
+            state: AdmissionState::parse(&row.get::<_, String>(4)?)?,
+            replay_key: row.get(5)?,
+        }),
+        RowKind::Attempts => ExportRow::Attempt(AttemptExportRow {
+            id: row.get(0)?,
+            replay_key: row.get(1)?,
+            digest: row.get(2)?,
+            attempt: json_field(3)?,
+        }),
+        RowKind::Terminal => ExportRow::Terminal(TerminalExportRow {
+            id: row.get(0)?,
+            evidence: json_field(1)?,
+        }),
         // Preserve the v1 export representation, including checkpoint JSON text.
-        RowKind::Checkpoints => {
-            serde_json::json!([row.get::<_, String>(0)?, row.get::<_, String>(1)?])
-        }
-        RowKind::HaltedChains => serde_json::json!(row.get::<_, String>(0)?),
-        RowKind::SolanaRecovery => serde_json::json!({
-            "id": row.get::<_, String>(0)?, "attempt_digest": row.get::<_, String>(1)?,
-            "broadcasts": row.get::<_, u32>(2)?, "last_broadcast_at": u64::try_from(row.get::<_, i64>(3)?).map_err(|_| RecoveryError::Storage)?,
+        RowKind::Checkpoints => ExportRow::Checkpoint((row.get(0)?, row.get(1)?)),
+        RowKind::HaltedChains => ExportRow::HaltedChain(row.get(0)?),
+        RowKind::SolanaRecovery => ExportRow::SolanaRecovery(SolanaRecoveryExportRow {
+            id: row.get(0)?,
+            attempt_digest: row.get(1)?,
+            broadcasts: row.get(2)?,
+            last_broadcast_at: u64::try_from(row.get::<_, i64>(3)?)
+                .map_err(|_| RecoveryError::Storage)?,
         }),
     })
 }

@@ -12,24 +12,9 @@ use twmq::{
     redis::{Script, aio::ConnectionManager},
 };
 
-/// No delay is supported here: admission creates one pending Solana job. This
-/// mirrors TWMQ's initial metadata schema, while atomically reserving the intent.
-pub(crate) async fn admit<H: DurableExecution<JobData = SolanaExecutorJobData>>(
-    redis: &ConnectionManager,
-    queue: &Queue<H>,
-    registry: &TransactionRegistry,
-    storage: &SolanaTransactionStorage,
-    data: &SolanaExecutorJobData,
-) -> Result<(), EngineError> {
-    let fingerprint =
-        solana_admission_fingerprint(data).map_err(|_| EngineError::InternalError {
-            message: "Failed to fingerprint Solana request".into(),
-        })?;
-    let payload = serde_json::to_string(data).map_err(|_| EngineError::InternalError {
-        message: "Failed to encode Solana request".into(),
-    })?;
-    let id = &data.transaction_id;
-    let result: i32 = Script::new(r#"
+static SOLANA_ADMISSION_SCRIPT: std::sync::LazyLock<Script> = std::sync::LazyLock::new(|| {
+    Script::new(
+        r#"
         -- Redis scripts are atomic, but runtime errors do not roll back writes.
         -- Validate every key type before the first mutation.
         local types = {'hash','string','hash','hash','hash','set','list','hash','zset','hash','list','list','set','list','string'}
@@ -101,20 +86,60 @@ pub(crate) async fn admit<H: DurableExecution<JobData = SolanaExecutorJobData>>(
         redis.call('RPUSH', KEYS[7], id)
         redis.call('HSET', KEYS[3], id, 'solana_executor')
         return 1
-    "#)
-    .key(storage.admission_key(id)).key(storage.attempt_key(id))
-    .key(registry.registry_key()).key(queue.job_data_hash_name()).key(queue.job_meta_hash_name(id))
-    .key(queue.dedupe_set_name()).key(queue.pending_list_name()).key(queue.active_hash_name())
-    .key(queue.delayed_zset_name()).key(queue.job_result_hash_name())
-    .key(queue.success_list_name()).key(queue.failed_list_name())
-    .key(queue.pending_cancellation_set_name()).key(queue.job_errors_list_name(id))
-    .key(format!("twmq:{}:solana_admission_schema", queue.name()))
-    .arg(id).arg(fingerprint).arg(payload)
-    .arg(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| EngineError::InternalError { message: "System clock precedes Unix epoch".into() })?.as_secs())
-    .arg(format!("twmq:{}:job:", queue.name()))
-    .invoke_async(&mut redis.clone()).await.map_err(|_| EngineError::InternalError {
-        message: "Solana admission storage unavailable".into(),
+    "#,
+    )
+});
+
+/// No delay is supported here: admission creates one pending Solana job. This
+/// mirrors TWMQ's initial metadata schema, while atomically reserving the intent.
+pub(crate) async fn admit<H: DurableExecution<JobData = SolanaExecutorJobData>>(
+    redis: &ConnectionManager,
+    queue: &Queue<H>,
+    registry: &TransactionRegistry,
+    storage: &SolanaTransactionStorage,
+    data: &SolanaExecutorJobData,
+) -> Result<(), EngineError> {
+    let fingerprint =
+        solana_admission_fingerprint(data).map_err(|_| EngineError::InternalError {
+            message: "Failed to fingerprint Solana request".into(),
+        })?;
+    let payload = serde_json::to_string(data).map_err(|_| EngineError::InternalError {
+        message: "Failed to encode Solana request".into(),
     })?;
+    let id = &data.transaction_id;
+    let result: i32 = SOLANA_ADMISSION_SCRIPT
+        .key(storage.admission_key(id))
+        .key(storage.attempt_key(id))
+        .key(registry.registry_key())
+        .key(queue.job_data_hash_name())
+        .key(queue.job_meta_hash_name(id))
+        .key(queue.dedupe_set_name())
+        .key(queue.pending_list_name())
+        .key(queue.active_hash_name())
+        .key(queue.delayed_zset_name())
+        .key(queue.job_result_hash_name())
+        .key(queue.success_list_name())
+        .key(queue.failed_list_name())
+        .key(queue.pending_cancellation_set_name())
+        .key(queue.job_errors_list_name(id))
+        .key(format!("twmq:{}:solana_admission_schema", queue.name()))
+        .arg(id)
+        .arg(fingerprint)
+        .arg(payload)
+        .arg(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| EngineError::InternalError {
+                    message: "System clock precedes Unix epoch".into(),
+                })?
+                .as_secs(),
+        )
+        .arg(format!("twmq:{}:job:", queue.name()))
+        .invoke_async(&mut redis.clone())
+        .await
+        .map_err(|_| EngineError::InternalError {
+            message: "Solana admission storage unavailable".into(),
+        })?;
     match result {
         0 | 1 => Ok(()),
         -1 => Err(EngineError::ValidationError { message: "Solana idempotency key already belongs to a different request".into() }),

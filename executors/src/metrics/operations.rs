@@ -2,8 +2,7 @@
 use engine_core::execution_options::solana::SolanaChainId;
 use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry};
 use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex},
+    sync::{Arc, RwLock},
     time::Instant,
 };
 
@@ -121,12 +120,26 @@ impl OperationOutcome {
     }
 }
 
+enum ChainLabel {
+    Static(&'static str),
+    Shared(Arc<str>),
+}
+
+impl ChainLabel {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Static(s) => s,
+            Self::Shared(s) => s,
+        }
+    }
+}
+
 pub(super) struct OperationMetrics {
     duration: HistogramVec,
     status_signatures: HistogramVec,
     backlog: HistogramVec,
     progress: IntCounterVec,
-    evm_chains: Mutex<HashSet<u64>>,
+    evm_chains: RwLock<Vec<(u64, Arc<str>)>>,
 }
 impl OperationMetrics {
     pub(super) fn new(registry: &Registry) -> Result<Self, prometheus::Error> {
@@ -155,24 +168,39 @@ impl OperationMetrics {
             status_signatures,
             backlog,
             progress,
-            evm_chains: Mutex::new(HashSet::new()),
+            evm_chains: RwLock::new(Vec::new()),
         })
     }
-    fn chain_label(&self, chain: MetricChain) -> String {
+    fn chain_label(&self, chain: MetricChain) -> ChainLabel {
         match chain {
             MetricChain::Evm(id) => {
-                let mut ids = self.evm_chains.lock().unwrap_or_else(|e| e.into_inner());
-                if ids.contains(&id) || ids.len() < MAX_EVM_CHAINS {
-                    ids.insert(id);
-                    id.to_string()
+                {
+                    let ids = self.evm_chains.read().unwrap_or_else(|e| e.into_inner());
+                    if let Some((_, label)) = ids.iter().find(|(chain_id, _)| *chain_id == id) {
+                        return ChainLabel::Shared(Arc::clone(label));
+                    }
+                    if ids.len() >= MAX_EVM_CHAINS {
+                        return ChainLabel::Static("other_evm");
+                    }
+                }
+                let mut ids = self.evm_chains.write().unwrap_or_else(|e| e.into_inner());
+                if let Some((_, label)) = ids.iter().find(|(chain_id, _)| *chain_id == id) {
+                    return ChainLabel::Shared(Arc::clone(label));
+                }
+                if ids.len() < MAX_EVM_CHAINS {
+                    let label: Arc<str> = Arc::from(id.to_string());
+                    ids.push((id, Arc::clone(&label)));
+                    ChainLabel::Shared(label)
                 } else {
-                    "other_evm".into()
+                    ChainLabel::Static("other_evm")
                 }
             }
-            MetricChain::Solana(SolanaChainId::SolanaMainnet) => "solana:mainnet".into(),
-            MetricChain::Solana(SolanaChainId::SolanaDevnet) => "solana:devnet".into(),
-            MetricChain::Solana(SolanaChainId::SolanaLocal) => "solana:local".into(),
-            MetricChain::Unknown => "unknown".into(),
+            MetricChain::Solana(SolanaChainId::SolanaMainnet) => {
+                ChainLabel::Static("solana:mainnet")
+            }
+            MetricChain::Solana(SolanaChainId::SolanaDevnet) => ChainLabel::Static("solana:devnet"),
+            MetricChain::Solana(SolanaChainId::SolanaLocal) => ChainLabel::Static("solana:local"),
+            MetricChain::Unknown => ChainLabel::Static("unknown"),
         }
     }
     fn timer(
@@ -200,16 +228,13 @@ pub struct OperationTimer {
     metrics: Arc<OperationMetrics>,
     started: Instant,
     family: ExecutorFamily,
-    chain: String,
+    chain: ChainLabel,
     operation: ExecutorOperation,
     outcome: OperationOutcome,
 }
 impl OperationTimer {
     pub fn start(family: ExecutorFamily, chain: MetricChain, operation: ExecutorOperation) -> Self {
-        super::get_metrics()
-            .operations
-            .clone()
-            .timer(family, chain, operation)
+        super::get_operation_metrics().timer(family, chain, operation)
     }
     pub fn finish(mut self, outcome: OperationOutcome) {
         self.outcome = outcome;
@@ -228,7 +253,7 @@ impl Drop for OperationTimer {
             .duration
             .with_label_values(&[
                 self.family.label(),
-                &self.chain,
+                self.chain.as_str(),
                 self.operation.label(),
                 self.outcome.label(),
             ])
@@ -248,16 +273,18 @@ pub async fn measure_eoa<T, E>(
 }
 
 pub fn record_status_request_signatures(chain: MetricChain, count: usize) {
-    let metrics = &super::get_metrics().operations;
+    let metrics = super::get_operation_metrics();
+    let chain = metrics.chain_label(chain);
     metrics
         .status_signatures
-        .with_label_values(&[&metrics.chain_label(chain)])
+        .with_label_values(&[chain.as_str()])
         .observe(count as f64);
 }
 
 pub(crate) fn record_eoa_cycle(chain: u64, result: &crate::eoa::worker::EoaExecutorWorkerResult) {
-    let metrics = &super::get_metrics().operations;
+    let metrics = super::get_operation_metrics();
     let chain = metrics.chain_label(MetricChain::Evm(chain));
+    let chain = chain.as_str();
     for (state, count) in [
         ("pending", result.pending_transactions),
         ("borrowed", result.borrowed_transactions),
@@ -266,7 +293,7 @@ pub(crate) fn record_eoa_cycle(chain: u64, result: &crate::eoa::worker::EoaExecu
     ] {
         metrics
             .backlog
-            .with_label_values(&[&chain, state])
+            .with_label_values(&[chain, state])
             .observe(count as f64);
     }
     for (phase, count) in [
@@ -277,7 +304,7 @@ pub(crate) fn record_eoa_cycle(chain: u64, result: &crate::eoa::worker::EoaExecu
     ] {
         metrics
             .progress
-            .with_label_values(&[&chain, phase])
+            .with_label_values(&[chain, phase])
             .inc_by(count as u64);
     }
 }
@@ -290,15 +317,23 @@ mod tests {
     fn bounded_chain_labels_do_not_expand_after_limit() {
         let metrics = OperationMetrics::new(&Registry::new()).unwrap();
         for id in 0..MAX_EVM_CHAINS as u64 {
-            assert_eq!(metrics.chain_label(MetricChain::Evm(id)), id.to_string());
+            assert_eq!(
+                metrics.chain_label(MetricChain::Evm(id)).as_str(),
+                id.to_string()
+            );
         }
         for id in 100..1000 {
-            assert_eq!(metrics.chain_label(MetricChain::Evm(id)), "other_evm");
+            assert_eq!(
+                metrics.chain_label(MetricChain::Evm(id)).as_str(),
+                "other_evm"
+            );
         }
-        assert_eq!(metrics.evm_chains.lock().unwrap().len(), MAX_EVM_CHAINS);
-        assert_eq!(metrics.chain_label(MetricChain::Evm(0)), "0");
+        assert_eq!(metrics.evm_chains.read().unwrap().len(), MAX_EVM_CHAINS);
+        assert_eq!(metrics.chain_label(MetricChain::Evm(0)).as_str(), "0");
         assert_eq!(
-            metrics.chain_label(MetricChain::Solana(SolanaChainId::SolanaLocal)),
+            metrics
+                .chain_label(MetricChain::Solana(SolanaChainId::SolanaLocal))
+                .as_str(),
             "solana:local"
         );
     }

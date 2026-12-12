@@ -32,24 +32,19 @@ impl PendingUpdate {
     }
 
     fn validate(&self, current: &Control) -> Result<()> {
-        let mut predecessor = current.clone();
-        let sequential = if current.checkpoint > 0 {
-            predecessor.checkpoint -= 1;
-            self.previous_token == predecessor.token()
-        } else {
-            false
-        };
-        let migration = (1..current.schema).any(|schema| {
-            let mut legacy = current.clone();
-            legacy.schema = schema;
-            self.previous_token == legacy.token()
-        });
         if !(2..=SCHEMA).contains(&current.schema)
-            || self.target_token != current.token()
-            || self.redis_key != current.key()
             || self.run_id != current.run_id
-            || !(sequential || migration)
+            || self.redis_key != current.key()
+            || self.target_token != current.token()
         {
+            return Err(RecoveryError::Storage);
+        }
+        let sequential = current.checkpoint > 0
+            && self.previous_token == current.token_for(current.schema, current.checkpoint - 1);
+        let migration = !sequential
+            && (1..current.schema)
+                .any(|schema| self.previous_token == current.token_for(schema, current.checkpoint));
+        if !(sequential || migration) {
             return Err(RecoveryError::Storage);
         }
         Ok(())
@@ -60,17 +55,18 @@ pub(super) fn load(conn: &Connection, current: &Control) -> Result<Option<Pendin
     if current.schema == 1 {
         return Ok(None);
     }
-    let pending = conn
-        .query_row(
-            "SELECT previous_token,target_token,redis_key,run_id FROM projection_pending WHERE singleton=1",
-            [],
-            |r| Ok(PendingUpdate {
+    let mut stmt = conn.prepare_cached(
+        "SELECT previous_token,target_token,redis_key,run_id FROM projection_pending WHERE singleton=1",
+    )?;
+    let pending = stmt
+        .query_row([], |r| {
+            Ok(PendingUpdate {
                 previous_token: r.get(0)?,
                 target_token: r.get(1)?,
                 redis_key: r.get(2)?,
                 run_id: r.get(3)?,
-            }),
-        )
+            })
+        })
         .optional()?;
     if let Some(pending) = &pending {
         pending.validate(current)?;
@@ -79,19 +75,21 @@ pub(super) fn load(conn: &Connection, current: &Control) -> Result<Option<Pendin
 }
 
 /// Caller must be inside the same SQLite transaction as the authority mutation.
-pub(super) fn record(conn: &Connection, previous: &Control, target: &Control) -> Result<()> {
+pub(super) fn record(
+    conn: &Connection,
+    previous: &Control,
+    target: &Control,
+) -> Result<PendingUpdate> {
     let pending = PendingUpdate::between(previous, target);
     pending.validate(target)?;
-    conn.execute(
-        "INSERT INTO projection_pending VALUES(1,?,?,?,?)",
-        params![
+    conn.prepare_cached("INSERT INTO projection_pending VALUES(1,?,?,?,?)")?
+        .execute(params![
             pending.previous_token,
             pending.target_token,
             pending.redis_key,
             pending.run_id
-        ],
-    )?;
-    Ok(())
+        ])?;
+    Ok(pending)
 }
 
 /// Called only after observing the exact legacy marker under exclusive ownership.
@@ -116,7 +114,7 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
         [SCHEMA],
     )?;
     let new = control(&tx)?;
-    record(&tx, &old, &new)?;
+    let _ = record(&tx, &old, &new)?;
     commit_transaction(tx)
 }
 
@@ -138,10 +136,16 @@ pub(super) fn acknowledge(conn: &mut Connection, expected: &PendingUpdate) -> Re
 
 /// Caller revalidates the pending record and owns the surrounding transaction.
 pub(super) fn remove_exact(conn: &Connection, expected: &PendingUpdate) -> Result<()> {
-    let changed = conn.execute(
-        "DELETE FROM projection_pending WHERE singleton=1 AND previous_token=? AND target_token=? AND redis_key=? AND run_id=?",
-        params![expected.previous_token, expected.target_token, expected.redis_key, expected.run_id],
-    )?;
+    let changed = conn
+        .prepare_cached(
+            "DELETE FROM projection_pending WHERE singleton=1 AND previous_token=? AND target_token=? AND redis_key=? AND run_id=?",
+        )?
+        .execute(params![
+            expected.previous_token,
+            expected.target_token,
+            expected.redis_key,
+            expected.run_id
+        ])?;
     if changed != 1 {
         return Err(RecoveryError::Storage);
     }

@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use twmq::redis::{AsyncCommands, Pipeline, aio::MultiplexedConnection};
+use twmq::redis::{Pipeline, aio::MultiplexedConnection};
 
 use crate::{
     TransactionCounts,
@@ -198,6 +198,25 @@ impl SubmittedTransactionDehydrated {
     }
 }
 
+static SUBMITTED_NONCE_GROUPS_SCRIPT: std::sync::LazyLock<twmq::redis::Script> =
+    std::sync::LazyLock::new(|| {
+        twmq::redis::Script::new(
+            r#"
+            local total = 0
+            for _, nonce in ipairs(ARGV) do
+                total = total + redis.call('ZCOUNT', KEYS[1], nonce, nonce)
+                if total > 4096 then return redis.error_reply('Finality cleanup group budget exceeded') end
+            end
+            local rows = {}
+            for _, nonce in ipairs(ARGV) do
+                local group = redis.call('ZRANGEBYSCORE', KEYS[1], nonce, nonce, 'WITHSCORES')
+                for _, value in ipairs(group) do rows[#rows + 1] = value end
+            end
+            return rows
+        "#,
+        )
+    });
+
 pub struct CleanSubmittedTransactions<'a> {
     pub transaction_counts: TransactionCounts,
     pub confirmed_transactions: &'a [ConfirmedTransaction],
@@ -208,28 +227,21 @@ pub struct CleanSubmittedTransactions<'a> {
 }
 
 impl<'a> CleanSubmittedTransactions<'a> {
-    /// Helper method to remove a transaction from Redis submitted state
-    fn remove_transaction_from_redis_submitted_zset(
+    /// Collect Redis submitted-zset members and hash-to-id key to remove in batch
+    fn collect_submitted_removal(
         &self,
-        pipeline: &mut Pipeline,
         tx: &SubmittedTransactionHydrated,
+        zrem_members: &mut Vec<String>,
+        del_hash_keys: &mut Vec<String>,
     ) {
         let (submitted_tx_redis_string, _nonce) = tx.to_redis_string_with_nonce();
-
-        pipeline.zrem(
-            self.keys.submitted_transactions_zset_name(),
-            &submitted_tx_redis_string,
-        );
-
-        let (submitted_tx_legacy_redis_string, _nonce) = tx.to_legacy_redis_string_with_nonce();
+        zrem_members.push(submitted_tx_redis_string);
 
         // Also remove the legacy formatted key if present
-        pipeline.zrem(
-            self.keys.submitted_transactions_zset_name(),
-            &submitted_tx_legacy_redis_string,
-        );
+        let (submitted_tx_legacy_redis_string, _nonce) = tx.to_legacy_redis_string_with_nonce();
+        zrem_members.push(submitted_tx_legacy_redis_string);
 
-        pipeline.del(self.keys.transaction_hash_to_id_key_name(tx.hash()));
+        del_hash_keys.push(self.keys.transaction_hash_to_id_key_name(tx.hash()));
     }
 }
 
@@ -317,22 +329,7 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
         if nonces.is_empty() {
             return Ok(Vec::new());
         }
-        let script = twmq::redis::Script::new(
-            r#"
-            local total = 0
-            for _, nonce in ipairs(ARGV) do
-                total = total + redis.call('ZCOUNT', KEYS[1], nonce, nonce)
-                if total > 4096 then return redis.error_reply('Finality cleanup group budget exceeded') end
-            end
-            local rows = {}
-            for _, nonce in ipairs(ARGV) do
-                local group = redis.call('ZRANGEBYSCORE', KEYS[1], nonce, nonce, 'WITHSCORES')
-                for _, value in ipairs(group) do rows[#rows + 1] = value end
-            end
-            return rows
-        "#,
-        );
-        let mut query = script.prepare_invoke();
+        let mut query = SUBMITTED_NONCE_GROUPS_SCRIPT.prepare_invoke();
         query.key(self.keys.submitted_transactions_zset_name());
         for nonce in nonces {
             query.arg(nonce);
@@ -349,7 +346,10 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
         pipeline: &mut Pipeline,
         submitted_txs: Self::ValidationData,
     ) -> Self::OperationResult {
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let now = current_timestamp_ms();
+        let now_str = now.to_string();
+        let submitted_key = self.keys.submitted_transactions_zset_name();
+        let ttl_seconds = self.completed_transaction_ttl_seconds as i64;
 
         // Evidence is applicable only to the exact retained hash/ID/nonce.
         // A repeated terminal receipt has no remaining member and is a no-op.
@@ -373,10 +373,10 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
             .map(|tx| tx.transaction_hash.as_str())
             .collect();
 
-        let confirmed_ids: BTreeMap<&str, ConfirmedTransaction> = confirmed
+        let confirmed_ids: HashMap<&str, &ConfirmedTransaction> = confirmed
             .iter()
             .filter(|tx| tx.transaction_id != NO_OP_TRANSACTION_ID)
-            .map(|tx| (tx.transaction_id.as_str(), (*tx).clone()))
+            .map(|tx| (tx.transaction_id.as_str(), *tx))
             .collect();
 
         // Nonce progress alone cannot identify which transaction executed. RPC
@@ -387,13 +387,15 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
             .map(|tx| tx.nonce())
             .collect();
 
-        // Detect violations and get grouped data
-        let (_, _, mut report) = detect_violations(&submitted_txs, &confirmed_hashes);
+        // Detect violations
+        let mut report = detect_violations(&submitted_txs, &confirmed_hashes);
 
         // Process every hash and track unique IDs
         let mut processed_ids = HashSet::new();
 
         let mut replaced_transactions = Vec::with_capacity(submitted_txs.len());
+        let mut zrem_members = Vec::with_capacity(submitted_txs.len() * 2);
+        let mut del_hash_keys = Vec::with_capacity(submitted_txs.len());
 
         for tx in &submitted_txs {
             let tx_nonce = tx.nonce();
@@ -423,42 +425,40 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
                     (id, Some(confirmed_tx)) => {
                         let data_key_name = self.keys.transaction_data_key_name(id);
                         let succeeded = confirmed_tx.receipt.status();
-                        pipeline.hset(
-                            &data_key_name,
-                            "status",
-                            if succeeded { "confirmed" } else { "failed" },
-                        );
-                        if !succeeded {
-                            pipeline.hset(
+                        let finality_json = serde_json::to_string(&confirmed_tx.finality)
+                            .expect("finality evidence contains only serializable primitives");
+
+                        if succeeded {
+                            pipeline.hset_multiple(
                                 &data_key_name,
-                                "failure_reason",
-                                "Transaction reverted on-chain",
+                                &[
+                                    ("status", "confirmed"),
+                                    ("completed_at", now_str.as_str()),
+                                    ("receipt", confirmed_tx.receipt_serialized.as_str()),
+                                    ("finality", finality_json.as_str()),
+                                ],
+                            );
+                        } else {
+                            pipeline.hset_multiple(
+                                &data_key_name,
+                                &[
+                                    ("status", "failed"),
+                                    ("failure_reason", "Transaction reverted on-chain"),
+                                    ("completed_at", now_str.as_str()),
+                                    ("receipt", confirmed_tx.receipt_serialized.as_str()),
+                                    ("finality", finality_json.as_str()),
+                                ],
                             );
                         }
-                        pipeline.hset(&data_key_name, "completed_at", now);
-                        pipeline.hset(
-                            &data_key_name,
-                            "receipt",
-                            confirmed_tx.receipt_serialized.clone(),
-                        );
-
-                        pipeline.hset(
-                            &data_key_name,
-                            "finality",
-                            serde_json::to_string(&confirmed_tx.finality)
-                                .expect("finality evidence contains only serializable primitives"),
-                        );
 
                         // Add TTL expiration
-                        let ttl_seconds = self.completed_transaction_ttl_seconds as i64;
                         pipeline.expire(&data_key_name, ttl_seconds);
                         pipeline.expire(self.keys.transaction_attempts_list_name(id), ttl_seconds);
 
                         if let SubmittedTransactionHydrated::Real(tx) = tx {
                             // This measures time to inclusion for either execution outcome.
-                            let confirmed_timestamp = current_timestamp_ms();
                             let queued_to_mined_duration =
-                                calculate_duration_seconds(tx.queued_at, confirmed_timestamp);
+                                calculate_duration_seconds(tx.queued_at, now);
                             // Record metrics using the clean EoaMetrics abstraction
                             self.eoa_metrics.record_transaction_confirmed(
                                 self.keys.eoa,
@@ -476,14 +476,17 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
                                     .transaction_context_from_pipeline(pipeline);
                                 let queued = if succeeded {
                                     queue_webhook_envelopes(
-                                        event.transaction_confirmed_envelope(confirmed_tx.clone()),
+                                        event.transaction_confirmed_envelope(
+                                            (*confirmed_tx).clone(),
+                                        ),
                                         tx.user_request.webhook_options.clone(),
                                         &mut tx_context,
                                         self.webhook_queue.clone(),
                                     )
                                 } else {
                                     queue_webhook_envelopes(
-                                        event.transaction_reverted_envelope(confirmed_tx.clone()),
+                                        event
+                                            .transaction_reverted_envelope((*confirmed_tx).clone()),
                                         tx.user_request.webhook_options.clone(),
                                         &mut tx_context,
                                         self.webhook_queue.clone(),
@@ -566,13 +569,13 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
             match (tx.transaction_id(), confirmed_ids.get(tx.transaction_id())) {
                 // SCENARIO 1: Transaction ID was confirmed - remove ALL hashes (even if beyond latest due to flashblocks)
                 (_, Some(_)) => {
-                    self.remove_transaction_from_redis_submitted_zset(pipeline, tx);
+                    self.collect_submitted_removal(tx, &mut zrem_members, &mut del_hash_keys);
                 }
                 // A NOOP is still a signed nonce reservation. Counts alone are
                 // provisional; retain it until its nonce has final receipt proof.
                 (NO_OP_TRANSACTION_ID, _) => {
                     if nonces_with_receipts.contains(&tx_nonce) {
-                        self.remove_transaction_from_redis_submitted_zset(pipeline, tx);
+                        self.collect_submitted_removal(tx, &mut zrem_members, &mut del_hash_keys);
                     }
                 }
                 // SCENARIO 2: Transaction ID was NOT confirmed - only clean up if within latest confirmed nonce range
@@ -581,12 +584,23 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
                         if tx_nonce < self.transaction_counts.latest
                             && nonces_with_receipts.contains(&tx_nonce)
                         {
-                            self.remove_transaction_from_redis_submitted_zset(pipeline, tx);
+                            self.collect_submitted_removal(
+                                tx,
+                                &mut zrem_members,
+                                &mut del_hash_keys,
+                            );
                         }
                         // If beyond latest confirmed nonce, keep in submitted state (don't clean up)
                     }
                 }
             }
+        }
+
+        if !zrem_members.is_empty() {
+            pipeline.zrem(&submitted_key, &zrem_members);
+        }
+        if !del_hash_keys.is_empty() {
+            pipeline.del(&del_hash_keys);
         }
 
         if !replaced_transactions.is_empty() {
@@ -609,39 +623,28 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
     }
 }
 
-fn detect_violations<'a>(
-    submitted_txs: &'a [SubmittedTransactionHydrated],
-    confirmed_hashes: &'a HashSet<&str>,
-) -> (
-    HashMap<&'a str, Vec<u64>>,
-    BTreeMap<u64, Vec<&'a SubmittedTransaction>>,
-    CleanupReport,
-) {
+fn detect_violations(
+    submitted_txs: &[SubmittedTransactionHydrated],
+    confirmed_hashes: &HashSet<&str>,
+) -> CleanupReport {
     let mut report = CleanupReport::default();
     let mut txs_by_nonce: BTreeMap<u64, Vec<&SubmittedTransaction>> = BTreeMap::new();
     let mut transaction_id_to_nonces: HashMap<&str, Vec<u64>> = HashMap::new();
 
-    let real_submitted_txs: Vec<&SubmittedTransaction> = submitted_txs
-        .iter()
-        .filter_map(|tx| match tx {
-            SubmittedTransactionHydrated::Real(tx) => Some(tx),
-            SubmittedTransactionHydrated::Noop(_) => None,
-        })
-        .collect();
-
-    // Group data
-    for tx in real_submitted_txs {
-        txs_by_nonce.entry(tx.nonce).or_default().push(tx);
-        transaction_id_to_nonces
-            .entry(&tx.transaction_id)
-            .or_default()
-            .push(tx.nonce);
+    // Group real submitted transactions directly without intermediate Vec
+    for tx in submitted_txs {
+        if let SubmittedTransactionHydrated::Real(tx) = tx {
+            txs_by_nonce.entry(tx.nonce).or_default().push(tx);
+            transaction_id_to_nonces
+                .entry(&tx.transaction_id)
+                .or_default()
+                .push(tx.nonce);
+        }
     }
 
-    // Check cross-nonce violations
-    for (transaction_id, nonces) in &transaction_id_to_nonces {
-        let mut unique_nonces = nonces.clone();
-        unique_nonces.sort();
+    // Check cross-nonce violations in place
+    for (transaction_id, mut unique_nonces) in transaction_id_to_nonces {
+        unique_nonces.sort_unstable();
         unique_nonces.dedup();
         if unique_nonces.len() > 1 {
             report
@@ -650,8 +653,8 @@ fn detect_violations<'a>(
         }
     }
 
-    // Check per-nonce violations
-    for (nonce, txs) in &txs_by_nonce {
+    // Check per-nonce violations and nonces without receipts in a single pass
+    for (nonce, txs) in txs_by_nonce {
         let confirmed_hashes_for_nonce: Vec<String> = txs
             .iter()
             .filter(|tx| confirmed_hashes.contains(tx.transaction_hash.as_str()))
@@ -661,22 +664,14 @@ fn detect_violations<'a>(
         if confirmed_hashes_for_nonce.len() > 1 {
             report
                 .per_nonce_violations
-                .push((*nonce, confirmed_hashes_for_nonce));
-        }
-    }
-
-    // Check nonces without receipts
-    for (nonce, txs) in &txs_by_nonce {
-        let has_confirmed = txs
-            .iter()
-            .any(|tx| confirmed_hashes.contains(tx.transaction_hash.as_str()));
-        if !has_confirmed {
+                .push((nonce, confirmed_hashes_for_nonce));
+        } else if confirmed_hashes_for_nonce.is_empty() {
             let hashes: Vec<String> = txs.iter().map(|tx| tx.transaction_hash.clone()).collect();
-            report.nonces_without_receipts.push((*nonce, hashes));
+            report.nonces_without_receipts.push((nonce, hashes));
         }
     }
 
-    (transaction_id_to_nonces, txs_by_nonce, report)
+    report
 }
 
 impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
@@ -702,23 +697,33 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
         conn: &mut MultiplexedConnection,
         _store: &EoaExecutorStore,
     ) -> Result<Self::ValidationData, TransactionStoreError> {
-        // get the highest submitted nonce
-        let highest_submitted: Vec<SubmittedTransactionStringWithNonce> = conn
+        // Pipeline all 5 independent reads within the same WATCH window
+        let (
+            highest_submitted,
+            borrowed,
+            cached_tx_count,
+            recycled_nonces,
+            current_optimistic_tx_count,
+        ): (
+            Vec<SubmittedTransactionStringWithNonce>,
+            Vec<String>,
+            Option<u64>,
+            Vec<u64>,
+            Option<u64>,
+        ) = twmq::redis::pipe()
             .zrange_withscores(self.keys.submitted_transactions_zset_name(), -1, -1)
+            .hvals(self.keys.borrowed_transactions_hashmap_name())
+            .get(self.keys.last_transaction_count_key_name())
+            .zrange(self.keys.recycled_nonces_zset_name(), 0, -1)
+            .get(self.keys.optimistic_transaction_count_key_name())
+            .query_async(conn)
             .await?;
 
-        let borrowed: Vec<String> = conn
-            .hvals(self.keys.borrowed_transactions_hashmap_name())
-            .await?;
-        let highest_borrowed = borrowed
-            .iter()
-            .map(|value| {
-                serde_json::from_str::<crate::eoa::store::BorrowedTransactionData>(value)
-                    .map(|tx| alloy::consensus::Transaction::nonce(&tx.signed_transaction))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .max();
+        let highest_borrowed = borrowed.iter().try_fold(None::<u64>, |acc, value| {
+            let tx = serde_json::from_str::<crate::eoa::store::BorrowedTransactionData>(value)?;
+            let nonce = alloy::consensus::Transaction::nonce(&tx.signed_transaction);
+            Ok::<_, serde_json::Error>(Some(acc.map_or(nonce, |prev| prev.max(nonce))))
+        })?;
         let highest_submitted_nonce = highest_submitted
             .first()
             .map(|tx| tx.1)
@@ -727,9 +732,6 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
         // Old unfinalized receipts can outlive newer settled ones. Always
         // include the observed consumed count, even when old reservations remain;
         // otherwise cleanup rewinds allocation into already-bound replay keys.
-        let cached_tx_count: Option<u64> = conn
-            .get(self.keys.last_transaction_count_key_name())
-            .await?;
         let Some(count) = cached_tx_count else {
             return Err(TransactionStoreError::NonceSyncRequired {
                 eoa: self.keys.eoa,
@@ -738,20 +740,12 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
         };
         let highest_submitted_nonce = highest_submitted_nonce.max(count.checked_sub(1));
 
-        let recycled_nonces: Vec<u64> = conn
-            .zrange(self.keys.recycled_nonces_zset_name(), 0, -1)
-            .await?;
-
         // filter out nonces that are higher than the highest submitted nonce
         // these don't need to be recycled, they'll be used up by incrementing the nonce
         let recycled_nonces = recycled_nonces
             .into_iter()
             .filter(|nonce| highest_submitted_nonce.is_some_and(|highest| *nonce < highest))
             .collect();
-
-        let current_optimistic_tx_count: Option<u64> = conn
-            .get(self.keys.optimistic_transaction_count_key_name())
-            .await?;
 
         Ok((
             highest_submitted_nonce,

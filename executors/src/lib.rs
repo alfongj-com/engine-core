@@ -5,6 +5,7 @@ pub mod external_bundler;
 mod finality;
 pub mod metrics;
 mod recovery;
+mod retry;
 pub mod solana_executor;
 pub mod transaction_registry;
 pub mod webhook;

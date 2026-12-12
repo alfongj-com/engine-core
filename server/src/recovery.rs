@@ -30,6 +30,31 @@ pub(crate) async fn reserve<T: Serialize + DeserializeOwned>(
         .map_err(|_| internal("Recovery admission payload does not match this engine version"))
 }
 
+/// Variant of [`reserve`] that also returns the canonicalized JSON payload
+/// persisted in the recovery journal when recovery is active.
+pub(crate) async fn reserve_with_payload<T: Serialize + DeserializeOwned>(
+    kind: &str,
+    id: &str,
+    payload: T,
+) -> Result<Option<(T, Option<serde_json::Value>)>, EngineError> {
+    let Some(journal) = recovery::global() else {
+        return Ok(Some((payload, None)));
+    };
+    let value =
+        serde_json::to_value(payload).map_err(|_| internal("Cannot encode recovery admission"))?;
+    let fingerprint = recovery::admission_fingerprint(kind, &value).map_err(recovery_error)?;
+    let reservation = journal
+        .reserve_admission(kind, id, &fingerprint, value)
+        .await
+        .map_err(recovery_error)?;
+    if reservation.terminal {
+        return Ok(None);
+    }
+    let decoded = T::deserialize(&reservation.payload)
+        .map_err(|_| internal("Recovery admission payload does not match this engine version"))?;
+    Ok(Some((decoded, Some(reservation.payload))))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RetryAdmission {
     Missing,

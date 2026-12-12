@@ -107,8 +107,8 @@ pub async fn write_contract(
     state
         .execution_router
         .validate_webhooks(&request.webhook_options)?;
-    let auth: Option<ThirdwebAuth> = match &rpc_credentials {
-        engine_core::chain::RpcCredentials::Thirdweb(auth) => Some(auth.clone()),
+    let auth: Option<&ThirdwebAuth> = match &rpc_credentials {
+        engine_core::chain::RpcCredentials::Thirdweb(auth) => Some(auth),
         engine_core::chain::RpcCredentials::Configured => None,
     };
 
@@ -127,7 +127,7 @@ pub async fn write_contract(
     let prepare_futures = request.params.iter().map(|contract_write| {
         contract_write
             .contract_call
-            .prepare_call_with_error_tracking(&state.abi_service, chain_id, auth.clone())
+            .prepare_call_with_error_tracking(&state.abi_service, chain_id, auth)
     });
 
     let preparation_results: Vec<ContractOperationResult<PreparedContractCall>> =

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use twmq::Queue;
 use twmq::redis::{AsyncCommands, Pipeline, aio::MultiplexedConnection};
@@ -56,7 +56,7 @@ pub struct BorrowedProcessingReport {
 }
 
 impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
-    type ValidationData = Vec<SubmissionResult>;
+    type ValidationData = Vec<usize>;
     type OperationResult = BorrowedProcessingReport;
 
     fn name(&self) -> &str {
@@ -64,10 +64,7 @@ impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
     }
 
     fn watch_keys(&self) -> Vec<String> {
-        vec![
-            self.keys.borrowed_transactions_hashmap_name(),
-            self.keys.recycled_nonces_zset_name(),
-        ]
+        vec![self.keys.borrowed_transactions_hashmap_name()]
     }
 
     async fn validation(
@@ -76,16 +73,16 @@ impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
         _store: &EoaExecutorStore,
     ) -> Result<Self::ValidationData, TransactionStoreError> {
         // Get all borrowed transaction IDs
-        let borrowed_transaction_ids: Vec<String> = conn
+        let borrowed_transaction_ids: HashSet<String> = conn
             .hkeys(self.keys.borrowed_transactions_hashmap_name())
             .await?;
 
         // Filter submission results to only include those that exist in borrowed state
-        let mut valid_results = Vec::new();
-        for result in &self.results {
+        let mut valid_indices = Vec::with_capacity(self.results.len());
+        for (idx, result) in self.results.iter().enumerate() {
             let transaction_id = result.transaction_id();
-            if borrowed_transaction_ids.contains(&transaction_id.to_string()) {
-                valid_results.push(result.clone());
+            if borrowed_transaction_ids.contains(transaction_id) {
+                valid_indices.push(idx);
             } else {
                 tracing::warn!(
                     transaction_id = ?transaction_id,
@@ -95,18 +92,24 @@ impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
             }
         }
 
-        Ok(valid_results)
+        Ok(valid_indices)
     }
 
     fn operation(
         &self,
         pipeline: &mut Pipeline,
-        validation_data: Self::ValidationData,
+        valid_indices: Self::ValidationData,
     ) -> Self::OperationResult {
-        let valid_results = validation_data;
         let mut report = BorrowedProcessingReport::default();
+        let borrowed_key = self.keys.borrowed_transactions_hashmap_name();
+        let submitted_key = self.keys.submitted_transactions_zset_name();
+        let sent_timestamp = current_timestamp_ms();
 
-        for result in &valid_results {
+        let mut hdel_ids = Vec::with_capacity(valid_indices.len());
+        let mut zadd_items = Vec::with_capacity(valid_indices.len());
+
+        for &idx in &valid_indices {
+            let result = &self.results[idx];
             let transaction_id = result.transaction_id();
             if matches!(result.result, SubmissionResultType::Uncertain) {
                 // Do not mutate status, recycle the nonce, or announce success.
@@ -115,11 +118,7 @@ impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
                 continue;
             }
 
-            // Remove from borrowed hashmap
-            pipeline.hdel(
-                self.keys.borrowed_transactions_hashmap_name(),
-                transaction_id,
-            );
+            hdel_ids.push(transaction_id);
 
             // Add attempt to attempts list (using transaction hash as attempt data)
             // let attempt_json = serde_json::to_string(&result.transaction.hash).unwrap();
@@ -129,11 +128,11 @@ impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
             match &result.result {
                 SubmissionResultType::Success | SubmissionResultType::Reconcile => {
                     // Record metrics: transaction queued to sent
-                    let sent_timestamp = current_timestamp_ms();
-                    let queued_to_sent_duration =
-                        calculate_duration_seconds(result.transaction.queued_at, sent_timestamp);
-                    // Record metrics using the clean EoaMetrics abstraction
                     if matches!(result.result, SubmissionResultType::Success) {
+                        let queued_to_sent_duration = calculate_duration_seconds(
+                            result.transaction.queued_at,
+                            sent_timestamp,
+                        );
                         self.eoa_metrics.record_transaction_sent(
                             self.keys.eoa,
                             self.keys.chain_id,
@@ -141,20 +140,15 @@ impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
                         );
                     }
 
-                    // Add to submitted zset
+                    // Add to submitted zset (zadd_multiple expects (score, member))
                     let (submitted_tx_redis_string, nonce) =
                         result.transaction.to_redis_string_with_nonce();
-                    pipeline.zadd(
-                        self.keys.submitted_transactions_zset_name(),
-                        &submitted_tx_redis_string,
-                        nonce,
-                    );
+                    zadd_items.push((nonce, submitted_tx_redis_string));
 
                     // Update hash-to-ID mapping
                     let hash_to_id_key = self
                         .keys
                         .transaction_hash_to_id_key_name(&result.transaction.transaction_hash);
-
                     pipeline.set(&hash_to_id_key, transaction_id);
 
                     // Update transaction data status
@@ -162,16 +156,15 @@ impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
                     pipeline.hset(&tx_data_key, "status", "submitted");
 
                     // Queue webhook event using user_request from SubmissionResult
-                    let event = EoaExecutorEvent {
-                        address: result.transaction.user_request.from,
-                        transaction_id: transaction_id.to_string(),
-                    };
-
-                    let envelope =
-                        event.send_attempt_success_envelope(result.transaction.data.clone());
                     if matches!(result.result, SubmissionResultType::Success)
                         && !result.transaction.user_request.webhook_options.is_empty()
                     {
+                        let event = EoaExecutorEvent {
+                            address: result.transaction.user_request.from,
+                            transaction_id: transaction_id.to_string(),
+                        };
+                        let envelope =
+                            event.send_attempt_success_envelope(result.transaction.data.clone());
                         let mut tx_context = self
                             .webhook_queue
                             .transaction_context_from_pipeline(pipeline);
@@ -193,8 +186,15 @@ impl SafeRedisTransaction for ProcessBorrowedTransactions<'_> {
             }
         }
 
-        report.total_processed = valid_results.len();
-        report.ignored_not_in_borrowed = self.results.len() - valid_results.len();
+        if !hdel_ids.is_empty() {
+            pipeline.hdel(&borrowed_key, &hdel_ids);
+        }
+        if !zadd_items.is_empty() {
+            pipeline.zadd_multiple(&submitted_key, &zadd_items);
+        }
+
+        report.total_processed = valid_indices.len();
+        report.ignored_not_in_borrowed = self.results.len() - valid_indices.len();
         report
     }
 }

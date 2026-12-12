@@ -44,19 +44,86 @@ fn is_public_route(value: &str) -> bool {
         || value.strip_prefix('v').is_some_and(is_number)
 }
 
+struct TransportInner {
+    client: reqwest::Client,
+    url: reqwest::Url,
+    custom_headers: reqwest::header::HeaderMap,
+    redaction_secrets: std::sync::OnceLock<Box<[String]>>,
+}
+
+impl TransportInner {
+    fn redaction_secrets(&self) -> &[String] {
+        self.redaction_secrets.get_or_init(|| {
+            let mut secrets = vec![self.url.as_str().to_owned()];
+            // Some RPC services put an API key in a subdomain, and may echo only
+            // that label in an error rather than the complete endpoint URL.
+            if let Some(host) = self.url.host_str() {
+                secrets.push(host.to_owned());
+            }
+            if let Some(domain) = self.url.domain() {
+                let labels: Vec<_> = domain.split('.').collect();
+                secrets.extend(
+                    labels[..labels.len().saturating_sub(2)]
+                        .iter()
+                        .filter(|label| !is_public_route(label))
+                        .map(|label| (*label).to_owned()),
+                );
+            }
+            for segment in self.url.path_segments().into_iter().flatten() {
+                // URL path segments remain percent-encoded, while providers may
+                // echo their decoded routing/key value.
+                if !is_public_route(segment) {
+                    push_url_secret_variants(&mut secrets, segment);
+                }
+            }
+            if let Some(query) = self.url.query() {
+                for pair in query.split('&') {
+                    if let Some((_, value)) = pair.split_once('=') {
+                        push_url_secret_variants(&mut secrets, value);
+                    }
+                }
+            }
+            secrets.extend(self.url.query_pairs().map(|(_, value)| value.into_owned()));
+            push_url_secret_variants(&mut secrets, self.url.username());
+            if let Some(password) = self.url.password() {
+                push_url_secret_variants(&mut secrets, password);
+            }
+            for value in self.custom_headers.values() {
+                if let Ok(value) = value.to_str() {
+                    secrets.push(value.to_owned());
+                    // Protect a bearer token even if the endpoint omits the scheme when echoing it.
+                    if let Some((scheme, token)) = value.split_once(char::is_whitespace) {
+                        if scheme.eq_ignore_ascii_case("bearer") {
+                            secrets.push(token.trim().to_owned());
+                        }
+                    }
+                }
+            }
+            secrets.retain(|value| !value.is_empty());
+            // Sort longest-first while preserving discovery order among equal-length secrets.
+            secrets.sort_by(|a, b| b.len().cmp(&a.len()));
+            let mut deduped = Vec::with_capacity(secrets.len());
+            for secret in secrets {
+                if !deduped.contains(&secret) {
+                    deduped.push(secret);
+                }
+            }
+            deduped.into_boxed_slice()
+        })
+    }
+}
+
 /// Shared HTTP connection pool with request-scoped headers. Credentials are never
 /// installed as client defaults, so one service cannot inherit another's headers.
 #[derive(Clone)]
 pub struct HeaderInjectingTransport {
-    client: reqwest::Client,
-    url: reqwest::Url,
-    custom_headers: reqwest::header::HeaderMap,
+    inner: std::sync::Arc<TransportInner>,
 }
 
 impl fmt::Debug for HeaderInjectingTransport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HeaderInjectingTransport")
-            .field("endpoint", &diagnostic_url(&self.url))
+            .field("endpoint", &diagnostic_url(&self.inner.url))
             .field("headers", &"[redacted]")
             .finish()
     }
@@ -72,9 +139,12 @@ impl HeaderInjectingTransport {
             value.set_sensitive(true);
         }
         Self {
-            client,
-            url,
-            custom_headers: headers,
+            inner: std::sync::Arc::new(TransportInner {
+                client,
+                url,
+                custom_headers: headers,
+                redaction_secrets: std::sync::OnceLock::new(),
+            }),
         }
     }
 
@@ -91,57 +161,14 @@ impl HeaderInjectingTransport {
     }
 
     fn redact(&self, text: &str) -> String {
-        let mut secrets = vec![self.url.as_str().to_owned()];
-        // Some RPC services put an API key in a subdomain, and may echo only
-        // that label in an error rather than the complete endpoint URL.
-        if let Some(host) = self.url.host_str() {
-            secrets.push(host.to_owned());
-        }
-        if let Some(domain) = self.url.domain() {
-            let labels: Vec<_> = domain.split('.').collect();
-            secrets.extend(
-                labels[..labels.len().saturating_sub(2)]
-                    .iter()
-                    .filter(|label| !is_public_route(label))
-                    .map(|label| (*label).to_owned()),
-            );
-        }
-        for segment in self.url.path_segments().into_iter().flatten() {
-            // URL path segments remain percent-encoded, while providers may
-            // echo their decoded routing/key value.
-            if !is_public_route(segment) {
-                push_url_secret_variants(&mut secrets, segment);
+        let secrets = self.inner.redaction_secrets();
+        let mut result = std::borrow::Cow::Borrowed(text);
+        for secret in secrets {
+            if result.contains(secret.as_str()) {
+                result = std::borrow::Cow::Owned(result.replace(secret.as_str(), "[redacted]"));
             }
         }
-        if let Some(query) = self.url.query() {
-            for pair in query.split('&') {
-                if let Some((_, value)) = pair.split_once('=') {
-                    push_url_secret_variants(&mut secrets, value);
-                }
-            }
-        }
-        secrets.extend(self.url.query_pairs().map(|(_, value)| value.into_owned()));
-        push_url_secret_variants(&mut secrets, self.url.username());
-        if let Some(password) = self.url.password() {
-            push_url_secret_variants(&mut secrets, password);
-        }
-        for value in self.custom_headers.values() {
-            if let Ok(value) = value.to_str() {
-                secrets.push(value.to_owned());
-                // Protect a bearer token even if the endpoint omits the scheme when echoing it.
-                if let Some((scheme, token)) = value.split_once(char::is_whitespace) {
-                    if scheme.eq_ignore_ascii_case("bearer") {
-                        secrets.push(token.trim().to_owned());
-                    }
-                }
-            }
-        }
-        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
-        let mut result = text.to_owned();
-        for secret in secrets.into_iter().filter(|value| !value.is_empty()) {
-            result = result.replace(&secret, "[redacted]");
-        }
-        result
+        result.into_owned()
     }
 
     fn redact_response(&self, response: &mut Response) {
@@ -179,10 +206,11 @@ impl HeaderInjectingTransport {
 
     async fn do_request(self, req: RequestPacket) -> TransportResult<ResponsePacket> {
         let mut resp = self
+            .inner
             .client
-            .post(self.url.clone())
+            .post(self.inner.url.clone())
             .json(&req)
-            .headers(self.custom_headers.clone())
+            .headers(self.inner.custom_headers.clone())
             .send()
             .await
             .map_err(|error| TransportErrorKind::custom(error.without_url()))?;
@@ -479,5 +507,17 @@ mod tests {
             transport.redact("credentials: rpc v2"),
             "credentials: [redacted] [redacted]"
         );
+    }
+
+    #[test]
+    fn equal_length_overlapping_secrets_preserve_discovery_order() {
+        // Path segment `zzz123` is discovered before query value `123aaa` (both length 6).
+        // On the overlapping string `zzz123aaa`, discovery order redacts `zzz123` first.
+        let transport = HeaderInjectingTransport::new(
+            reqwest::Client::new(),
+            "https://rpc.example/zzz123?token=123aaa".parse().unwrap(),
+            reqwest::header::HeaderMap::new(),
+        );
+        assert_eq!(transport.redact("zzz123aaa"), "[redacted]aaa");
     }
 }

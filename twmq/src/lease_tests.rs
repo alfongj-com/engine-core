@@ -333,7 +333,7 @@ async fn completion_error_does_not_replay_partially_executed_commands() {
         queue.transaction_connections.commit_if_leased(
             crate::metrics::QueueType::Single,
             &lease,
-            &pipeline,
+            pipeline,
         ),
     )
     .await
@@ -735,4 +735,86 @@ async fn pruning_final_reference_clears_deferred_cancellation() {
         assert!(queue.get_job(job.id()).await.unwrap().is_none());
         cleanup(&mut conn, &format!("twmq:{}", queue.name())).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn renamed_queue_matches_fresh_queue_key_names() {
+    let mut renamed = queue().await;
+    let new_name = format!("{}_renamed", renamed.name());
+    Arc::get_mut(&mut renamed).unwrap().name = new_name.clone();
+
+    let fresh = Queue::new(
+        &redis_url(),
+        &new_name,
+        None,
+        Handler {
+            counter: format!("twmq:{new_name}:hook-count"),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(renamed.pending_list_name(), fresh.pending_list_name());
+    assert_eq!(renamed.active_hash_name(), fresh.active_hash_name());
+    assert_eq!(renamed.delayed_zset_name(), fresh.delayed_zset_name());
+    assert_eq!(renamed.success_list_name(), fresh.success_list_name());
+    assert_eq!(renamed.failed_list_name(), fresh.failed_list_name());
+    assert_eq!(renamed.job_data_hash_name(), fresh.job_data_hash_name());
+    assert_eq!(renamed.job_result_hash_name(), fresh.job_result_hash_name());
+    assert_eq!(renamed.dedupe_set_name(), fresh.dedupe_set_name());
+    assert_eq!(
+        renamed.pending_cancellation_set_name(),
+        fresh.pending_cancellation_set_name()
+    );
+
+    renamed
+        .push(JobOptions::new(7).with_id("j1"))
+        .await
+        .unwrap();
+    let mut conn = renamed.redis.clone();
+    let pending: Vec<String> = conn.lrange(fresh.pending_list_name(), 0, -1).await.unwrap();
+    assert_eq!(pending, vec!["j1"]);
+    cleanup(&mut conn, &format!("twmq:{new_name}")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn zero_second_lease_rejects_pop_without_removing_pending_jobs() {
+    let mut queue = queue().await;
+    Arc::get_mut(&mut queue).unwrap().options.lease_duration = Duration::ZERO;
+    queue.push(JobOptions::new(1).with_id("j1")).await.unwrap();
+    queue.push(JobOptions::new(2).with_id("j2")).await.unwrap();
+
+    assert!(queue.pop_batch_jobs(2).await.is_err());
+
+    // Also verify the Lua script itself rejects lease_seconds < 1 before mutating pending.
+    let keys = queue.keys();
+    let lua_err: RedisResult<redis::Value> = POP_BATCH_SCRIPT
+        .key(&queue.name)
+        .key(&keys.delayed_zset)
+        .key(&keys.pending_list)
+        .key(&keys.active_hash)
+        .key(&keys.job_data_hash)
+        .key(&keys.pending_cancellation_set)
+        .key(&keys.failed_list)
+        .key(&keys.success_list)
+        .arg(1_u64)
+        .arg("pop-id")
+        .arg(2_usize)
+        .arg(0_u64)
+        .invoke_async(&mut queue.redis.clone())
+        .await;
+    assert!(lua_err.is_err());
+
+    let mut conn = queue.redis.clone();
+    let pending: Vec<String> = conn.lrange(queue.pending_list_name(), 0, -1).await.unwrap();
+    assert_eq!(pending, vec!["j1", "j2"]);
+    assert_eq!(
+        conn.hlen::<_, usize>(queue.active_hash_name())
+            .await
+            .unwrap(),
+        0
+    );
+    cleanup(&mut conn, &format!("twmq:{}", queue.name())).await;
 }

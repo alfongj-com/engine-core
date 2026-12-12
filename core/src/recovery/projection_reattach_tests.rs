@@ -215,12 +215,12 @@ async fn schema_two(f: &Fixture, pending_kind: Option<&str>, applied: bool) {
     tx.execute_batch("DROP TABLE solana_recovery; UPDATE control SET schema_version=2")
         .unwrap();
     let previous = match pending_kind {
-        Some("write") => advance(&tx).unwrap(),
+        Some("write") => advance(&tx).unwrap().previous,
         Some("migration") => {
             let target = control(&tx).unwrap();
             let mut old = target.clone();
             old.schema = 1;
-            projection::record(&tx, &old, &target).unwrap();
+            let _ = projection::record(&tx, &old, &target).unwrap();
             old
         }
         None => control(&tx).unwrap(),

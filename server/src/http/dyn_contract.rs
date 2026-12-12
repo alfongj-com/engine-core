@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use alloy::hex;
 use alloy::json_abi::Param;
 use alloy::{
@@ -73,15 +75,27 @@ impl ContractCall {
         &self,
         abi_service: &ThirdwebAbiService,
         chain_id: ChainId,
-        auth: Option<ThirdwebAuth>,
+        auth: Option<&ThirdwebAuth>,
     ) -> Result<Function, EngineError> {
+        self.resolve_function_inner(abi_service, chain_id, auth)
+            .await
+            .map(|(function, _)| function)
+    }
+
+    /// Resolves the function and returns any calldata already encoded during overload disambiguation.
+    async fn resolve_function_inner(
+        &self,
+        abi_service: &ThirdwebAbiService,
+        chain_id: ChainId,
+        auth: Option<&ThirdwebAuth>,
+    ) -> Result<(Function, Option<Vec<u8>>), EngineError> {
         if Self::is_definitely_function_name_only(&self.method) {
             return self.resolve_from_abi(abi_service, chain_id, auth).await;
         }
 
         if let Some(function) = Self::try_parse_as_signature(&self.method) {
             if function.inputs.len() == self.params.len() {
-                return Ok(function);
+                return Ok((function, None));
             } else {
                 return Err(EngineError::contract_preparation_error(
                     Some(self.contract_address),
@@ -103,8 +117,8 @@ impl ContractCall {
         &self,
         abi_service: &ThirdwebAbiService,
         chain_id: ChainId,
-        auth: Option<ThirdwebAuth>,
-    ) -> Result<Function, EngineError> {
+        auth: Option<&ThirdwebAuth>,
+    ) -> Result<(Function, Option<Vec<u8>>), EngineError> {
         let abi = self.get_abi(abi_service, chain_id, auth).await?;
         let function_name = self.extract_function_name(&self.method)?;
 
@@ -136,20 +150,25 @@ impl ContractCall {
                     self.params.len()
                 ),
             )),
-            1 => Ok(matching_functions[0].clone()),
-            _ => self.find_working_overload(matching_functions, chain_id),
+            1 => Ok((matching_functions[0].clone(), None)),
+            _ => {
+                let (function, encoded) =
+                    self.find_working_overload(matching_functions, chain_id)?;
+                Ok((function, Some(encoded)))
+            }
         }
     }
 
-    /// Tries each function overload until one works for parameter encoding
+    /// Tries each function overload until one works for parameter encoding,
+    /// returning the winning function together with its encoded calldata.
     fn find_working_overload(
         &self,
         candidates: Vec<&Function>,
         chain_id: ChainId,
-    ) -> Result<Function, EngineError> {
+    ) -> Result<(Function, Vec<u8>), EngineError> {
         for function in candidates {
-            if self.encode_parameters(function, chain_id).is_ok() {
-                return Ok(function.clone());
+            if let Ok(encoded) = self.encode_parameters(function, chain_id) {
+                return Ok((function.clone(), encoded));
             }
         }
 
@@ -165,10 +184,10 @@ impl ContractCall {
         &self,
         abi_service: &ThirdwebAbiService,
         chain_id: ChainId,
-        auth: Option<ThirdwebAuth>,
-    ) -> Result<JsonAbi, EngineError> {
+        auth: Option<&ThirdwebAuth>,
+    ) -> Result<Cow<'_, JsonAbi>, EngineError> {
         if let Some(ref provided_abi) = self.abi {
-            return Ok(provided_abi.clone());
+            return Ok(Cow::Borrowed(provided_abi));
         }
 
         let contract_options = ThirdwebContractOptions {
@@ -177,7 +196,9 @@ impl ContractCall {
         };
 
         let abi = if let Some(auth) = auth {
-            abi_service.get_abi_with_auth(contract_options, auth).await
+            abi_service
+                .get_abi_with_auth(contract_options, auth.clone())
+                .await
         } else {
             abi_service.get_abi(contract_options).await
         }
@@ -192,7 +213,7 @@ impl ContractCall {
             )
         })?;
 
-        Ok(abi)
+        Ok(Cow::Owned(abi))
     }
 
     /// Extracts function name from method string
@@ -315,10 +336,15 @@ impl ContractCall {
         &self,
         abi_service: &ThirdwebAbiService,
         chain_id: ChainId,
-        auth: Option<ThirdwebAuth>,
+        auth: Option<&ThirdwebAuth>,
     ) -> Result<PreparedContractCall, EngineError> {
-        let function = self.resolve_function(abi_service, chain_id, auth).await?;
-        let call_data = self.encode_parameters(&function, chain_id)?;
+        let (function, pre_encoded) = self
+            .resolve_function_inner(abi_service, chain_id, auth)
+            .await?;
+        let call_data = match pre_encoded {
+            Some(encoded) => encoded,
+            None => self.encode_parameters(&function, chain_id)?,
+        };
 
         Ok(PreparedContractCall {
             target: self.contract_address,
@@ -332,7 +358,7 @@ impl ContractCall {
         &self,
         abi_service: &ThirdwebAbiService,
         chain_id: ChainId,
-        auth: Option<ThirdwebAuth>,
+        auth: Option<&ThirdwebAuth>,
     ) -> ContractOperationResult<PreparedContractCall> {
         match self.prepare_call(abi_service, chain_id, auth).await {
             Ok(prepared_call) => ContractOperationResult::Success(prepared_call),
