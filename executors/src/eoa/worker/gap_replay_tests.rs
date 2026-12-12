@@ -259,6 +259,7 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
             nonce_resets: vec![],
             last_finality_poll_at: 0,
             finality_scan_offset: 0,
+            eip7702_barrier_nonce: None,
         })
         .await
         .unwrap();

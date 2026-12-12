@@ -345,6 +345,12 @@ pub struct EoaHealth {
     pub last_finality_poll_at: u64,
     #[serde(default)]
     pub finality_scan_offset: usize,
+    /// Nonce of an in-flight EIP-7702 type-4 transaction acting as a send barrier.
+    /// Type-4 self-authorizations increment the sender nonce beyond +1 on-chain,
+    /// so no subsequent transaction may be assigned a nonce until canonical
+    /// progress past this nonce is observed and no type-4 tx remains in-flight.
+    #[serde(default)]
+    pub eip7702_barrier_nonce: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

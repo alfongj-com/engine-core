@@ -248,6 +248,7 @@ See [`server/DOCKER.md`](server/DOCKER.md) for container environment variables, 
 - **Batch Limits**: Transaction batches accept at most **100 items** per request.
 - **Webhooks**: Disabled by default until `ENGINE_WEBHOOK_ALLOWED_ORIGINS` lists exact allowed HTTPS origins (see [`docs/design/webhook-egress.md`](docs/design/webhook-egress.md)).
 - **EIP-7702**: Directly signed single-transaction EOA type-4 transactions are supported.
+- **Upgrading from Hosted Thirdweb RPC**: Drain in-flight Thirdweb IAW or hosted-RPC backlogs before restart, or configure explicit operator endpoints (`APP__EVM_RPC__ENDPOINTS__<chain_id>__URL`, plus optional `BUNDLER_URL`/`PAYMASTER_URL` and endpoint-scoped `HEADERS`/`BUNDLER_HEADERS`/`PAYMASTER_HEADERS`) for every active chain; retained AWS KMS EOA records carrying legacy `RpcCredentials::Thirdweb` decode to `Configured` without retaining retired secrets and resolve through the configured chain endpoint.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

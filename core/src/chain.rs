@@ -13,11 +13,32 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 use crate::error::EngineError;
 use crate::finality::FinalityPolicy;
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize)]
 pub enum RpcCredentials {
     /// Use an operator-configured EVM endpoint; carries no provider credential.
     #[default]
     Configured,
+}
+
+impl<'de> Deserialize<'de> for RpcCredentials {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        enum CompatRpcCredentials {
+            Configured,
+            /// Upgrade-only decoder for in-flight jobs queued before hosted Thirdweb RPC removal.
+            /// Retired credentials are discarded immediately and never sent outbound.
+            Thirdweb(serde::de::IgnoredAny),
+        }
+
+        match CompatRpcCredentials::deserialize(deserializer)? {
+            CompatRpcCredentials::Configured | CompatRpcCredentials::Thirdweb(_) => {
+                Ok(Self::Configured)
+            }
+        }
+    }
 }
 
 impl fmt::Debug for RpcCredentials {
@@ -45,6 +66,10 @@ pub struct RpcEndpointConfig {
     pub paymaster_url: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub bundler_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub paymaster_headers: BTreeMap<String, String>,
     /// Only enable when the endpoint guarantees `pending` means sequencer
     /// preconfirmation, rather than ordinary mempool acceptance.
     #[serde(default)]
@@ -67,6 +92,8 @@ impl fmt::Debug for RpcEndpointConfig {
                 &self.paymaster_url.as_ref().map(|_| "[redacted]"),
             )
             .field("headers", &"[redacted]")
+            .field("bundler_headers", &"[redacted]")
+            .field("paymaster_headers", &"[redacted]")
             .field("finality", &self.finality)
             .finish()
     }
@@ -88,40 +115,45 @@ fn validate_endpoint_url(raw: &str, label: &str) -> Result<Url, EngineError> {
     Ok(url)
 }
 
+fn validate_headers(raw: &BTreeMap<String, String>, label: &str) -> Result<HeaderMap, EngineError> {
+    let fail = |message: String| EngineError::RpcConfigError { message };
+    let mut headers = HeaderMap::new();
+    for (name, value) in raw {
+        let name =
+            alloy::transports::http::reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| fail(format!("Invalid configured {label} header name")))?;
+        if matches!(
+            name.as_str(),
+            "host"
+                | "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "proxy-authorization"
+                | "proxy-connection"
+        ) {
+            return Err(fail(format!(
+                "Configured {label} header controls HTTP routing or framing"
+            )));
+        }
+        let mut value = HeaderValue::from_str(value)
+            .map_err(|_| fail(format!("Invalid configured {label} header value")))?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    Ok(headers)
+}
+
 impl RpcEndpointConfig {
     pub fn validate(&self) -> Result<(Url, HeaderMap), EngineError> {
-        let fail = |message: &str| EngineError::RpcConfigError {
-            message: message.into(),
-        };
         let url = validate_endpoint_url(&self.url, "EVM RPC")?;
-        let mut headers = HeaderMap::new();
-        for (name, value) in &self.headers {
-            let name =
-                alloy::transports::http::reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|_| fail("Invalid configured EVM RPC header name"))?;
-            if matches!(
-                name.as_str(),
-                "host"
-                    | "content-length"
-                    | "transfer-encoding"
-                    | "connection"
-                    | "proxy-authorization"
-                    | "proxy-connection"
-            ) {
-                return Err(fail(
-                    "Configured EVM RPC header controls HTTP routing or framing",
-                ));
-            }
-            let mut value = HeaderValue::from_str(value)
-                .map_err(|_| fail("Invalid configured EVM RPC header value"))?;
-            value.set_sensitive(true);
-            headers.insert(name, value);
-        }
+        let headers = validate_headers(&self.headers, "EVM RPC")?;
         Ok((url, headers))
     }
 
-    pub fn validate_all(&self) -> Result<(Url, Url, Url, HeaderMap), EngineError> {
-        let (rpc_url, headers) = self.validate()?;
+    pub fn validate_all(
+        &self,
+    ) -> Result<(Url, Url, Url, HeaderMap, HeaderMap, HeaderMap), EngineError> {
+        let (rpc_url, rpc_headers) = self.validate()?;
         let bundler_url = match self.bundler_url.as_deref() {
             Some(raw) => validate_endpoint_url(raw, "bundler")?,
             None => rpc_url.clone(),
@@ -130,7 +162,32 @@ impl RpcEndpointConfig {
             Some(raw) => validate_endpoint_url(raw, "paymaster")?,
             None => bundler_url.clone(),
         };
-        Ok((rpc_url, bundler_url, paymaster_url, headers))
+        // Only inherit RPC credentials across endpoints that share the same origin;
+        // cross-origin bundler/paymaster endpoints must configure explicit headers.
+        let bundler_headers = if !self.bundler_headers.is_empty() {
+            validate_headers(&self.bundler_headers, "bundler")?
+        } else if bundler_url.origin() == rpc_url.origin() {
+            rpc_headers.clone()
+        } else {
+            HeaderMap::new()
+        };
+        let paymaster_headers = if !self.paymaster_headers.is_empty() {
+            validate_headers(&self.paymaster_headers, "paymaster")?
+        } else if paymaster_url.origin() == bundler_url.origin() {
+            bundler_headers.clone()
+        } else if paymaster_url.origin() == rpc_url.origin() {
+            rpc_headers.clone()
+        } else {
+            HeaderMap::new()
+        };
+        Ok((
+            rpc_url,
+            bundler_url,
+            paymaster_url,
+            rpc_headers,
+            bundler_headers,
+            paymaster_headers,
+        ))
     }
 }
 
@@ -166,11 +223,21 @@ pub struct ConfiguredChain {
     rpc_url: Url,
     bundler_url: Url,
     paymaster_url: Url,
+    bundler_default_headers: HeaderMap,
+    paymaster_default_headers: HeaderMap,
 
     /// Default clients (these also use the shared connection pool)
     pub bundler_client: BundlerClient,
     pub paymaster_client: PaymasterClient,
     pub provider: RootProvider,
+}
+
+fn merge_headers(base: &HeaderMap, overrides: &HeaderMap) -> HeaderMap {
+    let mut merged = base.clone();
+    for (name, value) in overrides {
+        merged.insert(name, value.clone());
+    }
+    merged
 }
 
 impl Chain for ConfiguredChain {
@@ -211,23 +278,31 @@ impl Chain for ConfiguredChain {
     }
 
     fn bundler_client_with_headers(&self, headers: HeaderMap) -> BundlerClient {
+        let merged = merge_headers(&self.bundler_default_headers, &headers);
         let transport = self
             .transport_builder
-            .with_headers(self.bundler_url.clone(), headers);
+            .with_headers(self.bundler_url.clone(), merged);
         let rpc_client = RpcClient::builder().transport(transport, false);
         BundlerClient { inner: rpc_client }
     }
 
     fn paymaster_client_with_headers(&self, headers: HeaderMap) -> PaymasterClient {
+        let merged = merge_headers(&self.paymaster_default_headers, &headers);
         let transport = self
             .transport_builder
-            .with_headers(self.paymaster_url.clone(), headers);
+            .with_headers(self.paymaster_url.clone(), merged);
         let rpc_client = RpcClient::builder().transport(transport, false);
         PaymasterClient { inner: rpc_client }
     }
 
     fn with_new_default_headers(&self, headers: HeaderMap) -> Self {
+        if headers.is_empty() {
+            return self.to_owned();
+        }
         let mut new_self = self.to_owned();
+        new_self.bundler_default_headers = merge_headers(&self.bundler_default_headers, &headers);
+        new_self.paymaster_default_headers =
+            merge_headers(&self.paymaster_default_headers, &headers);
         new_self.bundler_client = self.bundler_client_with_headers(headers.clone());
         new_self.paymaster_client = self.paymaster_client_with_headers(headers);
 
@@ -248,7 +323,8 @@ impl ConfiguredChain {
             });
         }
         endpoint.finality.validate(chain_id)?;
-        let (rpc_url, bundler_url, paymaster_url, rpc_headers) = endpoint.validate_all()?;
+        let (rpc_url, bundler_url, paymaster_url, rpc_headers, bundler_headers, paymaster_headers) =
+            endpoint.validate_all()?;
 
         let reqwest_client = HttpClientBuilder::new()
             .timeout(request_timeout)
@@ -263,9 +339,9 @@ impl ConfiguredChain {
         let transport_builder = SharedClientTransportBuilder::new(reqwest_client);
 
         let paymaster_transport =
-            transport_builder.with_headers(paymaster_url.clone(), rpc_headers.clone());
+            transport_builder.with_headers(paymaster_url.clone(), paymaster_headers.clone());
         let bundler_transport =
-            transport_builder.with_headers(bundler_url.clone(), rpc_headers.clone());
+            transport_builder.with_headers(bundler_url.clone(), bundler_headers.clone());
 
         let paymaster_rpc_client = RpcClient::builder().transport(paymaster_transport, false);
         let bundler_rpc_client = RpcClient::builder().transport(bundler_transport, false);
@@ -276,6 +352,8 @@ impl ConfiguredChain {
             finality: endpoint.finality,
             use_pending_for_preconfirmation: endpoint.use_pending_for_preconfirmation,
             rpc_url: rpc_url.clone(),
+            bundler_default_headers: bundler_headers,
+            paymaster_default_headers: paymaster_headers,
             bundler_client: BundlerClient {
                 inner: bundler_rpc_client,
             },
@@ -308,4 +386,85 @@ impl ConfiguredChain {
 
 pub trait ChainService {
     fn get_chain(&self, chain_id: u64) -> Result<impl Chain + Clone, EngineError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_thirdweb_rpc_credentials_decode_to_configured_without_retaining_secrets() {
+        for payload in [
+            json!("Configured"),
+            json!({"Thirdweb": {"SecretKey": "legacy-secret-sentinel"}}),
+            json!({
+                "Thirdweb": {
+                    "ClientIdServiceKey": {
+                        "client_id": "legacy-client",
+                        "service_key": "legacy-service-sentinel",
+                        "ecosystem_id": null,
+                        "ecosystem_partner_id": null
+                    }
+                }
+            }),
+        ] {
+            let decoded: RpcCredentials = serde_json::from_value(payload).unwrap();
+            assert!(matches!(decoded, RpcCredentials::Configured));
+            let reencoded = serde_json::to_string(&decoded).unwrap();
+            assert_eq!(reencoded, "\"Configured\"");
+            assert!(decoded.to_header_map().unwrap().is_empty());
+        }
+        assert!(serde_json::from_value::<RpcCredentials>(json!({"Unknown": "x"})).is_err());
+    }
+
+    #[test]
+    fn endpoint_headers_are_origin_scoped_and_preserved_across_empty_overrides() {
+        let same_origin = RpcEndpointConfig {
+            url: "https://rpc.example.com/v1".into(),
+            bundler_url: Some("https://rpc.example.com/bundler".into()),
+            paymaster_url: None,
+            headers: BTreeMap::from([("authorization".into(), "Bearer rpc-secret".into())]),
+            ..Default::default()
+        };
+        let (_, _, _, rpc_h, bundler_h, paymaster_h) = same_origin.validate_all().unwrap();
+        assert_eq!(rpc_h["authorization"], "Bearer rpc-secret");
+        assert_eq!(bundler_h["authorization"], "Bearer rpc-secret");
+        assert_eq!(paymaster_h["authorization"], "Bearer rpc-secret");
+
+        let cross_origin = RpcEndpointConfig {
+            url: "https://rpc.example.com/v1".into(),
+            bundler_url: Some("https://bundler.other.com/rpc".into()),
+            paymaster_url: Some("https://paymaster.third.com/rpc".into()),
+            headers: BTreeMap::from([("authorization".into(), "Bearer rpc-secret".into())]),
+            paymaster_headers: BTreeMap::from([("x-api-key".into(), "pm-secret".into())]),
+            ..Default::default()
+        };
+        let (_, _, _, rpc_h, bundler_h, paymaster_h) = cross_origin.validate_all().unwrap();
+        assert_eq!(rpc_h["authorization"], "Bearer rpc-secret");
+        assert!(
+            !bundler_h.contains_key("authorization"),
+            "RPC headers must not leak to a different bundler origin"
+        );
+        assert!(!paymaster_h.contains_key("authorization"));
+        assert_eq!(paymaster_h["x-api-key"], "pm-secret");
+
+        let chain = ConfiguredChain::from_endpoint(
+            11155111,
+            &same_origin,
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let preserved =
+            chain.with_new_default_headers(RpcCredentials::Configured.to_header_map().unwrap());
+        assert_eq!(
+            preserved.bundler_default_headers["authorization"],
+            "Bearer rpc-secret"
+        );
+        assert_eq!(
+            preserved.paymaster_default_headers["authorization"],
+            "Bearer rpc-secret"
+        );
+    }
 }

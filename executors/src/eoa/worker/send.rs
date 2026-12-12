@@ -1,11 +1,13 @@
-use alloy::providers::Provider;
-use engine_core::{chain::Chain, error::AlloyRpcErrorToEngineError};
+use alloy::{consensus::Transaction, providers::Provider};
+use engine_core::{
+    chain::Chain, error::AlloyRpcErrorToEngineError, transaction::TransactionTypeData,
+};
 use futures::StreamExt;
 
 use crate::{
     eoa::{
         EoaExecutorStore,
-        store::{BorrowedTransaction, PendingTransaction, SubmissionResult},
+        store::{BorrowedTransaction, NO_OP_TRANSACTION_ID, PendingTransaction, SubmissionResult},
         worker::{
             EoaExecutorWorker,
             error::{
@@ -16,6 +18,13 @@ use crate::{
     },
     metrics::{ExecutorOperation, calculate_duration_seconds, current_timestamp_ms, measure_eoa},
 };
+
+fn is_eip7702_request(tx: &crate::eoa::EoaTransactionRequest) -> bool {
+    matches!(
+        tx.transaction_type_data,
+        Some(TransactionTypeData::Eip7702(_))
+    )
+}
 
 // Bound a worker cycle independently from the larger mempool window. A slow
 // durable store must not defer receipt polling behind thousands of signatures.
@@ -202,6 +211,28 @@ impl<C: Chain> EoaExecutorWorker<C> {
             "JOB_LIFECYCLE - send_flow: Completed balance check"
         );
 
+        // Enforce EIP-7702 type-4 send barrier: wait until canonical nonce
+        // progress past the type-4 transaction is observed and no type-4 tx
+        // remains in-flight before signing subsequent transactions.
+        if let Some(barrier_nonce) = health.eip7702_barrier_nonce {
+            let cached_nonce = self.store.get_cached_transaction_count().await?;
+            let still_inflight = self.has_inflight_eip7702_transaction(barrier_nonce).await?;
+            if cached_nonce <= barrier_nonce || still_inflight {
+                tracing::info!(
+                    barrier_nonce,
+                    cached_nonce,
+                    still_inflight,
+                    eoa = ?self.eoa,
+                    chain_id = self.chain_id,
+                    worker_id = %self.store.worker_id,
+                    "EIP-7702 barrier active; deferring subsequent transactions until canonical settlement"
+                );
+                return Ok(0);
+            }
+            health.eip7702_barrier_nonce = None;
+            self.store.update_health_data(&health).await?;
+        }
+
         let mut total_sent = 0;
 
         // 2. Process recycled nonces first
@@ -285,6 +316,24 @@ impl<C: Chain> EoaExecutorWorker<C> {
         Ok(total_sent)
     }
 
+    async fn has_inflight_eip7702_transaction(
+        &self,
+        max_nonce: u64,
+    ) -> Result<bool, EoaExecutorWorkerError> {
+        let submitted = self.store.get_all_submitted_transactions().await?;
+        for tx in submitted {
+            if tx.nonce > max_nonce || tx.transaction_id == NO_OP_TRANSACTION_ID {
+                continue;
+            }
+            if let Some(data) = self.store.get_transaction_data(&tx.transaction_id).await? {
+                if is_eip7702_request(&data.user_request) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     #[cfg(test)]
     async fn process_recycled_nonces(&self) -> Result<u32, EoaExecutorWorkerError> {
         self.process_recycled_nonces_with_status()
@@ -317,6 +366,12 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
             for (i, nonce) in recycled_nonces.iter().enumerate() {
                 if let Some(p_tx) = pending_txs.get(i) {
+                    // Never assign a recycled gap nonce (below already-submitted higher
+                    // nonces) to an EIP-7702 type-4 transaction, whose self-authorization
+                    // can consume the next nonce on-chain.
+                    if is_eip7702_request(&p_tx.user_request) {
+                        break;
+                    }
                     build_tasks
                         .push(self.build_and_sign_single_transaction_with_retries(p_tx, *nonce));
                 } else {
@@ -533,7 +588,18 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 .peek_pending_transactions_with_optimistic_nonce(remaining_budget)
                 .await?;
 
-            let batch_size = pending_txs.len().min(remaining_budget as usize);
+            let mut batch_size = pending_txs.len().min(remaining_budget as usize);
+            // Treat any EIP-7702 type-4 transaction as a send barrier: never
+            // assign consecutive nonces to subsequent transactions in the same
+            // batch because a self-authorization increments the sender nonce
+            // beyond +1 on-chain.
+            if let Some(eip7702_idx) = pending_txs
+                .iter()
+                .take(batch_size)
+                .position(|tx| is_eip7702_request(&tx.user_request))
+            {
+                batch_size = eip7702_idx + 1;
+            }
 
             tracing::info!(
                 duration_seconds = calculate_duration_seconds(fetch_start, current_timestamp_ms()),
@@ -625,6 +691,20 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 continue;
             }
 
+            let eip7702_barrier_nonce = cleaned_results
+                .iter()
+                .filter(|borrowed| is_eip7702_request(&borrowed.user_request))
+                .map(|borrowed| borrowed.signed_transaction.tx().nonce())
+                .max();
+            if let Some(barrier_nonce) = eip7702_barrier_nonce {
+                let mut health = self.get_eoa_health().await?;
+                let updated = health
+                    .eip7702_barrier_nonce
+                    .map_or(barrier_nonce, |existing| existing.max(barrier_nonce));
+                health.eip7702_barrier_nonce = Some(updated);
+                self.store.update_health_data(&health).await?;
+            }
+
             // Move prepared transactions to borrowed state with incremented nonces
             let move_start = current_timestamp_ms();
             let moved_count = self
@@ -702,6 +782,20 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 worker_id = %self.store.worker_id,
                 "JOB_LIFECYCLE - process_new_transactions: Completed iteration"
             );
+
+            if let Some(barrier_nonce) = eip7702_barrier_nonce {
+                if processing_report.retained_uncertain > 0
+                    || self.has_inflight_eip7702_transaction(barrier_nonce).await?
+                {
+                    break;
+                }
+                let mut health = self.get_eoa_health().await?;
+                if health.eip7702_barrier_nonce == Some(barrier_nonce) {
+                    health.eip7702_barrier_nonce = None;
+                    self.store.update_health_data(&health).await?;
+                }
+            }
+
             if retryable_failure {
                 break; // The valid prefix was sent; retain/yield its unsigned suffix.
             }

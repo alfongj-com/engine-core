@@ -522,3 +522,61 @@ async fn configured_rpc_bounds_declared_and_chunked_response_bodies() {
         );
     }
 }
+
+#[tokio::test]
+async fn configured_bundler_and_paymaster_preserve_endpoint_headers_and_isolate_cross_origin() {
+    use engine_core::chain::RpcCredentials;
+    let combined = Stub::start(Mode::Success).await;
+    let separate_bundler = Stub::start(Mode::Success).await;
+
+    // 1. Same-origin bundler/paymaster inherits RPC headers and preserves them
+    //    across `with_new_default_headers(RpcCredentials::Configured.to_header_map())`.
+    let rpc = config(combined.url());
+    let chain = ConfiguredChainService::new(&rpc)
+        .unwrap()
+        .get_chain(11155111)
+        .unwrap();
+    let worker_chain =
+        chain.with_new_default_headers(RpcCredentials::Configured.to_header_map().unwrap());
+    let _: serde_json::Value = worker_chain
+        .bundler_client()
+        .inner
+        .request("eth_supportedEntryPoints", ())
+        .await
+        .unwrap();
+    let _: serde_json::Value = worker_chain
+        .paymaster_client()
+        .inner
+        .request("pm_getPaymasterData", ())
+        .await
+        .unwrap();
+    {
+        let calls = combined.state.seen.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for call in calls.iter() {
+            assert_eq!(call.headers["authorization"], "Bearer secret-token");
+            assert_eq!(call.headers["x-api-key"], "secret-header");
+        }
+    }
+
+    // 2. Cross-origin bundler never inherits RPC headers unless explicitly configured.
+    let mut split = config(combined.url());
+    let endpoint = split.endpoints.get_mut("11155111").unwrap();
+    endpoint.bundler_url = Some(separate_bundler.url());
+    let chain = ConfiguredChainService::new(&split)
+        .unwrap()
+        .get_chain(11155111)
+        .unwrap();
+    let worker_chain =
+        chain.with_new_default_headers(RpcCredentials::Configured.to_header_map().unwrap());
+    let _: serde_json::Value = worker_chain
+        .bundler_client()
+        .inner
+        .request("eth_supportedEntryPoints", ())
+        .await
+        .unwrap();
+    let calls = separate_bundler.state.seen.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].headers.contains_key("authorization"));
+    assert!(!calls[0].headers.contains_key("x-api-key"));
+}
