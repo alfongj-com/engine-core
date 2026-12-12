@@ -18,7 +18,8 @@ Until upstream releases compatible fixes, pin these small compatibility forks:
 - [Alloy primitives patch](https://github.com/alfongj-com/alloy-core/compare/v1.7.3...36b85284347fcc45158f120e201492d3634acde8):
   k256 dependency and SEC1 point-trait rename, following upstream core PR #1147.
 
-No local cryptographic arithmetic, advisory exceptions or version disguises.
+The Alloy fixes require no local cryptographic arithmetic, advisory exceptions
+or version disguises.
 Solana uses the same modular host-side types directly; the broad SDK's unused
 on-chain secp256k1 recovery no longer enters the dependency graph.
 
@@ -44,3 +45,14 @@ Replace both forks once maintained upstream releases pass those checks and
 `cargo audit` reports no vulnerabilities/unsoundness. Unmaintained
 bincode (two versions), derivative, paste and pin-utils still produce warnings;
 this decision does not certify those packages or every optional Alloy feature.
+
+## Temporary Solana audit exception
+
+The Rust correctness workflow accepts
+[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620) only when
+the lockfile contains a single `curve25519-dalek` version at 4.1.3 and the
+compiler is the pinned stable Rust 1.98.1. The affected AVX-512 backend for
+that crate version is built on nightly Rust. The audit continues to gate CI
+on every other vulnerability. Remove the exception once Solana can resolve
+`curve25519-dalek` 5.1.0 or later.
+[AAO-268](https://linear.app/a-a-o/issue/AAO-268/upgrade-solanas-curve25519-dependency-and-remove-the-engine-core-audit)
