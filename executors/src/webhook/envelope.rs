@@ -152,20 +152,22 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
         Self::Output: Serialize + Clone,
     {
         let webhook_options = job.job.data.webhook_options();
+        if webhook_options.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let stage_name = stage_override.unwrap_or_else(|| Self::stage_name());
 
         for w in webhook_options {
-            let stage_name = stage_override
-                .unwrap_or_else(|| Self::stage_name())
-                .to_string();
             let envelope = WebhookNotificationEnvelope {
                 notification_id: Uuid::new_v4().to_string(),
                 transaction_id: job.job.transaction_id(),
-                timestamp: chrono::Utc::now().timestamp().try_into().unwrap(),
+                timestamp: now,
                 executor_name: Self::executor_name().to_string(),
-                stage_name: stage_name.clone(),
+                stage_name: stage_name.to_string(),
                 event_type: StageEvent::Success,
                 payload: SerializableSuccessData {
-                    result: success_data.result.clone(),
+                    result: success_data.result,
                 },
                 delivery_target_url: Some(w.url.clone()),
                 user_metadata: w.user_metadata.clone(),
@@ -191,55 +193,25 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
         Self::JobData: HasWebhookOptions,
     {
         let webhook_options = job.job.data.webhook_options();
+        if webhook_options.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
 
         for w in webhook_options {
             let envelope = WebhookNotificationEnvelope {
                 notification_id: Uuid::new_v4().to_string(),
                 transaction_id: job.job.transaction_id(),
-                timestamp: chrono::Utc::now().timestamp().try_into().unwrap(),
+                timestamp: now,
                 executor_name: Self::executor_name().to_string(),
                 stage_name: stage_override.to_string(),
                 event_type: event_type.clone(),
-                payload: payload.clone(),
+                payload: &payload,
                 delivery_target_url: Some(w.url.clone()),
                 user_metadata: w.user_metadata.clone(),
             };
 
-            let webhook_payload = crate::webhook::WebhookJobPayload {
-                url: w.url.clone(),
-                body: serde_json::to_string(&envelope)?,
-                headers: Some(
-                    [
-                        ("Content-Type".to_string(), "application/json".to_string()),
-                        (
-                            "User-Agent".to_string(),
-                            format!("{}/{}", Self::executor_name(), stage_override),
-                        ),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
-                hmac_secret: w.secret.clone(),
-                http_method: Some("POST".to_string()),
-            };
-
-            let mut webhook_job = self.webhook_queue().clone().job(webhook_payload);
-            webhook_job.options.id = format!(
-                "{}_{}_webhook",
-                job.job.transaction_id(),
-                envelope.notification_id
-            );
-
-            tx.queue_job(webhook_job)?;
-
-            tracing::info!(
-                transaction_id = job.job.transaction_id(),
-                executor = Self::executor_name(),
-                stage = stage_override,
-                event = ?event_type,
-                notification_id = envelope.notification_id,
-                "Queued webhook notification with custom payload"
-            );
+            self.queue_webhook_envelope(envelope, w, job, tx)?;
         }
 
         Ok(())
@@ -256,19 +228,24 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
         Self::ErrorData: Serialize + Clone,
     {
         let webhook_options = job.job.data.webhook_options();
-        for w in webhook_options {
-            let now: u64 = chrono::Utc::now().timestamp().try_into().unwrap();
-            let next_retry_at = nack_data.delay.map(|delay| now + delay.as_secs());
+        if webhook_options.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let next_retry_at = nack_data
+            .delay
+            .map(|delay| now.saturating_add(delay.as_secs()));
 
+        for w in webhook_options {
             let envelope = WebhookNotificationEnvelope {
                 notification_id: Uuid::new_v4().to_string(),
                 transaction_id: job.job.transaction_id(),
-                timestamp: chrono::Utc::now().timestamp().try_into().unwrap(),
+                timestamp: now,
                 executor_name: Self::executor_name().to_string(),
                 stage_name: Self::stage_name().to_string(),
                 event_type: StageEvent::Nack,
                 payload: SerializableNackData {
-                    error: nack_data.error.clone(),
+                    error: nack_data.error,
                     delay_ms: nack_data.delay.map(|d| d.as_millis() as u64),
                     position: nack_data.position,
                     attempt_number: job.job.attempts,
@@ -295,16 +272,21 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
         Self::ErrorData: Serialize + Clone,
     {
         let webhook_options = job.job.data.webhook_options();
+        if webhook_options.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+
         for w in webhook_options {
             let envelope = WebhookNotificationEnvelope {
                 notification_id: Uuid::new_v4().to_string(),
                 transaction_id: job.job.transaction_id(),
-                timestamp: chrono::Utc::now().timestamp().try_into().unwrap(),
+                timestamp: now,
                 executor_name: Self::executor_name().to_string(),
                 stage_name: Self::stage_name().to_string(),
                 event_type: StageEvent::Failure,
                 payload: SerializableFailData {
-                    error: fail_data.error.clone(),
+                    error: fail_data.error,
                     final_attempt_number: job.job.attempts,
                 },
                 delivery_target_url: Some(w.url.clone()),
@@ -335,7 +317,7 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
                     ("Content-Type".to_string(), "application/json".to_string()),
                     (
                         "User-Agent".to_string(),
-                        format!("{}/{}", Self::executor_name(), Self::stage_name()),
+                        format!("{}/{}", envelope.executor_name, envelope.stage_name),
                     ),
                 ]
                 .into_iter()
@@ -356,8 +338,8 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
 
         tracing::info!(
             transaction_id = job.job.transaction_id(),
-            executor = Self::executor_name(),
-            stage = Self::stage_name(),
+            executor = %envelope.executor_name,
+            stage = %envelope.stage_name,
             event = ?envelope.event_type,
             notification_id = envelope.notification_id,
             "Queued webhook notification"

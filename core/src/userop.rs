@@ -8,7 +8,7 @@ use thirdweb_core::iaw::IAWClient;
 use crate::{
     constants::{DEFAULT_FACTORY_ADDRESS_V0_6, DEFAULT_FACTORY_ADDRESS_V0_7},
     credentials::SigningCredential,
-    error::{EngineError, SerialisableAwsSdkError, SerialisableAwsSignerError},
+    error::EngineError,
     execution_options::aa::EntrypointVersion,
 };
 
@@ -117,15 +117,10 @@ impl UserOpSigner {
                     signer.address(),
                     params.signer_address,
                 )?;
-                let signature = signer.sign_hash(&digest).await.map_err(|e| {
-                    EngineError::AwsKmsSignerError {
-                        error: SerialisableAwsSignerError::Sign {
-                            aws_sdk_error: SerialisableAwsSdkError::Other {
-                                message: e.to_string(),
-                            },
-                        },
-                    }
-                })?;
+                let signature = signer
+                    .sign_hash(&digest)
+                    .await
+                    .map_err(crate::signer::aws_signing_error)?;
 
                 Ok(Bytes::copy_from_slice(&signature.as_bytes()))
             }

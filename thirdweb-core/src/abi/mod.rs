@@ -76,8 +76,7 @@ impl ThirdwebAbiService {
         &self,
         contract: ThirdwebContractOptions,
     ) -> Result<JsonAbi, Arc<ThirdwebError>> {
-        self.get_abi_with_headers(contract, self.default_headers.clone())
-            .await
+        self.get_abi_inner(contract, &self.default_headers).await
     }
 
     pub async fn get_abi_with_auth(
@@ -86,13 +85,21 @@ impl ThirdwebAbiService {
         auth: ThirdwebAuth,
     ) -> Result<JsonAbi, Arc<ThirdwebError>> {
         let headers = auth.to_header_map()?;
-        self.get_abi_with_headers(contract, headers).await
+        self.get_abi_inner(contract, &headers).await
     }
 
     pub async fn get_abi_with_headers(
         &self,
         contract: ThirdwebContractOptions,
         headers: reqwest::header::HeaderMap,
+    ) -> Result<JsonAbi, Arc<ThirdwebError>> {
+        self.get_abi_inner(contract, &headers).await
+    }
+
+    async fn get_abi_inner(
+        &self,
+        contract: ThirdwebContractOptions,
+        headers: &reqwest::header::HeaderMap,
     ) -> Result<JsonAbi, Arc<ThirdwebError>> {
         tracing::debug!("Fetching ABI for contract {}", contract.address);
         self.cache
@@ -105,9 +112,14 @@ impl ThirdwebAbiService {
                 let response = self
                     .client
                     .get(url)
-                    .headers(headers)
+                    .headers(headers.clone())
                     .send()
                     .await
+                    .map_err(|e| {
+                        tracing::error!("Failed to fetch ABI: {}", e);
+                        SerializableReqwestError::from(e)
+                    })?
+                    .error_for_status()
                     .map_err(|e| {
                         tracing::error!("Failed to fetch ABI: {}", e);
                         SerializableReqwestError::from(e)
@@ -123,5 +135,22 @@ impl ThirdwebAbiService {
 
     pub async fn get_abi_from_cache(&self, contract: ThirdwebContractOptions) -> Option<JsonAbi> {
         self.cache.get(&contract).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builder_keeps_default_headers_empty_for_anonymous_abi_lookups() {
+        let service = ThirdwebAbiServiceBuilder::new(
+            "https://abi.example.com/",
+            ThirdwebAuth::SecretKey("test-secret".into()),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert!(service.default_headers.is_empty());
     }
 }

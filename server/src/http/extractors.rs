@@ -397,8 +397,12 @@ impl FromRequestParts<EngineServerState> for DiagnosticAuthExtractor {
                 })
             })?;
 
-        // Verify the password matches
-        if provided_password != config_password {
+        // Verify the password matches in constant time
+        if !constant_time_secret_eq(
+            config_password,
+            provided_password,
+            b"engine-core/diagnostic-auth/v1",
+        ) {
             return Err(ApiEngineError(EngineError::ValidationError {
                 message: "Invalid diagnostic access password".to_string(),
             }));
@@ -444,13 +448,27 @@ fn verify_access_token(configured: &str, provided: &str) -> Result<(), ApiEngine
     )
 }
 
+fn constant_time_secret_eq(configured: &str, provided: &str, domain: &[u8]) -> bool {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let Ok(mut expected) = Hmac::<Sha256>::new_from_slice(configured.as_bytes()) else {
+        return false;
+    };
+    expected.update(domain);
+    let Ok(mut candidate) = Hmac::<Sha256>::new_from_slice(provided.as_bytes()) else {
+        return false;
+    };
+    candidate.update(domain);
+    candidate
+        .verify_slice(&expected.finalize().into_bytes())
+        .is_ok()
+}
+
 fn verify_operator_token(
     configured: &str,
     provided: &str,
     message: &'static str,
 ) -> Result<(), ApiEngineError> {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
     let denied = || {
         ApiEngineError(EngineError::ValidationError {
             message: message.into(),
@@ -459,15 +477,10 @@ fn verify_operator_token(
     if configured.len() < 32 {
         return Err(denied());
     }
-    let mut expected =
-        Hmac::<Sha256>::new_from_slice(configured.as_bytes()).map_err(|_| denied())?;
-    expected.update(b"engine-core/operator-auth/v1");
-    let mut candidate =
-        Hmac::<Sha256>::new_from_slice(provided.as_bytes()).map_err(|_| denied())?;
-    candidate.update(b"engine-core/operator-auth/v1");
-    candidate
-        .verify_slice(&expected.finalize().into_bytes())
-        .map_err(|_| denied())
+    if !constant_time_secret_eq(configured, provided, b"engine-core/operator-auth/v1") {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

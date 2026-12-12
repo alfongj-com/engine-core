@@ -15,13 +15,13 @@ use thirdweb_core::iaw::IAWClient;
 use crate::{
     credentials::SigningCredential,
     defs::AddressDef,
-    error::{EngineError, SerialisableAwsSdkError, SerialisableAwsSignerError},
+    error::{EngineError, SerialisableAwsSignerError},
     execution_options::aa::{EntrypointAndFactoryDetails, EntrypointAndFactoryDetailsDeserHelper},
 };
 
 /// Alloy boxes AWS errors behind its signer interface. Keep their SDK/crypto
-/// variants so preparation can distinguish a service outage from invalid input.
-fn aws_transaction_signing_error(error: alloy::signers::Error) -> EngineError {
+/// variants so callers can distinguish a service outage from invalid input.
+pub(crate) fn aws_signing_error(error: alloy::signers::Error) -> EngineError {
     match error {
         alloy::signers::Error::Other(error) => {
             match error.downcast::<alloy_signer_aws::AwsSignerError>() {
@@ -29,7 +29,7 @@ fn aws_transaction_signing_error(error: alloy::signers::Error) -> EngineError {
                 Err(error) => match error.downcast::<alloy::signers::Error>() {
                     // TxSigner wraps the Signer error again; preserve the
                     // underlying AWS cause through both Alloy interfaces.
-                    Ok(error) => aws_transaction_signing_error(*error),
+                    Ok(error) => aws_signing_error(*error),
                     Err(error) => EngineError::AwsKmsSignerError {
                         error: SerialisableAwsSignerError::Unknown {
                             message: error.to_string(),
@@ -298,16 +298,9 @@ impl AccountSigner for EoaSigner {
                     }
                 };
 
-                // TODO: create serialisable error for @alloy-signer::error::Error
                 let signature = signer.sign_message(&message).await.map_err(|e| {
                     tracing::error!("Error signing message with EOA (AWS KMS): {:?}", e);
-                    EngineError::AwsKmsSignerError {
-                        error: SerialisableAwsSignerError::Sign {
-                            aws_sdk_error: SerialisableAwsSdkError::Other {
-                                message: e.to_string(),
-                            },
-                        },
-                    }
+                    aws_signing_error(e)
                 })?;
                 Ok(signature.to_string())
             }
@@ -370,19 +363,12 @@ impl AccountSigner for EoaSigner {
                     options.from,
                 )?;
 
-                // TODO: create serialisable error for @alloy-signer::error::Error
                 let signature = signer
                     .sign_dynamic_typed_data(typed_data)
                     .await
                     .map_err(|e| {
-                        tracing::error!("Error signing message with EOA (AWS KMS): {:?}", e);
-                        EngineError::AwsKmsSignerError {
-                            error: SerialisableAwsSignerError::Sign {
-                                aws_sdk_error: SerialisableAwsSdkError::Other {
-                                    message: e.to_string(),
-                                },
-                            },
-                        }
+                        tracing::error!("Error signing typed data with EOA (AWS KMS): {:?}", e);
+                        aws_signing_error(e)
                     })?;
                 Ok(signature.to_string())
             }
@@ -444,7 +430,7 @@ impl AccountSigner for EoaSigner {
                     .await
                     .map_err(|e| {
                         tracing::error!("Error signing transaction with EOA (AWS KMS): {:?}", e);
-                        aws_transaction_signing_error(e)
+                        aws_signing_error(e)
                     })?;
                 Ok(signature.to_string())
             }
@@ -513,13 +499,7 @@ impl AccountSigner for EoaSigner {
 
                 let signature = signer.sign_hash(&authorization_hash).await.map_err(|e| {
                     tracing::error!("Error signing authorization with EOA (AWS KMS): {:?}", e);
-                    EngineError::AwsKmsSignerError {
-                        error: SerialisableAwsSignerError::Sign {
-                            aws_sdk_error: SerialisableAwsSdkError::Other {
-                                message: e.to_string(),
-                            },
-                        },
-                    }
+                    aws_signing_error(e)
                 })?;
 
                 Ok(authorization.into_signed(signature))

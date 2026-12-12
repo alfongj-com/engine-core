@@ -882,6 +882,10 @@ impl AtomicEoaExecutorStore {
         &self,
         noop_transactions: &[SubmittedNoopTransaction],
     ) -> Result<(), TransactionStoreError> {
+        if noop_transactions.is_empty() {
+            return Ok(());
+        }
+
         self.with_lock_check(|pipeline| {
             let recycled_key = self.recycled_nonces_zset_name();
             let submitted_key = self.submitted_transactions_zset_name();

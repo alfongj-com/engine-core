@@ -10,7 +10,7 @@ use engine_core::{
 };
 use rand::Rng;
 
-use crate::constants::{EIP_7702_DELEGATION_CODE_LENGTH, EIP_7702_DELEGATION_PREFIX};
+use crate::constants::EIP_7702_DELEGATION_PREFIX;
 
 /// Represents an EOA address that can have EIP-7702 delegation, associated with a specific chain
 #[derive(Clone, Debug)]
@@ -47,24 +47,21 @@ impl<C: Chain> DelegatedAccount<C> {
             "Checking EIP-7702 delegation"
         );
 
-        // Check if code exists and starts with EIP-7702 delegation prefix "0xef0100"
-        if code.len() < EIP_7702_DELEGATION_CODE_LENGTH
-            || !code.starts_with(&EIP_7702_DELEGATION_PREFIX)
-        {
+        // Check if code is an exact 23-byte EIP-7702 delegation designator ("0xef0100" + 20-byte address)
+        let Some(target_bytes) = code
+            .strip_prefix(&EIP_7702_DELEGATION_PREFIX)
+            .and_then(|rest| <[u8; 20]>::try_from(rest).ok())
+        else {
             tracing::debug!(
                 eoa_address = ?self.eoa_address,
                 has_delegation = false,
-                reason = "Code too short or doesn't start with EIP-7702 prefix",
+                reason = "Code length != 23 or doesn't start with EIP-7702 prefix",
                 "EIP-7702 delegation check result"
             );
             return Ok(false);
-        }
+        };
 
-        // Extract the target address from bytes 3-23 (20 bytes for address)
-        // EIP-7702 format: 0xef0100 + 20 bytes address
-
-        let target_bytes = &code[3..23];
-        let target_address = Address::from_slice(target_bytes);
+        let target_address = Address::from(target_bytes);
 
         // Compare with the minimal account implementation address
         let is_delegated = match delegation_contract {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::eoa::{
     EoaExecutorStore, EoaTransactionRequest,
@@ -71,6 +71,10 @@ impl EoaExecutorStore {
     where
         D: Dehydrated<EoaTransactionRequest>,
     {
+        if dehydrated.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let mut pipe = twmq::redis::pipe();
 
         for d in &dehydrated {
@@ -85,6 +89,8 @@ impl EoaExecutorStore {
         let mut hydrated = Vec::with_capacity(dehydrated.len());
 
         let mut deletion_pipe = twmq::redis::pipe();
+        let pending_key = self.keys.pending_transactions_zset_name();
+        let borrowed_key = self.keys.borrowed_transactions_hashmap_name();
 
         for (d, r) in dehydrated.into_iter().zip(results.iter()) {
             match r {
@@ -93,14 +99,8 @@ impl EoaExecutorStore {
                 }
                 None => {
                     // delete this transaction entry from pending, borrowed, submitted
-                    deletion_pipe.zrem(
-                        self.keys.pending_transactions_zset_name(),
-                        d.transaction_id(),
-                    );
-                    deletion_pipe.hdel(
-                        self.keys.borrowed_transactions_hashmap_name(),
-                        d.transaction_id(),
-                    );
+                    deletion_pipe.zrem(&pending_key, d.transaction_id());
+                    deletion_pipe.hdel(&borrowed_key, d.transaction_id());
                     tracing::warn!(
                         "Transaction {} data was missing, deleting transaction from redis",
                         d.transaction_id()
@@ -118,20 +118,6 @@ impl EoaExecutorStore {
         Ok(hydrated)
     }
 
-    pub async fn hydrate<D>(&self, dehydrated: D) -> Result<D::Hydrated, TransactionStoreError>
-    where
-        D: Dehydrated<EoaTransactionRequest>,
-    {
-        let mut pipe = twmq::redis::pipe();
-        pipe.hget(
-            self.keys
-                .transaction_data_key_name(dehydrated.transaction_id()),
-            "user_request",
-        );
-        let result: String = pipe.query_async(&mut self.redis.clone()).await?;
-        Ok(dehydrated.hydrate(serde_json::from_str::<EoaTransactionRequest>(&result)?))
-    }
-
     pub async fn hydrate_all_submitted<D>(
         &self,
         dehydrated: Vec<D>,
@@ -139,27 +125,36 @@ impl EoaExecutorStore {
     where
         D: Dehydrated<SubmittedTransactionHydrator>,
     {
-        let mut pipe = twmq::redis::pipe();
-        for d in &dehydrated {
-            if d.transaction_id() == NO_OP_TRANSACTION_ID {
-                continue;
-            }
-
-            pipe.hget(
-                self.keys.transaction_data_key_name(d.transaction_id()),
-                "user_request",
-            );
+        if dehydrated.is_empty() {
+            return Ok(Vec::new());
         }
 
-        let results: Vec<String> = pipe.query_async(&mut self.redis.clone()).await?;
+        let mut unique_ids: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for d in &dehydrated {
+            let id = d.transaction_id();
+            if id != NO_OP_TRANSACTION_ID && seen.insert(id) {
+                unique_ids.push(id);
+            }
+        }
 
-        let id_to_eoa_request = results
-            .into_iter()
-            .map(|r| {
-                let request = serde_json::from_str::<EoaTransactionRequest>(&r)?;
-                Ok((request.transaction_id.clone(), request))
-            })
-            .collect::<Result<HashMap<String, EoaTransactionRequest>, TransactionStoreError>>()?;
+        let mut id_to_eoa_request = HashMap::with_capacity(unique_ids.len());
+        if !unique_ids.is_empty() {
+            let mut pipe = twmq::redis::pipe();
+            for id in &unique_ids {
+                pipe.hget(self.keys.transaction_data_key_name(id), "user_request");
+            }
+
+            let results: Vec<Option<String>> = pipe.query_async(&mut self.redis.clone()).await?;
+
+            for (id, raw) in unique_ids.into_iter().zip(results.into_iter()) {
+                let raw = raw.ok_or_else(|| TransactionStoreError::TransactionNotFound {
+                    transaction_id: id.to_string(),
+                })?;
+                let request = serde_json::from_str::<EoaTransactionRequest>(&raw)?;
+                id_to_eoa_request.insert(request.transaction_id.clone(), request);
+            }
+        }
 
         let mut hydrated = Vec::with_capacity(dehydrated.len());
 
@@ -170,12 +165,11 @@ impl EoaExecutorStore {
                 continue;
             }
 
-            let request =
-                id_to_eoa_request
-                    .get(id)
-                    .ok_or(TransactionStoreError::TransactionNotFound {
-                        transaction_id: id.to_string(),
-                    })?;
+            let request = id_to_eoa_request.get(id).ok_or_else(|| {
+                TransactionStoreError::TransactionNotFound {
+                    transaction_id: id.to_string(),
+                }
+            })?;
 
             hydrated.push(d.hydrate(SubmittedTransactionHydrator::Real(Box::new(
                 request.clone(),

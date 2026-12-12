@@ -189,40 +189,13 @@ async fn main() -> anyhow::Result<()> {
             config.queue.execution_namespace.clone(),
             config.queue.completed_transaction_ttl_seconds,
         )
-        .await?;
+        .await;
         recovery.close_and_drain().await;
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", serde_json::to_string_pretty(&report?)?);
         return Ok(());
     }
 
     let shutdown_signal = shutdown::ShutdownSignal::listen()?;
-
-    // Start queue workers
-    tracing::info!("Starting queue workers...");
-    let all_workers = queue_manager.start_workers(&config.queue);
-
-    let monitored_recovery = recovery.clone();
-    let recovery_monitor = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        loop {
-            interval.tick().await;
-            match monitored_recovery.ensure_healthy().await {
-                Ok(()) => {}
-                Err(engine_core::recovery::RecoveryError::PublicationPending) => {
-                    tracing::warn!(
-                        "Recovery checkpoint publication is pending; execution remains blocked until retry succeeds"
-                    );
-                }
-                Err(engine_core::recovery::RecoveryError::Busy) => {
-                    tracing::warn!("Recovery journal is busy; health monitoring will retry");
-                }
-                Err(error) => {
-                    tracing::error!(error = %error, "Recovery journal halted transaction admission and broadcast");
-                    break;
-                }
-            }
-        }
-    });
 
     let abi_service = ThirdwebAbiServiceBuilder::new(
         &config.thirdweb.urls.abi_service,
@@ -245,6 +218,10 @@ async fn main() -> anyhow::Result<()> {
         chains: chains.clone(),
     };
 
+    let address = format!("{}:{}", config.server.host, config.server.port);
+    let listener = tokio::net::TcpListener::bind(&address).await?;
+
+    let queue_manager = Arc::new(queue_manager);
     let mut server = EngineServer::new(EngineServerState {
         userop_signer: signer.clone(),
         eoa_signer: eoa_signer.clone(),
@@ -253,15 +230,40 @@ async fn main() -> anyhow::Result<()> {
         abi_service: Arc::new(abi_service),
         chains,
         execution_router: Arc::new(execution_router),
-        queue_manager: Arc::new(queue_manager),
+        queue_manager: queue_manager.clone(),
         diagnostic_access_password: config.server.diagnostic_access_password,
         metrics_registry,
         kms_client_cache: kms_client_cache.clone(),
     })
     .await;
 
-    let address = format!("{}:{}", config.server.host, config.server.port);
-    let listener = tokio::net::TcpListener::bind(&address).await?;
+    // Start queue workers only after all fallible initialization and listener binding succeed.
+    tracing::info!("Starting queue workers...");
+    let all_workers = queue_manager.start_workers(&config.queue);
+
+    let monitored_recovery = recovery.clone();
+    let recovery_monitor = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            match monitored_recovery.ensure_healthy().await {
+                Ok(()) => {}
+                Err(engine_core::recovery::RecoveryError::PublicationPending) => {
+                    tracing::warn!(
+                        "Recovery checkpoint publication is pending; execution remains blocked until retry succeeds"
+                    );
+                }
+                Err(engine_core::recovery::RecoveryError::Busy) => {
+                    tracing::warn!("Recovery journal is busy; health monitoring will retry");
+                }
+                Err(error) => {
+                    tracing::error!(error = %error, "Recovery journal halted transaction admission and broadcast");
+                    break;
+                }
+            }
+        }
+    });
 
     server.start(listener)?;
 

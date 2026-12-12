@@ -604,9 +604,20 @@ impl<C: Chain> EoaExecutorWorker<C> {
             chain_id: Some(self.chain_id),
         };
 
+        let credential = match credential {
+            SigningCredential::AwsKms(kms) if kms.kms_client_cache.is_none() => {
+                std::borrow::Cow::Owned(
+                    credential
+                        .clone()
+                        .with_aws_kms_cache(&self.kms_client_cache),
+                )
+            }
+            _ => std::borrow::Cow::Borrowed(credential),
+        };
+
         let signature = self
             .signer
-            .sign_transaction(signing_options, &typed_tx, credential)
+            .sign_transaction(signing_options, &typed_tx, credential.as_ref())
             .await
             .map_err(|engine_error| EoaExecutorWorkerError::SigningError {
                 message: format!("Failed to sign transaction: {engine_error}"),
@@ -633,13 +644,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
         let typed_tx = self.build_typed_transaction(request, nonce).await?;
         self.validate_supplied_gas(request, &typed_tx).await?;
 
-        // Inject KMS cache into the signing credential (after deserialization from Redis)
-        let credential_with_cache = request
-            .signing_credential
-            .clone()
-            .with_aws_kms_cache(&self.kms_client_cache);
-
-        self.sign_transaction(typed_tx, &credential_with_cache)
+        self.sign_transaction(typed_tx, &request.signing_credential)
             .await
     }
 
