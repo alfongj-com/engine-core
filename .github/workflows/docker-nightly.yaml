@@ -17,6 +17,7 @@ env:
 
 jobs:
   build:
+    name: build (linux/${{ matrix.arch }}, ${{ matrix.arch }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,11 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            arch: amd64
-          - platform: linux/arm64
-            arch: arm64
+        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["amd64"]' || '["amd64","arm64"]') }}
     
     steps:
       - name: Checkout repository
@@ -68,7 +65,7 @@ jobs:
         with:
           context: .
           file: ./server/Dockerfile
-          platforms: ${{ matrix.platform }}
+          platforms: linux/${{ matrix.arch }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:nightly-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
