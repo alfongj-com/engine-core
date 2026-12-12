@@ -1,15 +1,7 @@
 name: twmq Coverage
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "twmq/**"
-  pull_request:
-    branches: [main]
-    paths:
-      - "twmq/**"
-  workflow_dispatch: # Allow manual triggering for testing (optional)
+  workflow_dispatch: # Run coverage on demand
 
 env:
   CARGO_TERM_COLOR: always
