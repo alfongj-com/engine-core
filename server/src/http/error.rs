@@ -69,17 +69,6 @@ impl ApiEngineError {
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             },
 
-            EngineError::IawError { error } => match error {
-                thirdweb_core::iaw::IAWError::ApiError { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-                thirdweb_core::iaw::IAWError::SerializationError { .. } => StatusCode::BAD_REQUEST,
-                thirdweb_core::iaw::IAWError::NetworkError { .. } => StatusCode::BAD_REQUEST,
-                thirdweb_core::iaw::IAWError::AuthError(_) => StatusCode::UNAUTHORIZED,
-                thirdweb_core::iaw::IAWError::ThirdwebError(_) => StatusCode::INTERNAL_SERVER_ERROR,
-                thirdweb_core::iaw::IAWError::UnexpectedError(_) => {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                }
-                thirdweb_core::iaw::IAWError::UserOpError(_) => StatusCode::BAD_REQUEST,
-            },
             EngineError::BundlerError { .. } => StatusCode::BAD_REQUEST,
             EngineError::PaymasterError { .. } => StatusCode::BAD_REQUEST,
             EngineError::ValidationError { .. } => StatusCode::BAD_REQUEST,
@@ -88,7 +77,6 @@ impl ApiEngineError {
             | EngineError::RecoveryPending { .. }
             | EngineError::AdmissionPending { .. } => StatusCode::SERVICE_UNAVAILABLE,
             EngineError::Overloaded { .. } => StatusCode::TOO_MANY_REQUESTS,
-            EngineError::ThirdwebError { .. } => StatusCode::INTERNAL_SERVER_ERROR,
             EngineError::AwsKmsSignerError { .. } => StatusCode::BAD_GATEWAY,
             EngineError::SolanaRpcError { kind, .. } => match kind {
                 SolanaRpcErrorKind::Io { .. } => StatusCode::BAD_GATEWAY,

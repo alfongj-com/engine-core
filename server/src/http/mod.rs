@@ -1,4 +1,3 @@
-pub mod dyn_contract;
 pub mod error;
 pub mod extractors;
 pub mod routes;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::chain::{RpcEndpointConfig, ThirdwebChain, ThirdwebChainConfig};
+use crate::chain::{ConfiguredChain, RpcEndpointConfig};
 use alloy::{primitives::Address, rpc::types::Block};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Arc, time::Duration};
@@ -10,7 +10,7 @@ use tokio::{
 };
 
 struct RpcFixture {
-    chain: ThirdwebChain,
+    chain: ConfiguredChain,
     remaining: Arc<Mutex<VecDeque<(Value, Value)>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -32,16 +32,9 @@ impl RpcFixture {
             finality: policy,
             ..Default::default()
         };
-        let chain = ThirdwebChainConfig {
+        let chain = ConfiguredChain::from_endpoint(
             chain_id,
-            secret_key: "unused",
-            rpc_base_url: "rpc.invalid",
-            bundler_base_url: "bundler.invalid",
-            paymaster_base_url: "paymaster.invalid",
-            client_id: "unused",
-        }
-        .to_chain_with_rpc(
-            Some(&endpoint),
+            &endpoint,
             Duration::from_secs(2),
             Duration::from_secs(1),
         )

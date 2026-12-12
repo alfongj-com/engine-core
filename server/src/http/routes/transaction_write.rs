@@ -27,10 +27,8 @@ use crate::http::{
         (status = 202, description = "Transaction queued successfully", body = SuccessResponse<QueuedTransactionsResponse>, content_type = "application/json"),
     ),
     params(
-        ("x-thirdweb-client-id" = Option<String>, Header, description = "Thirdweb client ID, passed along with the service key"),
-        ("x-thirdweb-service-key" = Option<String>, Header, description = "Thirdweb service key, passed when using the client ID"),
-        ("x-thirdweb-secret-key" = Option<String>, Header, description = "Thirdweb secret key, passed standalone"),
-
+        ("x-engine-signing-token" = Option<String>, Header, description = "Operator signing token for the process-local EVM signer"),
+        ("x-engine-access-token" = Option<String>, Header, description = "Operator access token when signing with AWS KMS headers"),
     )
 )]
 /// Write Transaction

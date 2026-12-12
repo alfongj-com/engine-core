@@ -10,7 +10,6 @@ use engine_core::{
     error::{EngineError, RpcErrorKind, SerialisableAwsSdkError, SerialisableAwsSignerError},
 };
 use serde::{Deserialize, Serialize};
-use thirdweb_core::iaw::IAWError;
 use twmq::{
     UserCancellable,
     error::TwmqError,
@@ -250,8 +249,6 @@ pub fn is_retryable_preparation_error(error: &EoaExecutorWorkerError) -> bool {
         EoaExecutorWorkerError::TransactionSimulationFailed { .. } => false, // Deterministic
         EoaExecutorWorkerError::TransactionBuildFailed { .. } => false,      // Deterministic
         EoaExecutorWorkerError::SigningError { inner_error, .. } => match inner_error {
-            // if iaw error, it's retryable only if it's a network error
-            EngineError::IawError { error, .. } => matches!(error, IAWError::NetworkError { .. }),
             EngineError::AwsKmsSignerError { error } => match error {
                 SerialisableAwsSignerError::Sign { aws_sdk_error }
                 | SerialisableAwsSignerError::GetPublicKey { aws_sdk_error } => {

@@ -12,7 +12,7 @@ use alloy::{
     signers::local::PrivateKeySigner,
 };
 use engine_core::{
-    chain::{RpcCredentials, ThirdwebChainConfig},
+    chain::{ConfiguredChain, RpcCredentials},
     credentials::SigningCredential,
     execution_options::WebhookOptions,
     recovery::{self, RecoveryJournal},
@@ -200,16 +200,7 @@ async fn rpc_rejection_keeps_original_nonce_wire_and_unknown_webhook_state() {
             });
         }
     });
-    let mut chain = ThirdwebChainConfig {
-        secret_key: "unused",
-        client_id: "unused",
-        chain_id: 31337,
-        rpc_base_url: "invalid",
-        bundler_base_url: "invalid",
-        paymaster_base_url: "invalid",
-    }
-    .to_chain()
-    .unwrap();
+    let mut chain = ConfiguredChain::local_anvil().unwrap();
     chain.provider = provider;
     let worker = EoaExecutorWorker {
         store,
@@ -221,9 +212,7 @@ async fn rpc_rejection_keeps_original_nonce_wire_and_unknown_webhook_state() {
         broadcast_concurrency: 32,
         max_recycled_nonces: 2,
         webhook_queue: webhooks.clone(),
-        signer: Arc::new(EoaSigner::new(
-            thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-        )),
+        signer: Arc::new(EoaSigner::new()),
         kms_client_cache: moka::future::Cache::new(1),
     };
     let mut conn = redis.clone();
@@ -246,6 +235,7 @@ async fn rpc_rejection_keeps_original_nonce_wire_and_unknown_webhook_state() {
             nonce_resets: vec![],
             last_finality_poll_at: 0,
             finality_scan_offset: 0,
+            eip7702_barrier_nonce: None,
         })
         .await
         .unwrap();
@@ -535,4 +525,290 @@ async fn rpc_rejection_keeps_original_nonce_wire_and_unknown_webhook_state() {
         let _: () = conn.del(keys).await.unwrap();
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn eip7702_type4_transaction_acts_as_barrier_until_canonical_nonce_advances() {
+    use alloy::consensus::{Transaction as _, TxEnvelope};
+    use alloy::eips::eip2718::Decodable2718;
+    use alloy::eips::eip7702::Authorization;
+    use alloy::signers::SignerSync;
+    use engine_core::transaction::Transaction7702Data;
+
+    const CHILD: &str = "ENGINE_TEST_EIP7702_BARRIER_CHILD";
+    let key = PrivateKeySigner::random();
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "eoa::worker::send::tests::eip7702_type4_transaction_acts_as_barrier_until_canonical_nonce_advances",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("ENGINE_PRIVATE_KEY", format!("{:#x}", key.to_bytes()))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let url = std::env::var("TEST_REDIS_URL").unwrap();
+    let client = twmq::redis::Client::open(url.clone()).unwrap();
+    let redis = client.get_connection_manager().await.unwrap();
+    let eoa = SigningCredential::environment()
+        .unwrap()
+        .local_signer()
+        .unwrap()
+        .address();
+    let signer_key = SigningCredential::environment()
+        .unwrap()
+        .local_signer()
+        .unwrap();
+    let namespace = format!("eip7702_barrier_{}", rand::random::<u64>());
+    let store = EoaExecutorStore::new(redis.clone(), Some(namespace.clone()), eoa, 31337, 3600)
+        .acquire_eoa_lock_aggressively("worker", EoaMetrics::new(10, 60, 60), &client)
+        .await
+        .unwrap();
+    let webhooks = twmq::Queue::builder()
+        .name(format!("{namespace}:webhooks"))
+        .redis_client(client.clone())
+        .handler(
+            WebhookJobHandler::new(
+                WebhookDestinationPolicy::default(),
+                Arc::new(WebhookRetryConfig::default()),
+            )
+            .unwrap(),
+        )
+        .build()
+        .await
+        .unwrap()
+        .arc();
+
+    let sent_nonces: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = ProviderBuilder::new()
+        .disable_recommended_fillers()
+        .connect_http(
+            format!("http://{}", listener.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+        );
+    let server_nonces = sent_nonces.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let server_nonces = server_nonces.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut body_start = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if body_start.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let headers = String::from_utf8_lossy(&buf[..pos]);
+                        content_len = headers
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        body_start = Some(pos + 4);
+                    }
+                    if let Some(start) = body_start
+                        && buf.len() >= start + content_len
+                    {
+                        break;
+                    }
+                }
+                let req: serde_json::Value = serde_json::from_slice(
+                    &buf[body_start.unwrap()..body_start.unwrap() + content_len],
+                )
+                .unwrap();
+                let id = req["id"].clone();
+                let response = match req["method"].as_str().unwrap() {
+                    "eth_estimateGas" => json!({"jsonrpc":"2.0","id":id,"result":"0x5208"}),
+                    "eth_sendRawTransaction" => {
+                        let raw_hex = req["params"][0].as_str().unwrap();
+                        let raw = hex::decode(raw_hex.trim_start_matches("0x")).unwrap();
+                        let envelope = TxEnvelope::decode_2718(&mut raw.as_slice()).unwrap();
+                        let nonce = envelope.nonce();
+                        server_nonces.lock().unwrap().push(nonce);
+                        json!({"jsonrpc":"2.0","id":id,"result":format!("{:#x}", alloy::primitives::keccak256(&raw))})
+                    }
+                    method => panic!("unexpected RPC method {method}"),
+                };
+                let body = response.to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            });
+        }
+    });
+
+    let mut chain = ConfiguredChain::local_anvil().unwrap();
+    chain.provider = provider;
+    let worker = EoaExecutorWorker {
+        store,
+        chain,
+        eoa,
+        chain_id: 31337,
+        noop_signing_credential: SigningCredential::Environment { address: eoa },
+        max_inflight: 10,
+        broadcast_concurrency: 32,
+        max_recycled_nonces: 2,
+        webhook_queue: webhooks.clone(),
+        signer: Arc::new(EoaSigner::new()),
+        kms_client_cache: moka::future::Cache::new(1),
+    };
+    let mut conn = redis.clone();
+    // Wallet starts at nonce 12.
+    let _: () = conn
+        .set(worker.store.optimistic_transaction_count_key_name(), 12)
+        .await
+        .unwrap();
+    let _: () = conn
+        .set(worker.store.last_transaction_count_key_name(), 12)
+        .await
+        .unwrap();
+    worker
+        .store
+        .update_health_data(&EoaHealth {
+            balance: U256::from(10u64.pow(18)),
+            balance_threshold: U256::ZERO,
+            balance_fetched_at: current_timestamp_ms(),
+            last_confirmation_at: current_timestamp_ms(),
+            last_nonce_movement_at: current_timestamp_ms(),
+            nonce_resets: vec![],
+            last_finality_poll_at: 0,
+            finality_scan_offset: 0,
+            eip7702_barrier_nonce: None,
+        })
+        .await
+        .unwrap();
+
+    // Queue a type-4 redelegation (self-authorization at nonce 13) followed by a regular transfer.
+    let auth = Authorization {
+        chain_id: U256::from(31337),
+        address: Address::repeat_byte(0xAA),
+        nonce: 13,
+    };
+    let sig = signer_key.sign_hash_sync(&auth.signature_hash()).unwrap();
+    let signed_auth = auth.into_signed(sig);
+
+    worker
+        .store
+        .add_transaction(EoaTransactionRequest {
+            transaction_id: "tx-7702-redelegate".into(),
+            chain_id: 31337,
+            from: eoa,
+            to: Some(Address::repeat_byte(7)),
+            value: U256::ZERO,
+            data: Bytes::new(),
+            gas_limit: Some(50_000),
+            webhook_options: vec![],
+            signing_credential: SigningCredential::Environment { address: eoa },
+            rpc_credentials: RpcCredentials::Configured,
+            transaction_type_data: Some(TransactionTypeData::Eip7702(Transaction7702Data {
+                max_fee_per_gas: Some(2),
+                max_priority_fee_per_gas: Some(1),
+                authorization_list: Some(vec![signed_auth]),
+            })),
+        })
+        .await
+        .unwrap();
+    worker
+        .store
+        .add_transaction(EoaTransactionRequest {
+            transaction_id: "tx-followup-transfer".into(),
+            chain_id: 31337,
+            from: eoa,
+            to: Some(Address::repeat_byte(8)),
+            value: U256::from(1),
+            data: Bytes::new(),
+            gas_limit: Some(21_000),
+            webhook_options: vec![],
+            signing_credential: SigningCredential::Environment { address: eoa },
+            rpc_credentials: RpcCredentials::Configured,
+            transaction_type_data: Some(TransactionTypeData::Legacy(TransactionLegacyData {
+                gas_price: Some(1),
+            })),
+        })
+        .await
+        .unwrap();
+
+    // Cycle 1: ONLY the type-4 tx is signed and sent at nonce 12; the transfer stays pending.
+    assert_eq!(worker.send_flow().await.unwrap(), 1);
+    assert_eq!(*sent_nonces.lock().unwrap(), vec![12]);
+    assert_eq!(
+        worker.store.get_pending_transactions_count().await.unwrap(),
+        1
+    );
+    assert_eq!(
+        worker
+            .store
+            .get_eoa_health()
+            .await
+            .unwrap()
+            .unwrap()
+            .eip7702_barrier_nonce,
+        Some(12)
+    );
+
+    // Cycle 2: While type-4 is still unconfirmed, barrier blocks signing the transfer at nonce 13.
+    assert_eq!(worker.send_flow().await.unwrap(), 0);
+    assert_eq!(*sent_nonces.lock().unwrap(), vec![12]);
+
+    // Cycle 3: Type-4 settles on-chain (tx consumed 12, self-auth consumed 13 -> on-chain nonce 14).
+    let _: () = conn
+        .del(worker.store.submitted_transactions_zset_name())
+        .await
+        .unwrap();
+    worker
+        .store
+        .update_cached_transaction_count(14)
+        .await
+        .unwrap();
+    assert_eq!(worker.send_flow().await.unwrap(), 1);
+    assert_eq!(*sent_nonces.lock().unwrap(), vec![12, 14]);
+    assert_eq!(
+        worker
+            .store
+            .get_eoa_health()
+            .await
+            .unwrap()
+            .unwrap()
+            .eip7702_barrier_nonce,
+        None
+    );
+
+    server.abort();
+    let mut keys: Vec<String> = conn.keys(format!("{namespace}:*")).await.unwrap();
+    keys.extend(
+        conn.keys::<_, Vec<String>>(format!("twmq:{namespace}:*"))
+            .await
+            .unwrap(),
+    );
+    if !keys.is_empty() {
+        let _: () = conn.del(keys).await.unwrap();
+    }
 }

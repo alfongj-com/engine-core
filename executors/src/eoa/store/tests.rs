@@ -9,7 +9,6 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
-use thirdweb_core::auth::ThirdwebAuth;
 use twmq::redis::{Client, aio::ConnectionManager};
 
 struct Fixture {
@@ -241,9 +240,7 @@ fn pending(id: &str) -> PendingTransaction {
             gas_limit: None,
             webhook_options: vec![],
             signing_credential: SigningCredential::random_local(),
-            rpc_credentials: RpcCredentials::Thirdweb(ThirdwebAuth::SecretKey(
-                "unused-test-fixture".into(),
-            )),
+            rpc_credentials: RpcCredentials::Configured,
             transaction_type_data: None,
         },
     }
@@ -1442,5 +1439,167 @@ async fn timing_separates_local_connection_wait_from_redis_conflict_and_commit()
     assert_eq!(sample("count", "redis_commit", "conflict"), 1.0);
     assert_eq!(sample("count", "redis_backoff", "success"), 1.0);
     assert!(!text.contains(&fixture.namespace));
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn legacy_thirdweb_aws_kms_record_reads_and_resolves_configured_provider() {
+    use alloy::providers::Provider;
+    use engine_core::chain::{Chain, ConfiguredChain, RpcEndpointConfig};
+    use engine_core::credentials::AwsKmsCredential;
+
+    let fixture = Fixture::new().await;
+    let store = fixture.store();
+
+    let kms_credential = SigningCredential::AwsKms(AwsKmsCredential {
+        access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+        secret_access_key: "dummy-aws-secret-key".into(),
+        key_id: "00000000-0000-0000-0000-000000000000".into(),
+        region: "us-east-1".into(),
+        kms_client_cache: None,
+    });
+
+    // Control record written with the current Configured variant.
+    let control_id = "upgrade-control-configured";
+    store
+        .add_transaction(EoaTransactionRequest {
+            transaction_id: control_id.into(),
+            chain_id: 31337,
+            from: Address::ZERO,
+            to: Some(Address::ZERO),
+            value: U256::ZERO,
+            data: Bytes::new(),
+            gas_limit: None,
+            webhook_options: vec![],
+            signing_credential: kms_credential.clone(),
+            rpc_credentials: RpcCredentials::Configured,
+            transaction_type_data: None,
+        })
+        .await
+        .unwrap();
+
+    // Base-written (pre-removal) records serialized with legacy RpcCredentials::Thirdweb variants.
+    let legacy_secret_id = "upgrade-legacy-thirdweb-secret";
+    let legacy_secret_json = serde_json::json!({
+        "transactionId": legacy_secret_id,
+        "chainId": 31337,
+        "from": format!("{:#x}", Address::ZERO),
+        "to": format!("{:#x}", Address::ZERO),
+        "value": "0x0",
+        "data": "0x",
+        "gasLimit": null,
+        "webhookOptions": [],
+        "signingCredential": {
+            "AwsKms": {
+                "access_key_id": "AKIAIOSFODNN7EXAMPLE",
+                "secret_access_key": "dummy-aws-secret-key",
+                "key_id": "00000000-0000-0000-0000-000000000000",
+                "region": "us-east-1"
+            }
+        },
+        "rpcCredentials": {
+            "Thirdweb": {
+                "SecretKey": "legacy-secret-do-not-retain"
+            }
+        }
+    })
+    .to_string();
+
+    let legacy_service_id = "upgrade-legacy-thirdweb-service";
+    let legacy_service_json = serde_json::json!({
+        "transactionId": legacy_service_id,
+        "chainId": 31337,
+        "from": format!("{:#x}", Address::ZERO),
+        "to": format!("{:#x}", Address::ZERO),
+        "value": "0x0",
+        "data": "0x",
+        "gasLimit": null,
+        "webhookOptions": [],
+        "signingCredential": {
+            "AwsKms": {
+                "access_key_id": "AKIAIOSFODNN7EXAMPLE",
+                "secret_access_key": "dummy-aws-secret-key",
+                "key_id": "00000000-0000-0000-0000-000000000000",
+                "region": "us-east-1"
+            }
+        },
+        "rpcCredentials": {
+            "Thirdweb": {
+                "ClientIdServiceKey": {
+                    "client_id": "legacy-client-id",
+                    "service_key": "legacy-service-key-do-not-retain"
+                }
+            }
+        }
+    })
+    .to_string();
+
+    let mut conn = fixture.shared.clone();
+    for (tx_id, payload) in [
+        (legacy_secret_id, legacy_secret_json),
+        (legacy_service_id, legacy_service_json),
+    ] {
+        let _: () = twmq::redis::pipe()
+            .hset(
+                store.transaction_data_key_name(tx_id),
+                "user_request",
+                payload,
+            )
+            .hset(store.transaction_data_key_name(tx_id), "created_at", 1u64)
+            .zadd(store.pending_transactions_zset_name(), tx_id, 1u64)
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    let endpoint = RpcEndpointConfig {
+        url: "http://127.0.0.1:8545".into(),
+        headers: std::collections::BTreeMap::from([(
+            "authorization".into(),
+            "Bearer operator-replacement-token".into(),
+        )]),
+        ..Default::default()
+    };
+    let configured_chain = ConfiguredChain::from_endpoint(
+        31337,
+        &endpoint,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+
+    for tx_id in [control_id, legacy_secret_id, legacy_service_id] {
+        let stored = store
+            .get_transaction_data(tx_id)
+            .await
+            .unwrap()
+            .expect("retained record must deserialize");
+        assert!(matches!(
+            stored.user_request.signing_credential,
+            SigningCredential::AwsKms(ref kms)
+                if kms.key_id == "00000000-0000-0000-0000-000000000000" && kms.region == "us-east-1"
+        ));
+        assert!(matches!(
+            stored.user_request.rpc_credentials,
+            RpcCredentials::Configured
+        ));
+
+        let reserialized = serde_json::to_string(&stored.user_request).unwrap();
+        assert!(!reserialized.contains("Thirdweb"));
+        assert!(!reserialized.contains("legacy-secret-do-not-retain"));
+        assert!(!reserialized.contains("legacy-service-key-do-not-retain"));
+
+        let request_headers = stored.user_request.rpc_credentials.to_header_map().unwrap();
+        assert!(request_headers.is_empty());
+
+        let resolved = configured_chain.with_new_default_headers(request_headers);
+        assert_eq!(resolved.rpc_url().as_str(), "http://127.0.0.1:8545/");
+        assert!(std::ptr::eq(
+            resolved.provider().client(),
+            configured_chain.provider().client()
+        ));
+    }
+
     fixture.cleanup().await;
 }

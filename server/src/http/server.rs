@@ -19,7 +19,6 @@ use engine_core::{
 use engine_executors::solana_executor::rpc_cache::SolanaRpcCache;
 use http_body_util::BodyExt;
 use serde_json::json;
-use thirdweb_core::abi::ThirdwebAbiService;
 use tokio::{
     sync::{Semaphore, watch},
     task::JoinHandle,
@@ -29,7 +28,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use utoipa_scalar::{Scalar, Servable};
 
 use crate::{
-    chains::ThirdwebChainService, execution_router::ExecutionRouter,
+    chains::ConfiguredChainService, execution_router::ExecutionRouter,
     http::routes::admin::eoa_diagnostics::eoa_diagnostics_router, queue::manager::QueueManager,
 };
 use tower_http::{
@@ -39,12 +38,11 @@ use tower_http::{
 
 #[derive(Clone)]
 pub struct EngineServerState {
-    pub chains: Arc<ThirdwebChainService>,
+    pub chains: Arc<ConfiguredChainService>,
     pub userop_signer: Arc<UserOpSigner>,
     pub eoa_signer: Arc<EoaSigner>,
     pub solana_signer: Arc<SolanaSigner>,
     pub solana_rpc_cache: Arc<SolanaRpcCache>,
-    pub abi_service: Arc<ThirdwebAbiService>,
 
     pub execution_router: Arc<ExecutionRouter>,
     pub queue_manager: Arc<QueueManager>,
@@ -74,11 +72,6 @@ impl EngineServer {
             .allow_credentials(false);
 
         let v1_router = OpenApiRouter::new()
-            .routes(routes!(crate::http::routes::contract_write::write_contract,))
-            .routes(routes!(
-                crate::http::routes::contract_encode::encode_contract
-            ))
-            .routes(routes!(crate::http::routes::contract_read::read_contract,))
             .routes(routes!(
                 crate::http::routes::transaction_write::write_transaction
             ))
@@ -86,14 +79,7 @@ impl EngineServer {
                 crate::http::routes::solana_transaction::send_solana_transaction
             ))
             .routes(routes!(
-                crate::http::routes::sign_solana_transaction::sign_solana_transaction
-            ))
-            .routes(routes!(
                 crate::http::routes::transaction::cancel_transaction
-            ))
-            .routes(routes!(crate::http::routes::sign_message::sign_message))
-            .routes(routes!(
-                crate::http::routes::sign_typed_data::sign_typed_data
             ))
             .routes(routes!(
                 crate::http::routes::admin::queue::empty_queue_idempotency_set
@@ -196,20 +182,10 @@ impl EngineServer {
 const MAX_CONCURRENT_MUTATIONS: usize = 64;
 
 fn is_mutation(request: &Request) -> bool {
-    if matches!(
+    !matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
-    ) {
-        return false;
-    }
-    // These POST routes only read contract state or encode calldata. Keep the
-    // exception exact: signing, admission and administrative mutations still
-    // share the same pressure limit and independent recovery fence.
-    !(request.method() == Method::POST
-        && matches!(
-            request.uri().path(),
-            "/v1/read/contract" | "/v1/encode/contract"
-        ))
+    )
 }
 
 async fn mutation_limit(

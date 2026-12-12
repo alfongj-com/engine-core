@@ -12,7 +12,6 @@ use alloy::{
 use engine_core::{chain::RpcCredentials, credentials::SigningCredential};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use thirdweb_core::auth::ThirdwebAuth;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -128,11 +127,10 @@ async fn seed(store: &EoaExecutorStore, tx: &SubmittedTransactionDehydrated) {
         gas_limit: Some(21000),
         webhook_options: vec![],
         transaction_type_data: None,
-        signing_credential: SigningCredential::Iaw {
-            auth_token: "unused".into(),
-            thirdweb_auth: ThirdwebAuth::SecretKey("unused".into()),
+        signing_credential: SigningCredential::Environment {
+            address: Address::ZERO,
         },
-        rpc_credentials: RpcCredentials::Thirdweb(ThirdwebAuth::SecretKey("unused".into())),
+        rpc_credentials: RpcCredentials::Configured,
     };
     let mut conn = store.redis.clone();
     let _: () = conn
@@ -296,7 +294,7 @@ async fn legacy_fee_request_survives_storage_and_signed_wire_encoding() {
         eips::eip2718::{Decodable2718, Encodable2718},
         signers::local::PrivateKeySigner,
     };
-    use engine_core::{chain::ThirdwebChainConfig, signer::EoaSigner};
+    use engine_core::{chain::ConfiguredChain, signer::EoaSigner};
     let client = twmq::redis::Client::open(
         std::env::var("TEST_REDIS_URL").expect("select disposable Redis"),
     )
@@ -326,16 +324,7 @@ async fn legacy_fee_request_survives_storage_and_signed_wire_encoding() {
     );
     let worker = EoaExecutorWorker {
         store,
-        chain: ThirdwebChainConfig {
-            secret_key: "unused",
-            client_id: "unused",
-            chain_id: 31337,
-            rpc_base_url: "invalid",
-            bundler_base_url: "invalid",
-            paymaster_base_url: "invalid",
-        }
-        .to_chain()
-        .unwrap(),
+        chain: ConfiguredChain::local_anvil().unwrap(),
         eoa,
         chain_id: 31337,
         noop_signing_credential: SigningCredential::PrivateKey(key.clone()),
@@ -343,17 +332,15 @@ async fn legacy_fee_request_survives_storage_and_signed_wire_encoding() {
         broadcast_concurrency: 32,
         max_recycled_nonces: 1,
         webhook_queue: webhooks,
-        signer: Arc::new(EoaSigner::new(
-            thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-        )),
+        signer: Arc::new(EoaSigner::new()),
         kms_client_cache: moka::future::Cache::new(1),
     };
     let gas_price = 1_000_000_007u128;
     let request_json = json!({
         "transactionId":"legacy-intent", "chainId":31337, "from":eoa, "to":Address::repeat_byte(7),
         "value":"0x7", "data":"0x", "gasLimit":21000, "gasPrice":gas_price,
-        "signingCredential": SigningCredential::Iaw { auth_token:"unused".into(), thirdweb_auth:ThirdwebAuth::SecretKey("unused".into()) },
-        "rpcCredentials":RpcCredentials::Thirdweb(ThirdwebAuth::SecretKey("unused".into()))
+        "signingCredential": SigningCredential::Environment { address: Address::ZERO },
+        "rpcCredentials":RpcCredentials::Configured
     });
     let request: EoaTransactionRequest = serde_json::from_value(request_json.clone()).unwrap();
     // This is the same serialization boundary used for queued request payloads.
@@ -483,10 +470,10 @@ async fn policy_fixture(
     policy: FinalityPolicy,
     replies: Vec<(&'static str, Value, Value)>,
 ) -> (
-    engine_core::chain::ThirdwebChain,
+    engine_core::chain::ConfiguredChain,
     tokio::task::JoinHandle<()>,
 ) {
-    use engine_core::chain::{RpcEndpointConfig, ThirdwebChainConfig};
+    use engine_core::chain::{ConfiguredChain, RpcEndpointConfig};
     use std::time::Duration;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = RpcEndpointConfig {
@@ -494,16 +481,9 @@ async fn policy_fixture(
         finality: policy,
         ..Default::default()
     };
-    let chain = ThirdwebChainConfig {
-        chain_id: 31337,
-        secret_key: "unused",
-        client_id: "unused",
-        rpc_base_url: "invalid",
-        bundler_base_url: "invalid",
-        paymaster_base_url: "invalid",
-    }
-    .to_chain_with_rpc(
-        Some(&endpoint),
+    let chain = ConfiguredChain::from_endpoint(
+        31337,
+        &endpoint,
         Duration::from_secs(2),
         Duration::from_secs(1),
     )

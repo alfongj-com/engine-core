@@ -10,4 +10,3 @@ tokio = { workspace = true, features = ["full"] }
 serde_json = { workspace = true }
 engine-core = { path = "../core" }
 engine-aa-types = { path = "../aa-types" }
-thirdweb-core = { path = "../thirdweb-core" }

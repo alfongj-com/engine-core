@@ -7,7 +7,6 @@ use engine_core::{
     error::AlloyRpcErrorToEngineError,
     signer::EoaSigner,
 };
-use engine_eip7702_core::delegated_account::DelegatedAccount;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
@@ -19,7 +18,6 @@ use twmq::{
     job::{BorrowedJob, JobResult, RequeuePosition, ToJobResult},
 };
 
-use crate::eoa::authorization_cache::EoaAuthorizationCache;
 use crate::eoa::store::{AtomicEoaExecutorStore, EoaExecutorStore, EoaHealth, SubmissionResult};
 use crate::metrics::{
     EoaMetrics, ExecutorFamily, ExecutorOperation, MetricChain, OperationOutcome, OperationTimer,
@@ -138,7 +136,6 @@ where
 {
     pub chain_service: Arc<CS>,
     pub webhook_queue: Arc<Queue<WebhookJobHandler>>,
-    pub authorization_cache: EoaAuthorizationCache,
 
     pub redis: ConnectionManager,
     pub redis_client: twmq::redis::Client,
@@ -212,19 +209,6 @@ where
             .await
             .map_err(|e| Into::<EoaExecutorWorkerError>::into(e).handle())?;
 
-            let delegated_account = DelegatedAccount::new(data.eoa_address, chain.clone());
-
-            // if there's an error checking 7702 delegation here, we'll just assume it's not a minimal account for the purposes of max in flight
-            let delegation = self
-                .authorization_cache
-                .is_minimal_account(&delegated_account, None)
-                .await
-                .inspect_err(|e| {
-                    tracing::error!(error = ?e, "Error checking 7702 delegation");
-                })
-                .ok();
-            let is_minimal_account = delegation.unwrap_or(false);
-
             let chain_id = chain.chain_id();
 
             // Inject KMS cache into the noop signing credential (after deserialization from Redis)
@@ -240,9 +224,7 @@ where
                 chain_id: data.chain_id,
                 noop_signing_credential,
 
-                max_inflight: if is_minimal_account {
-                    1
-                } else if chain_id == 1628 {
+                max_inflight: if chain_id == 1628 {
                     20
                 } else {
                     self.max_inflight
@@ -282,7 +264,7 @@ where
                 "JOB_LIFECYCLE - EOA executor job completed"
             );
 
-            result.into_job_result(delegation)
+            result.into_job_result(Some(false))
         };
         let result = engine_core::recovery::fairness::scope(
             engine_core::recovery::fairness::ChainScope::Evm(job.job.data.chain_id),
@@ -629,11 +611,37 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .await;
         submission_results.extend(recovery_results);
 
+        // Preserve the EIP-7702 send barrier if any recovered borrowed tx is type-4
+        // (in case a crash occurred after moving to borrowed).
+        let recovered_eip7702_nonce = submission_results
+            .iter()
+            .filter(|result| {
+                matches!(
+                    result.transaction.user_request.transaction_type_data,
+                    Some(engine_core::transaction::TransactionTypeData::Eip7702(_))
+                )
+            })
+            .map(|result| result.transaction.nonce)
+            .max();
+
         // Process all results in one batch operation
         let report = self
             .store
             .process_borrowed_transactions(submission_results, self.webhook_queue.clone())
             .await?;
+
+        if let Some(barrier_nonce) = recovered_eip7702_nonce {
+            if report.moved_to_submitted > 0 || report.retained_uncertain > 0 {
+                let mut health = self.get_eoa_health().await?;
+                let updated = health
+                    .eip7702_barrier_nonce
+                    .map_or(barrier_nonce, |existing| existing.max(barrier_nonce));
+                if health.eip7702_barrier_nonce != Some(updated) {
+                    health.eip7702_barrier_nonce = Some(updated);
+                    self.store.update_health_data(&health).await?;
+                }
+            }
+        }
 
         tracing::info!(
             submitted = report.moved_to_submitted,
@@ -680,6 +688,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     nonce_resets: Vec::new(),
                     last_finality_poll_at: 0,
                     finality_scan_offset: 0,
+                    eip7702_barrier_nonce: None,
                 };
 
                 // Save to store

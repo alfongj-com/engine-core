@@ -8,7 +8,6 @@ async-trait = "0.1"
 hex = { workspace = true }
 alloy = { workspace = true, features = ["serde"] }
 bincode = { workspace = true, features = ["serde"] }
-thirdweb-core = { version = "0.1.0", path = "../thirdweb-core" }
 hmac = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
@@ -19,7 +18,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 twmq = { version = "0.1.0", path = "../twmq" }
 engine-aa-types = { version = "0.1.0", path = "../aa-types" }
-engine-eip7702-core = { version = "0.1.0", path = "../eip7702-core" }
 engine-core = { version = "0.1.0", path = "../core" }
 engine-aa-core = { version = "0.1.0", path = "../aa-core" }
 rand = { workspace = true }

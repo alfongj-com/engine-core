@@ -7,20 +7,13 @@ use engine_core::{
     error::EngineError,
     execution_options::{
         BaseExecutionOptions, QueuedTransaction, SendTransactionRequest, SpecificExecutionOptions,
-        WebhookOptions, aa::Erc4337ExecutionOptions, eip7702::Eip7702ExecutionOptions,
-        eoa::EoaExecutionOptions,
+        WebhookOptions, aa::Erc4337ExecutionOptions, eoa::EoaExecutionOptions,
     },
     transaction::InnerTransaction,
 };
-use engine_eip7702_core::delegated_account::DelegatedAccount;
 use engine_executors::{
-    eip7702_executor::{
-        confirm::Eip7702ConfirmationHandler,
-        send::{Eip7702SendHandler, Eip7702SendJobData},
-    },
     eoa::{
         EoaExecutorJobHandler, EoaExecutorStore, EoaExecutorWorkerJobData, EoaTransactionRequest,
-        authorization_cache::EoaAuthorizationCache,
     },
     external_bundler::{
         confirm::UserOpConfirmationHandler,
@@ -32,21 +25,18 @@ use engine_executors::{
 };
 use twmq::{Queue, error::TwmqError, redis::aio::ConnectionManager};
 
-use crate::chains::ThirdwebChainService;
+use crate::chains::ConfiguredChainService;
 
 pub struct ExecutionRouter {
     pub redis: ConnectionManager,
     pub namespace: Option<String>,
     pub webhook_queue: Arc<Queue<WebhookJobHandler>>,
-    pub external_bundler_send_queue: Arc<Queue<ExternalBundlerSendHandler<ThirdwebChainService>>>,
-    pub userop_confirm_queue: Arc<Queue<UserOpConfirmationHandler<ThirdwebChainService>>>,
-    pub eoa_executor_queue: Arc<Queue<EoaExecutorJobHandler<ThirdwebChainService>>>,
-    pub eip7702_send_queue: Arc<Queue<Eip7702SendHandler<ThirdwebChainService>>>,
-    pub eip7702_confirm_queue: Arc<Queue<Eip7702ConfirmationHandler<ThirdwebChainService>>>,
+    pub external_bundler_send_queue: Arc<Queue<ExternalBundlerSendHandler<ConfiguredChainService>>>,
+    pub userop_confirm_queue: Arc<Queue<UserOpConfirmationHandler<ConfiguredChainService>>>,
+    pub eoa_executor_queue: Arc<Queue<EoaExecutorJobHandler<ConfiguredChainService>>>,
     pub solana_executor_queue: Arc<Queue<SolanaExecutorJobHandler>>,
     pub transaction_registry: Arc<TransactionRegistry>,
-    pub chains: Arc<ThirdwebChainService>,
-    pub authorization_cache: EoaAuthorizationCache,
+    pub chains: Arc<ConfiguredChainService>,
 }
 
 impl ExecutionRouter {
@@ -82,28 +72,11 @@ impl ExecutionRouter {
     ) -> Result<Vec<QueuedTransaction>, EngineError> {
         validate_execution_request(&execution_request)?;
         self.validate_webhooks(&execution_request.webhook_options)?;
-        if self
-            .chains
-            .is_configured(execution_request.execution_options.base.chain_id)
-            && !matches!(rpc_credentials, RpcCredentials::Configured)
-        {
-            return Err(EngineError::ValidationError { message: "Configured RPC access requires x-engine-signing-token without Thirdweb RPC headers".into() });
-        }
-        if matches!(rpc_credentials, RpcCredentials::Configured)
-            && (!self
-                .chains
-                .is_configured(execution_request.execution_options.base.chain_id)
-                || !matches!(
-                    execution_request.execution_options.specific,
-                    SpecificExecutionOptions::EOA(_)
-                ))
-        {
-            return Err(EngineError::ValidationError { message: "Configured RPC credentials require an explicitly configured chain and EOA execution".into() });
-        }
 
         match execution_request.execution_options.specific {
             SpecificExecutionOptions::ERC4337(ref erc4337_execution_options) => {
-
+                self.chains
+                    .get_chain(execution_request.execution_options.base.chain_id)?;
                 self.execute_external_bundler(
                     &execution_request.execution_options.base,
                     erc4337_execution_options,
@@ -113,32 +86,12 @@ impl ExecutionRouter {
                     signing_credential,
                     // Persist the ERC-4337 nonce in the admitted job. A retry
                     // after an ambiguous broadcast must not create a new intent.
-                    Some(U256::from_limbs([0, rand::random(), rand::random(), rand::random()])),
-                )
-                .await?;
-
-                let queued_transaction = QueuedTransaction {
-                    id: execution_request
-                        .execution_options
-                        .base
-                        .idempotency_key
-                        .clone(),
-                    batch_index: 0,
-                    execution_params: execution_request.execution_options,
-                    transaction_params: execution_request.params,
-                };
-
-                Ok(vec![queued_transaction])
-            }
-
-            SpecificExecutionOptions::EIP7702(ref eip7702_execution_options) => {
-                self.execute_eip7702(
-                    &execution_request.execution_options.base,
-                    eip7702_execution_options,
-                    execution_request.webhook_options,
-                    &execution_request.params,
-                    rpc_credentials,
-                    signing_credential,
+                    Some(U256::from_limbs([
+                        0,
+                        rand::random(),
+                        rand::random(),
+                        rand::random(),
+                    ])),
                 )
                 .await?;
 
@@ -158,7 +111,9 @@ impl ExecutionRouter {
 
             SpecificExecutionOptions::Auto(_auto_execution_options) => {
                 Err(EngineError::ValidationError {
-                    message: "Automatic execution is not implemented. Choose EOA or ERC4337 explicitly. Bundled EIP7702 is disabled pending on-chain attribution qualification.".to_string(),
+                    message:
+                        "Automatic execution is not implemented. Choose EOA or ERC4337 explicitly."
+                            .to_string(),
                 })
             }
 
@@ -263,64 +218,6 @@ impl ExecutionRouter {
         Ok(())
     }
 
-    async fn execute_eip7702(
-        &self,
-        base_execution_options: &BaseExecutionOptions,
-        eip7702_execution_options: &Eip7702ExecutionOptions,
-        webhook_options: Vec<WebhookOptions>,
-        transactions: &[InnerTransaction],
-        rpc_credentials: RpcCredentials,
-        signing_credential: SigningCredential,
-    ) -> Result<(), EngineError> {
-        let job_data = Eip7702SendJobData {
-            transaction_id: base_execution_options.idempotency_key.clone(),
-            chain_id: base_execution_options.chain_id,
-            transactions: transactions.to_vec(),
-            execution_options: eip7702_execution_options.clone(),
-            signing_credential,
-            webhook_options,
-            rpc_credentials,
-            // This field is the replay UID for wrapped calls, not an EOA nonce.
-            nonce: Some(U256::from_limbs([
-                rand::random(),
-                rand::random(),
-                rand::random(),
-                rand::random(),
-            ])),
-        };
-
-        let Some(job_data) =
-            crate::recovery::reserve("eip7702", &base_execution_options.idempotency_key, job_data)
-                .await?
-        else {
-            return Ok(());
-        };
-
-        // Register transaction in registry first
-        self.transaction_registry
-            .set_transaction_queue(&base_execution_options.idempotency_key, "eip7702_send")
-            .await
-            .map_err(|e| TwmqError::Runtime {
-                message: format!("Failed to register transaction: {e}"),
-            })?;
-
-        // Create job with transaction ID as the job ID for idempotency
-        self.eip7702_send_queue
-            .clone()
-            .job(job_data)
-            .with_id(&base_execution_options.idempotency_key)
-            .push()
-            .await?;
-
-        tracing::debug!(
-            transaction_id = base_execution_options.idempotency_key,
-            queue = "eip7702_send",
-            "Job queued successfully"
-        );
-
-        Ok(())
-    }
-
     async fn execute_eoa(
         &self,
         base_execution_options: &BaseExecutionOptions,
@@ -330,43 +227,19 @@ impl ExecutionRouter {
         rpc_credentials: RpcCredentials,
         signing_credential: SigningCredential,
     ) -> Result<(), EngineError> {
-        let chain = self
+        let _chain = self
             .chains
             .get_chain(base_execution_options.chain_id)
             .map_err(|e| EngineError::InternalError {
                 message: format!("Failed to get chain: {e}"),
             })?;
 
-        let transaction = if transactions.len() > 1 {
-            let delegated_account = DelegatedAccount::new(eoa_execution_options.from, chain);
-            let is_minimal_account = self
-                .authorization_cache
-                .is_minimal_account(&delegated_account, None)
-                .await
-                .map_err(|e| EngineError::InternalError {
-                    message: format!("Failed to check 7702 delegation: {e:?}"),
-                })?;
-
-            if !is_minimal_account {
-                return Err(EngineError::ValidationError {
-                    message: "EOA is not a 7702 delegated account. Batching transactions requires 7702 delegation. Please send a 7702 transaction first to upgrade the EOA.".to_string(),
-                });
-            }
-
-            let calldata = delegated_account
-                .owner_transaction(transactions)
-                .calldata_for_self_execution();
-
-            InnerTransaction {
-                to: Some(eoa_execution_options.from),
-                data: calldata.into(),
-                gas_limit: None,
-                transaction_type_data: None,
-                value: U256::ZERO,
-            }
-        } else {
-            transactions[0].clone()
-        };
+        if transactions.len() > 1 {
+            return Err(EngineError::ValidationError {
+                message: "EOA execution accepts a single transaction per request.".to_string(),
+            });
+        }
+        let transaction = transactions[0].clone();
 
         let eoa_transaction_request = EoaTransactionRequest {
             transaction_id: base_execution_options.idempotency_key.clone(),
@@ -610,14 +483,9 @@ fn validate_execution_request(request: &SendTransactionRequest) -> Result<(), En
         SpecificExecutionOptions::Auto(_)
     ) {
         return Err(EngineError::ValidationError {
-            message: "Automatic execution is not implemented. Choose EOA or ERC4337 explicitly. Bundled EIP7702 is disabled pending on-chain attribution qualification.".to_string(),
+            message: "Automatic execution is not implemented. Choose EOA or ERC4337 explicitly."
+                .to_string(),
         });
-    }
-    if matches!(
-        request.execution_options.specific,
-        SpecificExecutionOptions::EIP7702(_)
-    ) {
-        engine_executors::eip7702_executor::require_bundled_execution_qualification()?;
     }
     // CALL-based account execution does not implement contract creation. Replacing
     // an absent recipient with address(0) would silently change the user's intent.
@@ -719,8 +587,15 @@ mod request_validation_tests {
             validate_execution_request(&request(Some("EOA"), json!([{"to": null}, {"to": null}])))
                 .is_err()
         );
-        assert!(
-            validate_execution_request(&request(Some("EIP7702"), json!([{"to": null}]))).is_err()
-        );
+        let erc4337: SendTransactionRequest = serde_json::from_value(json!({
+            "executionOptions": {
+                "type": "ERC4337",
+                "chainId": 31337,
+                "signerAddress": "0x1111111111111111111111111111111111111111"
+            },
+            "params": [{"to": null}]
+        }))
+        .unwrap();
+        assert!(validate_execution_request(&erc4337).is_err());
     }
 }

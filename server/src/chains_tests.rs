@@ -114,19 +114,6 @@ async fn reply(
     }
 }
 
-fn thirdweb() -> ThirdwebConfig {
-    ThirdwebConfig {
-        client_id: "thirdweb-client-secret".into(),
-        secret: "thirdweb-private-secret".into(),
-        urls: crate::config::ThirdwebUrls {
-            rpc: "rpc.invalid".into(),
-            bundler: "bundler.invalid".into(),
-            paymaster: "paymaster.invalid".into(),
-            abi_service: "https://abi.invalid".into(),
-            iaw_service: "https://iaw.invalid".into(),
-        },
-    }
-}
 fn config(url: String) -> EvmRpcConfig {
     EvmRpcConfig {
         endpoints: BTreeMap::from([(
@@ -149,8 +136,6 @@ fn assert_redacted(text: &str) {
         "secret-query",
         "secret-header",
         "secret-token",
-        "thirdweb-private-secret",
-        "thirdweb-client-secret",
     ] {
         assert!(
             !text.contains(secret),
@@ -162,27 +147,29 @@ fn assert_redacted(text: &str) {
 #[tokio::test]
 async fn finality_defaults_are_strong_and_depth_requires_explicit_valid_configuration() {
     let mut rpc = config("http://127.0.0.1:1".into());
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
-    for id in [11155111, 1, 999999] {
-        assert_eq!(
-            service.get_chain(id).unwrap().finality_policy(),
-            FinalityPolicy::Finalized
-        );
-    }
+    let service = ConfiguredChainService::new(&rpc).unwrap();
+    assert_eq!(
+        service.get_chain(11155111).unwrap().finality_policy(),
+        FinalityPolicy::Finalized
+    );
+    assert!(matches!(
+        service.get_chain(1),
+        Err(EngineError::RpcConfigError { .. })
+    ));
     let endpoint = rpc.endpoints.get_mut("11155111").unwrap();
     endpoint.finality = FinalityPolicy::Depth { confirmations: 12 };
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+    let service = ConfiguredChainService::new(&rpc).unwrap();
     assert_eq!(
         service.get_chain(11155111).unwrap().finality_policy(),
         FinalityPolicy::Depth { confirmations: 12 }
     );
     rpc.endpoints.get_mut("11155111").unwrap().finality =
         FinalityPolicy::Depth { confirmations: 0 };
-    assert!(ThirdwebChainService::new(&thirdweb(), &rpc).is_err());
+    assert!(ConfiguredChainService::new(&rpc).is_err());
     let local = rpc.endpoints.remove("11155111").unwrap();
     rpc.endpoints.insert("31337".into(), local);
     assert_eq!(
-        ThirdwebChainService::new(&thirdweb(), &rpc)
+        ConfiguredChainService::new(&rpc)
             .unwrap()
             .get_chain(31337)
             .unwrap()
@@ -233,7 +220,7 @@ async fn finality_depth_parses_environment_strings_and_rejects_malformed_values(
             .unwrap()
             .get::<EvmRpcConfig>("evm_rpc");
         let policy = loaded.and_then(|rpc| {
-            ThirdwebChainService::new(&thirdweb(), &rpc)
+            ConfiguredChainService::new(&rpc)
                 .and_then(|service| service.get_chain(chain_id))
                 .map(|chain| chain.finality_policy())
                 .map_err(|error| ::config::ConfigError::Message(error.to_string()))
@@ -263,7 +250,7 @@ async fn configured_rpc_routes_headers_and_reuses_connection_across_wallet_cycle
             ..Default::default()
         },
     );
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+    let service = ConfiguredChainService::new(&rpc).unwrap();
     assert!(service.is_configured(11155111));
     assert!(!service.is_configured(1));
     for _ in 0..3 {
@@ -306,7 +293,7 @@ async fn configured_rpc_redacts_http_protocol_and_json_rpc_errors() {
         let stub = Stub::start(mode).await;
         let rpc = config(stub.url());
         assert_redacted(&format!("{rpc:?}"));
-        let chain = ThirdwebChainService::new(&thirdweb(), &rpc)
+        let chain = ConfiguredChainService::new(&rpc)
             .unwrap()
             .get_chain(11155111)
             .unwrap();
@@ -329,7 +316,7 @@ async fn configured_rpc_redacts_http_protocol_and_json_rpc_errors() {
 async fn configured_rpc_does_not_follow_redirects_or_forward_credentials() {
     let destination = Stub::start(Mode::Success).await;
     let source = Stub::start(Mode::Redirect(destination.url())).await;
-    let service = ThirdwebChainService::new(&thirdweb(), &config(source.url())).unwrap();
+    let service = ConfiguredChainService::new(&config(source.url())).unwrap();
     let error = service
         .get_chain(11155111)
         .unwrap()
@@ -346,7 +333,7 @@ async fn configured_rpc_timeout_is_bounded_and_redacted() {
     let stub = Stub::start(Mode::Slow).await;
     let mut rpc = config(stub.url());
     rpc.request_timeout_ms = 40;
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+    let service = ConfiguredChainService::new(&rpc).unwrap();
     let chain = service.get_chain(11155111).unwrap();
     let error = tokio::time::timeout(Duration::from_secs(2), chain.provider().get_block_number())
         .await
@@ -364,7 +351,7 @@ fn invalid_config_is_rejected_without_echoing_credentials() {
         "https://secret-token@example.com",
         "https://example.com/#secret-query",
     ] {
-        let error = ThirdwebChainService::new(&thirdweb(), &config(url.into()))
+        let error = ConfiguredChainService::new(&config(url.into()))
             .err()
             .expect("invalid endpoint accepted");
         assert_redacted(&format!("{error:?} {error}"));
@@ -380,7 +367,7 @@ fn invalid_config_is_rejected_without_echoing_credentials() {
             .unwrap()
             .headers
             .insert(header.into(), value.into());
-        let error = ThirdwebChainService::new(&thirdweb(), &rpc)
+        let error = ConfiguredChainService::new(&rpc)
             .err()
             .expect("invalid header accepted");
         assert_redacted(&format!("{error:?} {error}"));
@@ -393,6 +380,14 @@ fn endpoint_configuration_accepts_environment_style_paths() {
         (
             "APP__EVM_RPC__ENDPOINTS__11155111__URL".into(),
             "http://127.0.0.1:8545".into(),
+        ),
+        (
+            "APP__EVM_RPC__ENDPOINTS__11155111__BUNDLER_URL".into(),
+            "http://127.0.0.1:4337".into(),
+        ),
+        (
+            "APP__EVM_RPC__ENDPOINTS__11155111__PAYMASTER_URL".into(),
+            "http://127.0.0.1:4338".into(),
         ),
         (
             "APP__EVM_RPC__ENDPOINTS__11155111__HEADERS__AUTHORIZATION".into(),
@@ -415,6 +410,14 @@ fn endpoint_configuration_accepts_environment_style_paths() {
         .get("evm_rpc")
         .unwrap();
     assert!(parsed.endpoints["11155111"].use_pending_for_preconfirmation);
+    assert_eq!(
+        parsed.endpoints["11155111"].bundler_url.as_deref(),
+        Some("http://127.0.0.1:4337")
+    );
+    assert_eq!(
+        parsed.endpoints["11155111"].paymaster_url.as_deref(),
+        Some("http://127.0.0.1:4338")
+    );
     assert_eq!(parsed.request_timeout_ms, 1234);
     assert_eq!(
         parsed.endpoints["11155111"].headers["authorization"],
@@ -424,22 +427,22 @@ fn endpoint_configuration_accepts_environment_style_paths() {
 }
 
 #[test]
-fn legacy_provider_is_also_reused_and_local_override_wins() {
-    let service = ThirdwebChainService::new(&thirdweb(), &EvmRpcConfig::default()).unwrap();
-    let first = service.get_chain(1).unwrap();
-    let second = service.get_chain(1).unwrap();
+fn configured_provider_is_reused_and_unconfigured_chains_fail_closed() {
+    let mut rpc = config("http://127.0.0.1:9876/custom".into());
+    let endpoint = rpc.endpoints.remove("11155111").unwrap();
+    rpc.endpoints.insert("31337".into(), endpoint);
+    let service = ConfiguredChainService::new(&rpc).unwrap();
+    let first = service.get_chain(31337).unwrap();
+    let second = service.get_chain(31337).unwrap();
     assert!(std::ptr::eq(
         first.provider().client(),
         second.provider().client()
     ));
-    let mut rpc = config("http://127.0.0.1:9876/custom".into());
-    let endpoint = rpc.endpoints.remove("11155111").unwrap();
-    rpc.endpoints.insert("31337".into(), endpoint);
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
-    assert_eq!(
-        service.get_chain(31337).unwrap().rpc_url().port(),
-        Some(9876)
-    );
+    assert_eq!(first.rpc_url().port(), Some(9876));
+    assert!(matches!(
+        service.get_chain(1),
+        Err(EngineError::RpcConfigError { .. })
+    ));
 }
 
 #[tokio::test]
@@ -451,7 +454,7 @@ async fn base_pending_mempool_count_requires_explicit_preconfirmation_capability
         let mut endpoint = rpc.endpoints.remove("11155111").unwrap();
         endpoint.use_pending_for_preconfirmation = enabled;
         rpc.endpoints.insert("84532".into(), endpoint);
-        let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+        let service = ConfiguredChainService::new(&rpc).unwrap();
         let chain = service.get_chain(84532).unwrap();
         let counts = chain
             .provider()
@@ -479,7 +482,7 @@ async fn base_pending_mempool_count_requires_explicit_preconfirmation_capability
 #[tokio::test]
 async fn configured_rpc_withholds_post_transport_typed_result_errors() {
     let stub = Stub::start(Mode::MalformedResult).await;
-    let chain = ThirdwebChainService::new(&thirdweb(), &config(stub.url()))
+    let chain = ConfiguredChainService::new(&config(stub.url()))
         .unwrap()
         .get_chain(11155111)
         .unwrap();
@@ -500,7 +503,7 @@ async fn configured_rpc_withholds_post_transport_typed_result_errors() {
 async fn configured_rpc_bounds_declared_and_chunked_response_bodies() {
     for mode in [Mode::OversizedDeclared, Mode::OversizedChunked] {
         let stub = Stub::start(mode).await;
-        let chain = ThirdwebChainService::new(&thirdweb(), &config(stub.url()))
+        let chain = ConfiguredChainService::new(&config(stub.url()))
             .unwrap()
             .get_chain(11155111)
             .unwrap();
@@ -518,4 +521,62 @@ async fn configured_rpc_bounds_declared_and_chunked_response_bodies() {
             "limit errors must not transparently retry"
         );
     }
+}
+
+#[tokio::test]
+async fn configured_bundler_and_paymaster_preserve_endpoint_headers_and_isolate_cross_origin() {
+    use engine_core::chain::RpcCredentials;
+    let combined = Stub::start(Mode::Success).await;
+    let separate_bundler = Stub::start(Mode::Success).await;
+
+    // 1. Same-origin bundler/paymaster inherits RPC headers and preserves them
+    //    across `with_new_default_headers(RpcCredentials::Configured.to_header_map())`.
+    let rpc = config(combined.url());
+    let chain = ConfiguredChainService::new(&rpc)
+        .unwrap()
+        .get_chain(11155111)
+        .unwrap();
+    let worker_chain =
+        chain.with_new_default_headers(RpcCredentials::Configured.to_header_map().unwrap());
+    let _: serde_json::Value = worker_chain
+        .bundler_client()
+        .inner
+        .request("eth_supportedEntryPoints", ())
+        .await
+        .unwrap();
+    let _: serde_json::Value = worker_chain
+        .paymaster_client()
+        .inner
+        .request("pm_getPaymasterData", ())
+        .await
+        .unwrap();
+    {
+        let calls = combined.state.seen.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for call in calls.iter() {
+            assert_eq!(call.headers["authorization"], "Bearer secret-token");
+            assert_eq!(call.headers["x-api-key"], "secret-header");
+        }
+    }
+
+    // 2. Cross-origin bundler never inherits RPC headers unless explicitly configured.
+    let mut split = config(combined.url());
+    let endpoint = split.endpoints.get_mut("11155111").unwrap();
+    endpoint.bundler_url = Some(separate_bundler.url());
+    let chain = ConfiguredChainService::new(&split)
+        .unwrap()
+        .get_chain(11155111)
+        .unwrap();
+    let worker_chain =
+        chain.with_new_default_headers(RpcCredentials::Configured.to_header_map().unwrap());
+    let _: serde_json::Value = worker_chain
+        .bundler_client()
+        .inner
+        .request("eth_supportedEntryPoints", ())
+        .await
+        .unwrap();
+    let calls = separate_bundler.state.seen.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].headers.contains_key("authorization"));
+    assert!(!calls[0].headers.contains_key("x-api-key"));
 }

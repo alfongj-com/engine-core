@@ -3,7 +3,7 @@ use alloy::{
     primitives::B256,
     rpc::{client::RpcClient, types::UserOperation},
 };
-use engine_core::{chain::ThirdwebChainConfig, rpc_clients::BundlerClient};
+use engine_core::{chain::ConfiguredChain, rpc_clients::BundlerClient};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use tokio::{
@@ -160,16 +160,7 @@ async fn submitted_operation_survives_error_mismatched_hash_and_retry_budget() {
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
         }
     });
-    let mut chain = ThirdwebChainConfig {
-        secret_key: "unused",
-        client_id: "unused",
-        chain_id: 31337,
-        rpc_base_url: "invalid",
-        bundler_base_url: "invalid",
-        paymaster_base_url: "invalid",
-    }
-    .to_chain()
-    .unwrap();
+    let mut chain = ConfiguredChain::local_anvil().unwrap();
     chain.bundler_client = BundlerClient {
         inner: RpcClient::new_http(url.parse().unwrap()),
     };

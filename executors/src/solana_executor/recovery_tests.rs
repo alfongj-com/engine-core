@@ -65,9 +65,7 @@ impl Fixture {
         );
         let handler = SolanaExecutorJobHandler {
             confirmation_poll_interval: Duration::from_secs(1),
-            solana_signer: Arc::new(SolanaSigner::new(
-                thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-            )),
+            solana_signer: Arc::new(SolanaSigner::new()),
             rpc_cache: Arc::new(SolanaRpcCache::new(
                 crate::solana_executor::rpc_cache::SolanaRpcUrls {
                     devnet: "http://127.0.0.1:1".into(),

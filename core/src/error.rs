@@ -11,7 +11,6 @@ use alloy_signer_aws::AwsSignerError;
 use aws_sdk_kms::error::{ProvideErrorMetadata, SdkError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use thirdweb_core::error::ThirdwebError;
 
 use thiserror::Error;
 use twmq::error::TwmqError;
@@ -306,14 +305,6 @@ pub enum EngineError {
         kind: SolanaRpcErrorKind,
     },
 
-    #[schema(title = "Engine IAW Service Error")]
-    #[error("Error interaction with IAW service: {error}")]
-    #[serde(rename_all = "camelCase")]
-    IawError {
-        #[from]
-        error: thirdweb_core::iaw::IAWError,
-    },
-
     #[schema(title = "RPC Configuration Error")]
     #[error("Bad RPC configuration: {message}")]
     RpcConfigError { message: String },
@@ -336,10 +327,6 @@ pub enum EngineError {
     #[schema(title = "Validation Error")]
     #[error("Validation error: {message}")]
     ValidationError { message: String },
-
-    #[schema(title = "Thirdweb Services Error")]
-    #[error("Thirdweb error: {message}")]
-    ThirdwebError { message: String },
 
     #[schema(title = "AWS KMS Error")]
     #[error(transparent)]
@@ -919,14 +906,6 @@ impl ContractErrorToEngineError for alloy::contract::Error {
     }
 }
 
-impl From<ThirdwebError> for EngineError {
-    fn from(error: ThirdwebError) -> Self {
-        EngineError::ThirdwebError {
-            message: error.to_string(),
-        }
-    }
-}
-
 impl From<twmq::redis::RedisError> for EngineError {
     fn from(error: twmq::redis::RedisError) -> Self {
         EngineError::InternalError {
@@ -953,16 +932,7 @@ mod rpc_redaction_tests {
 
     #[test]
     fn typed_result_deserialization_diagnostics_do_not_echo_provider_payload() {
-        let chain = crate::chain::ThirdwebChainConfig {
-            secret_key: "unused",
-            chain_id: 31337,
-            rpc_base_url: "invalid",
-            bundler_base_url: "invalid",
-            paymaster_base_url: "invalid",
-            client_id: "unused",
-        }
-        .to_chain()
-        .unwrap();
+        let chain = crate::chain::ConfiguredChain::local_anvil().unwrap();
         let raw_result = "\"provider-secret-echo\"";
         let error = || {
             AlloyRpcError::<TransportErrorKind>::deser_err(

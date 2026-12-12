@@ -59,14 +59,12 @@ impl<'a, C: Chain> UserOpBuilder<'a, C> {
             signer,
         } = self.config;
 
-        if !matches!(credential, SigningCredential::Iaw { .. }) {
-            validate_local_account_profile(
-                &entrypoint_and_factory,
-                account_address,
-                signer_address,
-                &init_call_data,
-            )?;
-        }
+        validate_local_account_profile(
+            &entrypoint_and_factory,
+            account_address,
+            signer_address,
+            &init_call_data,
+        )?;
         let mut userop = match entrypoint_and_factory.version {
             EntrypointVersion::V0_6 => {
                 UserOpBuilderV0_6::new(

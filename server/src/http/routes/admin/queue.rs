@@ -32,7 +32,7 @@ pub struct EmptyIdempotencySetResponse {
         (status = 200, description = "Successfully emptied idempotency set", body = SuccessResponse<EmptyIdempotencySetResponse>, content_type = "application/json"),
     ),
     params(
-        ("queue_name" = String, Path, description = "Queue name - one of: webhook, external_bundler_send, userop_confirm, eoa_executor, eip7702_send, eip7702_confirm"),
+        ("queue_name" = String, Path, description = "Queue name - one of: webhook, external_bundler_send, userop_confirm, eoa_executor"),
         ("x-diagnostic-access-password" = String, Header, description = "Administrative access password"),
     )
 )]
@@ -80,25 +80,11 @@ pub async fn empty_queue_idempotency_set(
                 .empty_dedupe_set()
                 .await
         }
-        "eip7702_send" => {
-            state
-                .queue_manager
-                .eip7702_send_queue
-                .empty_dedupe_set()
-                .await
-        }
-        "eip7702_confirm" => {
-            state
-                .queue_manager
-                .eip7702_confirm_queue
-                .empty_dedupe_set()
-                .await
-        }
         _ => {
             return Err(ApiEngineError(
                 engine_core::error::EngineError::ValidationError {
                     message: format!(
-                        "Invalid queue name '{queue_name}'. Valid options are: webhook, external_bundler_send, userop_confirm, eoa_executor, eip7702_send, eip7702_confirm"
+                        "Invalid queue name '{queue_name}'. Valid options are: webhook, external_bundler_send, userop_confirm, eoa_executor"
                     ),
                 },
             ));

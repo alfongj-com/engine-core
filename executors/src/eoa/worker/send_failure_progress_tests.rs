@@ -328,6 +328,7 @@ async fn stale_refused_attempt_does_not_starve_unsigned_cull_rebroadcast_or_conf
                 nonce_resets: vec![],
                 last_finality_poll_at: 0,
                 finality_scan_offset: 0,
+                eip7702_barrier_nonce: None,
             })
             .await
             .unwrap();
@@ -461,6 +462,7 @@ async fn exact_terminal_pending_cleanup_preserves_outcome_and_allows_next_send()
             balance:U256::from(1_000_000), balance_threshold:U256::ZERO,
             balance_fetched_at:now, last_confirmation_at:now, last_nonce_movement_at:now,
             nonce_resets:vec![], last_finality_poll_at:0, finality_scan_offset:0,
+            eip7702_barrier_nonce: None,
         }).await.unwrap();
         fixture.state.lock().unwrap().latest_nonce = 1;
         fixture.release_all();

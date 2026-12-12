@@ -4,8 +4,7 @@ use std::{sync::Arc, time::Duration};
 use engine_core::credentials::KmsClientCache;
 use engine_core::error::EngineError;
 use engine_executors::{
-    eip7702_executor::{confirm::Eip7702ConfirmationHandler, send::Eip7702SendHandler},
-    eoa::{EoaExecutorJobHandler, authorization_cache::EoaAuthorizationCache},
+    eoa::EoaExecutorJobHandler,
     external_bundler::{
         confirm::UserOpConfirmationHandler,
         deployment::{RedisDeploymentCache, RedisDeploymentLock},
@@ -20,15 +19,13 @@ use engine_executors::{
 };
 use twmq::{Queue, queue::QueueOptions, shutdown::ShutdownHandle};
 
-use crate::{chains::ThirdwebChainService, config::QueueConfig};
+use crate::{chains::ConfiguredChainService, config::QueueConfig};
 
 pub struct QueueManager {
     pub webhook_queue: Arc<Queue<WebhookJobHandler>>,
-    pub external_bundler_send_queue: Arc<Queue<ExternalBundlerSendHandler<ThirdwebChainService>>>,
-    pub userop_confirm_queue: Arc<Queue<UserOpConfirmationHandler<ThirdwebChainService>>>,
-    pub eoa_executor_queue: Arc<Queue<EoaExecutorJobHandler<ThirdwebChainService>>>,
-    pub eip7702_send_queue: Arc<Queue<Eip7702SendHandler<ThirdwebChainService>>>,
-    pub eip7702_confirm_queue: Arc<Queue<Eip7702ConfirmationHandler<ThirdwebChainService>>>,
+    pub external_bundler_send_queue: Arc<Queue<ExternalBundlerSendHandler<ConfiguredChainService>>>,
+    pub userop_confirm_queue: Arc<Queue<UserOpConfirmationHandler<ConfiguredChainService>>>,
+    pub eoa_executor_queue: Arc<Queue<EoaExecutorJobHandler<ConfiguredChainService>>>,
     pub solana_executor_queue: Arc<Queue<SolanaExecutorJobHandler>>,
     pub transaction_registry: Arc<TransactionRegistry>,
 }
@@ -42,8 +39,6 @@ fn get_queue_name_for_namespace(namespace: &Option<String>, name: &str) -> Strin
 
 const EXTERNAL_BUNDLER_SEND_QUEUE_NAME: &str = "external_bundler_send";
 const USEROP_CONFIRM_QUEUE_NAME: &str = "userop_confirm";
-const EIP7702_SEND_QUEUE_NAME: &str = "eip7702_send";
-const EIP7702_CONFIRM_QUEUE_NAME: &str = "eip7702_confirm";
 const WEBHOOK_QUEUE_NAME: &str = "webhook";
 const EOA_EXECUTOR_QUEUE_NAME: &str = "eoa_executor";
 
@@ -52,10 +47,9 @@ impl QueueManager {
         redis_client: twmq::redis::Client,
         queue_config: &QueueConfig,
         solana_config: &crate::config::SolanaConfig,
-        chain_service: Arc<ThirdwebChainService>,
+        chain_service: Arc<ConfiguredChainService>,
         userop_signer: Arc<engine_core::userop::UserOpSigner>,
         eoa_signer: Arc<engine_core::signer::EoaSigner>,
-        authorization_cache: EoaAuthorizationCache,
         kms_client_cache: KmsClientCache,
     ) -> Result<Self, EngineError> {
         if queue_config.completed_transaction_ttl_seconds == 0 {
@@ -95,12 +89,6 @@ impl QueueManager {
         let mut userop_confirm_queue_opts = base_queue_opts.clone();
         userop_confirm_queue_opts.local_concurrency = queue_config.userop_confirm_workers;
 
-        let mut eip7702_send_queue_opts = base_queue_opts.clone();
-        eip7702_send_queue_opts.local_concurrency = queue_config.external_bundler_send_workers; // Reuse same config for now
-
-        let mut eip7702_confirm_queue_opts = base_queue_opts.clone();
-        eip7702_confirm_queue_opts.local_concurrency = queue_config.userop_confirm_workers; // Reuse same config for now
-
         let mut webhook_queue_opts = base_queue_opts.clone();
         webhook_queue_opts.local_concurrency = queue_config.webhook_workers;
 
@@ -130,16 +118,6 @@ impl QueueManager {
         let userop_confirm_queue_name = get_queue_name_for_namespace(
             &queue_config.execution_namespace,
             USEROP_CONFIRM_QUEUE_NAME,
-        );
-
-        let eip7702_send_queue_name = get_queue_name_for_namespace(
-            &queue_config.execution_namespace,
-            EIP7702_SEND_QUEUE_NAME,
-        );
-
-        let eip7702_confirm_queue_name = get_queue_name_for_namespace(
-            &queue_config.execution_namespace,
-            EIP7702_CONFIRM_QUEUE_NAME,
         );
 
         let eoa_executor_queue_name = get_queue_name_for_namespace(
@@ -173,25 +151,7 @@ impl QueueManager {
             .await?
             .arc();
 
-        // Create EIP-7702 confirmation queue
-        let eip7702_confirm_handler = Eip7702ConfirmationHandler {
-            chain_service: chain_service.clone(),
-            webhook_queue: webhook_queue.clone(),
-            transaction_registry: transaction_registry.clone(),
-        };
-
-        let eip7702_confirm_queue = Queue::builder()
-            .name(eip7702_confirm_queue_name)
-            .options(eip7702_confirm_queue_opts)
-            .handler(eip7702_confirm_handler)
-            .redis_client(redis_client.clone())
-            .build()
-            .await?
-            .arc();
-
-        let solana_signer = Arc::new(engine_core::signer::SolanaSigner::new(
-            userop_signer.iaw_client.clone(),
-        ));
+        let solana_signer = Arc::new(engine_core::signer::SolanaSigner::new());
 
         // Create send queues
         let send_handler = ExternalBundlerSendHandler {
@@ -208,35 +168,6 @@ impl QueueManager {
             .name(external_bundler_send_queue_name)
             .options(external_bundler_send_queue_opts)
             .handler(send_handler)
-            .redis_client(redis_client.clone())
-            .build()
-            .await?
-            .arc();
-
-        // Create delegation contract cache for EIP-7702
-        let delegation_contract_cache =
-            engine_executors::eip7702_executor::delegation_cache::DelegationContractCache::new(
-                moka::future::Cache::builder()
-                    .max_capacity(10000) // Large capacity since it's a single entry per chain
-                    .time_to_live(Duration::from_secs(24 * 60 * 60)) // 24 hours as requested
-                    .time_to_idle(Duration::from_secs(24 * 60 * 60)) // Also 24 hours for TTI
-                    .build(),
-            );
-
-        // Create EIP-7702 send queue
-        let eip7702_send_handler = Eip7702SendHandler {
-            chain_service: chain_service.clone(),
-            eoa_signer: eoa_signer.clone(),
-            webhook_queue: webhook_queue.clone(),
-            confirm_queue: eip7702_confirm_queue.clone(),
-            transaction_registry: transaction_registry.clone(),
-            delegation_contract_cache,
-        };
-
-        let eip7702_send_queue = Queue::builder()
-            .name(eip7702_send_queue_name)
-            .options(eip7702_send_queue_opts)
-            .handler(eip7702_send_handler)
             .redis_client(redis_client.clone())
             .build()
             .await?
@@ -260,7 +191,6 @@ impl QueueManager {
             webhook_queue: webhook_queue.clone(),
             namespace: queue_config.execution_namespace.clone(),
             redis: redis_client.get_connection_manager().await?,
-            authorization_cache,
             max_inflight: queue_config.eoa_max_inflight,
             broadcast_concurrency: queue_config.eoa_broadcast_concurrency,
             max_recycled_nonces: 50,
@@ -323,8 +253,6 @@ impl QueueManager {
             external_bundler_send_queue,
             userop_confirm_queue,
             eoa_executor_queue,
-            eip7702_send_queue,
-            eip7702_confirm_queue,
             solana_executor_queue,
             transaction_registry,
         })
@@ -350,26 +278,16 @@ impl QueueManager {
         tracing::info!("Starting EOA executor worker");
         let eoa_executor_worker = self.eoa_executor_queue.work();
 
-        // Start EIP-7702 send workers
-        tracing::info!("Starting EIP-7702 send worker");
-        let eip7702_send_worker = self.eip7702_send_queue.work();
-
-        // Start EIP-7702 confirmation workers
-        tracing::info!("Starting EIP-7702 confirmation worker");
-        let eip7702_confirm_worker = self.eip7702_confirm_queue.work();
-
         // Start Solana executor workers
         tracing::info!("Starting Solana executor worker");
         let solana_executor_worker = self.solana_executor_queue.work();
 
         tracing::info!(
-            "Started {} webhook workers, {} send workers, {} confirm workers, {} eoa workers, {} EIP-7702 send workers, {} EIP-7702 confirm workers, {} solana workers",
+            "Started {} webhook workers, {} send workers, {} confirm workers, {} eoa workers, {} solana workers",
             queue_config.webhook_workers,
             queue_config.external_bundler_send_workers,
             queue_config.userop_confirm_workers,
             queue_config.eoa_executor_workers,
-            queue_config.external_bundler_send_workers, // Reusing same config for now
-            queue_config.userop_confirm_workers,        // Reusing same config for now
             queue_config.solana_executor_workers,
         );
 
@@ -377,8 +295,6 @@ impl QueueManager {
             .and_worker(external_bundler_send_worker)
             .and_worker(userop_confirm_worker)
             .and_worker(eoa_executor_worker)
-            .and_worker(eip7702_send_worker)
-            .and_worker(eip7702_confirm_worker)
             .and_worker(solana_executor_worker)
     }
 
@@ -433,29 +349,11 @@ impl QueueManager {
             failed: self.eoa_executor_queue.count(JobStatus::Failed).await?,
         };
 
-        let eip7702_send_stats = QueueStatistics {
-            pending: self.eip7702_send_queue.count(JobStatus::Pending).await?,
-            active: self.eip7702_send_queue.count(JobStatus::Active).await?,
-            delayed: self.eip7702_send_queue.count(JobStatus::Delayed).await?,
-            success: self.eip7702_send_queue.count(JobStatus::Success).await?,
-            failed: self.eip7702_send_queue.count(JobStatus::Failed).await?,
-        };
-
-        let eip7702_confirm_stats = QueueStatistics {
-            pending: self.eip7702_confirm_queue.count(JobStatus::Pending).await?,
-            active: self.eip7702_confirm_queue.count(JobStatus::Active).await?,
-            delayed: self.eip7702_confirm_queue.count(JobStatus::Delayed).await?,
-            success: self.eip7702_confirm_queue.count(JobStatus::Success).await?,
-            failed: self.eip7702_confirm_queue.count(JobStatus::Failed).await?,
-        };
-
         Ok(QueueStats {
             webhook: webhook_stats,
             external_bundler_send: send_stats,
             userop_confirm: confirm_stats,
             eoa_executor: eoa_executor_stats,
-            eip7702_send: eip7702_send_stats,
-            eip7702_confirm: eip7702_confirm_stats,
         })
     }
 }
@@ -466,8 +364,6 @@ pub struct QueueStats {
     pub external_bundler_send: QueueStatistics,
     pub userop_confirm: QueueStatistics,
     pub eoa_executor: QueueStatistics,
-    pub eip7702_send: QueueStatistics,
-    pub eip7702_confirm: QueueStatistics,
 }
 
 #[derive(Debug, serde::Serialize)]

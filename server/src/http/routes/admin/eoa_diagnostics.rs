@@ -21,7 +21,7 @@ use engine_executors::eoa::{
 use serde::{Deserialize, Serialize};
 use twmq::{Queue, redis::AsyncCommands};
 
-use crate::chains::ThirdwebChainService;
+use crate::chains::ConfiguredChainService;
 use crate::http::{
     error::ApiEngineError, extractors::DiagnosticAuthExtractor, server::EngineServerState,
     types::SuccessResponse,
@@ -473,7 +473,7 @@ fn parse_eoa_chain(eoa_chain: &str) -> Result<(&str, u64), ApiEngineError> {
 }
 
 async fn ensure_eoa_executor_job(
-    queue: &Arc<Queue<engine_executors::eoa::EoaExecutorJobHandler<ThirdwebChainService>>>,
+    queue: &Arc<Queue<engine_executors::eoa::EoaExecutorJobHandler<ConfiguredChainService>>>,
     store: &EoaExecutorStore,
     eoa: Address,
     chain_id: u64,
@@ -508,7 +508,7 @@ async fn ensure_eoa_executor_job(
 }
 
 async fn job_exists_in_queue(
-    queue: &Arc<Queue<engine_executors::eoa::EoaExecutorJobHandler<ThirdwebChainService>>>,
+    queue: &Arc<Queue<engine_executors::eoa::EoaExecutorJobHandler<ConfiguredChainService>>>,
     job_id: &str,
 ) -> Result<bool, ApiEngineError> {
     let mut conn = queue.redis.clone();
@@ -599,7 +599,6 @@ mod credential_redaction_tests {
         chain::RpcCredentials, credentials::AwsKmsCredential, execution_options::WebhookOptions,
     };
     use engine_executors::eoa::EoaTransactionRequest;
-    use thirdweb_core::auth::ThirdwebAuth;
 
     #[test]
     fn diagnostic_payload_excludes_all_authentication_material() {
@@ -611,9 +610,8 @@ mod credential_redaction_tests {
                 region: "us-east-1".into(),
                 kms_client_cache: None,
             }),
-            SigningCredential::Iaw {
-                auth_token: "secret-sentinel-wallet".into(),
-                thirdweb_auth: ThirdwebAuth::SecretKey("secret-sentinel-iaw".into()),
+            SigningCredential::Environment {
+                address: Address::repeat_byte(0x11),
             },
         ];
         for credential in credentials {
@@ -628,9 +626,7 @@ mod credential_redaction_tests {
                     data: Bytes::from_static(&[0x12, 0x34]),
                     gas_limit: Some(21000),
                     signing_credential: credential,
-                    rpc_credentials: RpcCredentials::Thirdweb(ThirdwebAuth::SecretKey(
-                        "secret-sentinel-rpc".into(),
-                    )),
+                    rpc_credentials: RpcCredentials::Configured,
                     webhook_options: vec![WebhookOptions {
                         url: "https://secret-sentinel-url.invalid".into(),
                         secret: Some("secret-sentinel-webhook".into()),

@@ -28,17 +28,17 @@ fn protect(router: Router, slots: Arc<Semaphore>, gate_calls: Arc<AtomicUsize>) 
 }
 
 #[tokio::test]
-async fn contract_reads_and_encoding_do_not_compete_with_transaction_mutations() {
+async fn non_idempotent_methods_are_gated_while_safe_methods_bypass_mutation_limits() {
     let calls = Arc::new(AtomicUsize::new(0));
     let router = protect(
         Router::new().fallback(|| async { StatusCode::OK }),
         Arc::new(Semaphore::new(0)),
         calls.clone(),
     );
-    for path in ["/v1/read/contract", "/v1/encode/contract?format=hex"] {
+    for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
         let request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
+            .method(method)
+            .uri("/health")
             .body(Body::empty())
             .unwrap();
         assert!(!is_mutation(&request));
@@ -47,17 +47,13 @@ async fn contract_reads_and_encoding_do_not_compete_with_transaction_mutations()
             StatusCode::OK
         );
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     for (method, path) in [
-        (Method::POST, "/v1/write/contract"),
         (Method::POST, "/v1/write/transaction"),
         (Method::POST, "/v1/solana/transaction"),
-        (Method::POST, "/v1/solana/sign/transaction"),
-        (Method::POST, "/v1/sign/message"),
         (Method::POST, "/v1/transactions/id/cancel"),
         (Method::POST, "/v1/admin/queue/name/empty-idempotency-set"),
-        (Method::POST, "/v1/read/contract/extra"),
-        (Method::DELETE, "/v1/read/contract"),
+        (Method::DELETE, "/v1/transactions/id"),
     ] {
         let request = Request::builder()
             .method(method)
@@ -75,7 +71,7 @@ async fn contract_reads_and_encoding_do_not_compete_with_transaction_mutations()
     }
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        2,
+        3,
         "saturated mutations reached the recovery gate"
     );
 }
