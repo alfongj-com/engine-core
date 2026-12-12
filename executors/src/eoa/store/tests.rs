@@ -9,7 +9,6 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
-use thirdweb_core::auth::ThirdwebAuth;
 use twmq::redis::{Client, aio::ConnectionManager};
 
 struct Fixture {
@@ -241,9 +240,7 @@ fn pending(id: &str) -> PendingTransaction {
             gas_limit: None,
             webhook_options: vec![],
             signing_credential: SigningCredential::random_local(),
-            rpc_credentials: RpcCredentials::Thirdweb(ThirdwebAuth::SecretKey(
-                "unused-test-fixture".into(),
-            )),
+            rpc_credentials: RpcCredentials::Configured,
             transaction_type_data: None,
         },
     }

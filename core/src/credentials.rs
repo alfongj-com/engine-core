@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use thirdweb_core::auth::ThirdwebAuth;
-use thirdweb_core::iaw::AuthToken;
 
 use crate::error::EngineError;
 
@@ -103,10 +101,6 @@ pub enum SigningCredential {
     /// Reference to ENGINE_PRIVATE_KEY, pinned to its public address across queue retries.
     Environment {
         address: Address,
-    },
-    Iaw {
-        auth_token: AuthToken,
-        thirdweb_auth: ThirdwebAuth,
     },
     AwsKms(AwsKmsCredential),
     /// Private key signer for testing and development
@@ -271,7 +265,6 @@ impl std::fmt::Debug for SigningCredential {
                 .field("address", &signer.address())
                 .finish(),
             Self::AwsKms(creds) => f.debug_tuple("AwsKms").field(creds).finish(),
-            Self::Iaw { .. } => f.write_str("Iaw([REDACTED])"),
         }
     }
 }

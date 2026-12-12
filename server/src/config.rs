@@ -7,7 +7,6 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 pub struct EngineConfig {
     pub server: ServerConfig,
-    pub thirdweb: ThirdwebConfig,
     #[serde(default)]
     pub evm_rpc: EvmRpcConfig,
     pub queue: QueueConfig,
@@ -17,7 +16,7 @@ pub struct EngineConfig {
     pub solana: SolanaConfig,
 }
 
-/// Only EVM RPC endpoints are overridden; bundler/paymaster configuration is separate.
+/// Explicit per-chain EVM RPC, bundler, and paymaster endpoint configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EvmRpcConfig {
@@ -260,22 +259,6 @@ pub struct ServerConfig {
     pub port: u16,
     pub log_format: LogFormat,
     pub diagnostic_access_password: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ThirdwebConfig {
-    pub secret: String,
-    pub client_id: String,
-    pub urls: ThirdwebUrls,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ThirdwebUrls {
-    pub rpc: String,
-    pub bundler: String,
-    pub paymaster: String,
-    pub abi_service: String,
-    pub iaw_service: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

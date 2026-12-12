@@ -10,7 +10,6 @@ use alloy::{
 };
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, PickFirst, serde_as};
-use thirdweb_core::iaw::IAWClient;
 
 use crate::{
     credentials::SigningCredential,
@@ -222,15 +221,13 @@ pub trait AccountSigner {
 }
 
 /// EOA signer implementation
-#[derive(Clone)]
-pub struct EoaSigner {
-    pub iaw_client: IAWClient,
-}
+#[derive(Clone, Default)]
+pub struct EoaSigner;
 
 impl EoaSigner {
     /// Create a new EOA signer
-    pub fn new(iaw_client: IAWClient) -> Self {
-        Self { iaw_client }
+    pub fn new() -> Self {
+        Self
     }
 }
 
@@ -246,34 +243,6 @@ impl AccountSigner for EoaSigner {
             SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
                 message: "Solana credentials cannot sign EVM payloads".into(),
             }),
-            SigningCredential::Iaw {
-                auth_token,
-                thirdweb_auth,
-            } => {
-                // Convert MessageFormat to IAW MessageFormat
-                let iaw_format = match format {
-                    MessageFormat::Text => thirdweb_core::iaw::MessageFormat::Text,
-                    MessageFormat::Hex => thirdweb_core::iaw::MessageFormat::Hex,
-                };
-
-                let iaw_result = self
-                    .iaw_client
-                    .sign_message(
-                        auth_token,
-                        thirdweb_auth,
-                        message,
-                        options.from,
-                        options.chain_id,
-                        Some(iaw_format),
-                    )
-                    .await
-                    .map_err(|e| {
-                        tracing::error!("Error signing message with EOA (IAW): {:?}", e);
-                        EngineError::from(e)
-                    })?;
-
-                Ok(iaw_result.signature)
-            }
             SigningCredential::AwsKms(creds) => {
                 let signer = creds.get_signer(options.chain_id).await?;
                 crate::credentials::validate_signer_address(
@@ -331,22 +300,6 @@ impl AccountSigner for EoaSigner {
             SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
                 message: "Solana credentials cannot sign EVM payloads".into(),
             }),
-            SigningCredential::Iaw {
-                auth_token,
-                thirdweb_auth,
-            } => {
-                let iaw_result = self
-                    .iaw_client
-                    .sign_typed_data(auth_token, thirdweb_auth, typed_data, options.from)
-                    .await
-                    .map_err(|e| {
-                        tracing::error!("Error signing typed data with EOA (IAW): {:?}", e);
-                        EngineError::from(e)
-                    })?;
-
-                Ok(iaw_result.signature)
-            }
-
             SigningCredential::AwsKms(creds) => {
                 let signer = creds.get_signer(options.chain_id).await?;
                 crate::credentials::validate_signer_address(
@@ -393,21 +346,6 @@ impl AccountSigner for EoaSigner {
             SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
                 message: "Solana credentials cannot sign EVM payloads".into(),
             }),
-            SigningCredential::Iaw {
-                auth_token,
-                thirdweb_auth,
-            } => {
-                let iaw_result = self
-                    .iaw_client
-                    .sign_transaction(auth_token, thirdweb_auth, transaction)
-                    .await
-                    .map_err(|e| {
-                        tracing::error!("Error signing transaction with EOA (IAW): {:?}", e);
-                        EngineError::from(e)
-                    })?;
-
-                Ok(iaw_result.signature)
-            }
             SigningCredential::AwsKms(creds) => {
                 let signer = creds.get_signer(options.chain_id).await?;
                 crate::credentials::validate_signer_address(
@@ -464,22 +402,6 @@ impl AccountSigner for EoaSigner {
             SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
                 message: "Solana credentials cannot sign EVM payloads".into(),
             }),
-            SigningCredential::Iaw {
-                auth_token,
-                thirdweb_auth,
-            } => {
-                let iaw_result = self
-                    .iaw_client
-                    .sign_authorization(auth_token, thirdweb_auth, options.from, &authorization)
-                    .await
-                    .map_err(|e| {
-                        tracing::error!("Error signing authorization with EOA (IAW): {:?}", e);
-                        e
-                    })?;
-
-                // Return the signed authorization as Authorization
-                Ok(iaw_result.signed_authorization)
-            }
             SigningCredential::AwsKms(creds) => {
                 let signer = creds.get_signer(options.chain_id).await?;
                 crate::credentials::validate_signer_address(
@@ -534,15 +456,13 @@ fn default_account_salt() -> String {
 }
 
 /// Solana Signer Implementation
-#[derive(Clone)]
-pub struct SolanaSigner {
-    pub iaw_client: IAWClient,
-}
+#[derive(Clone, Default)]
+pub struct SolanaSigner;
 
 impl SolanaSigner {
     /// Create a new Solana signer
-    pub fn new(iaw_client: IAWClient) -> Self {
-        Self { iaw_client }
+    pub fn new() -> Self {
+        Self
     }
 
     /// Sign only the configured payer's slot. Preserve the message and valid

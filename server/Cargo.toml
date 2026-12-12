@@ -18,7 +18,6 @@ engine-aa-core = { path = "../aa-core" }
 engine-solana-core = { path = "../solana-core" }
 engine-executors = { path = "../executors" }
 twmq = { path = "../twmq" }
-thirdweb-core = { path = "../thirdweb-core" }
 tokio = { workspace = true, features = ["full"] }
 tower-http = { workspace = true, features = ["cors", "trace"] }
 tracing = { workspace = true }
@@ -55,7 +54,6 @@ utoipa-scalar = { workspace = true, features = ["axum"] }
 serde_with = { workspace = true }
 aws-arn = { workspace = true }
 moka = { workspace = true }
-engine-eip7702-core = { path = "../eip7702-core" }
 prometheus = { workspace = true }
 thiserror = { workspace = true }
 

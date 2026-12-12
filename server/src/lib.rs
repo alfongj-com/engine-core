@@ -8,10 +8,10 @@ mod recovery;
 mod solana_admission;
 
 // Re-export commonly used types for integration tests and external usage
-pub use chains::ThirdwebChainService;
+pub use chains::ConfiguredChainService;
 pub use config::{
     EngineConfig, EvmRpcConfig, MonitoringConfig, QueueConfig, RedisConfig, ServerConfig,
-    SolanRpcConfigData, SolanaConfig, ThirdwebConfig, ThirdwebUrls,
+    SolanRpcConfigData, SolanaConfig,
 };
 pub use execution_router::ExecutionRouter;
 pub use http::server::{EngineServer, EngineServerState};

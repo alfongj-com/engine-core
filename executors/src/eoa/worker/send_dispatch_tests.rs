@@ -17,7 +17,7 @@ use alloy::{
     signers::{SignerSync, local::PrivateKeySigner},
 };
 use engine_core::{
-    chain::{RpcCredentials, ThirdwebChain, ThirdwebChainConfig},
+    chain::{ConfiguredChain, RpcCredentials},
     credentials::SigningCredential,
     execution_options::WebhookOptions,
     recovery::{self, RecoveryJournal},
@@ -116,7 +116,7 @@ struct Observed {
 }
 
 struct Fixture {
-    worker: EoaExecutorWorker<ThirdwebChain>,
+    worker: EoaExecutorWorker<ConfiguredChain>,
     journal: Arc<RecoveryJournal>,
     directory: PathBuf,
     namespace: String,
@@ -178,16 +178,7 @@ impl Fixture {
                     .parse()
                     .unwrap(),
             );
-        let mut chain = ThirdwebChainConfig {
-            secret_key: "unused",
-            client_id: "unused",
-            chain_id: 31337,
-            rpc_base_url: "invalid",
-            bundler_base_url: "invalid",
-            paymaster_base_url: "invalid",
-        }
-        .to_chain()
-        .unwrap();
+        let mut chain = ConfiguredChain::local_anvil().unwrap();
         chain.provider = provider;
         let worker = EoaExecutorWorker {
             store,
@@ -199,9 +190,7 @@ impl Fixture {
             broadcast_concurrency: concurrency,
             max_recycled_nonces: count as u64,
             webhook_queue: webhooks,
-            signer: Arc::new(EoaSigner::new(
-                thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-            )),
+            signer: Arc::new(EoaSigner::new()),
             kms_client_cache: moka::future::Cache::new(1),
         };
         let mut conn = redis.clone();

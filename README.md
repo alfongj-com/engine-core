@@ -68,7 +68,7 @@ It combines:
 - **Zero-Duplicate Crash Recovery**: Persists intent and replay identity in a local SQLite journal *before* broadcast; recovers cleanly from dropped HTTP responses, worker crashes, Redis AOF loss, and stale-backup rollbacks via [`engine-recovery`](docs/design/redis-disaster-recovery.md).
 - **Canonical Finality & Reorg Safety**: Treats provisional receipts as non-terminal until canonical finality (or an explicitly configured confirmation depth) is verified; detects shallow vs. catastrophic reorgs and reconciles without double-spending.
 - **High-Throughput Queuing & Bounded Backpressure**: Permit-refill worker wakeups (`26.6k jobs/s` local queue peak), bounded per-signer inflight windows, batched Solana `getSignatureStatuses` polling, and outer HTTP mutation concurrency limits.
-- **Hardened Security Boundaries**: Constant-time token/HMAC verification, SSRF-checked webhook egress allowlists, RPC error credential redaction, zero-redirect provider clients, and strict local vs. legacy credential isolation.
+- **Hardened Security Boundaries**: Constant-time token/HMAC verification, SSRF-checked webhook egress allowlists, RPC error credential redaction, zero-redirect provider clients, and strict local vs. AWS KMS credential isolation.
 - **Multi-Arch Containers**: Native `linux/amd64` and `linux/arm64` Docker images built on Debian Trixie Slim (`cargo-chef` cached) and published to GHCR.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -80,7 +80,7 @@ It combines:
 Engine Core pairs **TLA+/TLC** (for distributed state-machine safety and crash interleavings) with **Kani** (directly proving the production Rust fee-bumping code — no duplicated shadow implementation).
 
 - **14 TLA+ specs · 122 bounded TLC configurations** (positive safety/liveness checks, negative fault-injection counterexamples, and explicit assumption-boundary disproofs)
-- **110 source files fingerprinted** in [`formal/source-map.json`](formal/source-map.json) — CI fails if modeled Rust code changes without updating or reviewing its model mapping
+- **107 source files fingerprinted** in [`formal/source-map.json`](formal/source-map.json) — CI fails if modeled Rust code changes without updating or reviewing its model mapping
 - **5 Kani harnesses** compiling the actual production fee module with mandatory source-mutation rejection checks
 
 | Domain | Verified Properties | Specs & Docs |
@@ -165,12 +165,10 @@ flowchart LR
 | --- | --- |
 | [`server`](server/) | `thirdweb-engine` HTTP server, `engine-recovery` offline CLI, OpenAPI/Scalar docs, Prometheus metrics, execution router |
 | [`core`](core/) | Chain clients, RPC credential redaction, SQLite recovery journal, finality & reorg policy, EVM/Solana/KMS signers |
-| [`executors`](executors/) | EOA nonce/fee/confirm state machine, Solana durable executor & status batcher, ERC-4337/EIP-7702 & webhook workers |
+| [`executors`](executors/) | EOA nonce/fee/confirm state machine, Solana durable executor & status batcher, ERC-4337 & webhook workers |
 | [`twmq`](twmq/) | Atomic Redis job queue with single-lane & fair multilane Lua scripts, lease fencing, and permit-refill workers |
 | [`aa-core`](aa-core/) & [`aa-types`](aa-types/) | ERC-4337 v0.6/v0.7 UserOperation building, packing, and signing |
-| [`eip7702-core`](eip7702-core/) | EIP-7702 delegated-account authorization & batch execution helpers |
 | [`solana-core`](solana-core/) | Bounded Solana transaction parsing, signing, and verification |
-| [`thirdweb-core`](thirdweb-core/) | Thirdweb ABI cache and IAW HTTP client |
 | [`integration-tests`](integration-tests/) | Cross-crate integration tests |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -245,11 +243,11 @@ See [`server/DOCKER.md`](server/DOCKER.md) for container environment variables, 
 - **Finality Policies**: `confirmations=0` depth mode is restricted to local chain `31337`; public EVM chains default to `finalized` with no silent downgrade.
 - **Signer Authentication**:
   - Local environment signer authenticates via `x-engine-signing-token` (`>= 32` bytes). Private keys are never accepted in request bodies or stored in Redis.
-  - Legacy AWS KMS / IAW callers additionally require `x-engine-access-token` (`ENGINE_ACCESS_TOKEN`, `>= 32` bytes); mixing local and legacy headers is rejected.
+  - AWS KMS callers additionally require `x-engine-access-token` (`ENGINE_ACCESS_TOKEN`, `>= 32` bytes); mixing local and AWS KMS headers is rejected.
   - Solana signing uses a configured Ed25519 key file; public cluster endpoints are verified against expected genesis hashes before signing.
-- **Batch Limits**: Transaction, contract, message, and typed-data batches accept at most **100 items** per request (polling at most 16 concurrent prep ops while preserving order).
+- **Batch Limits**: Transaction batches accept at most **100 items** per request.
 - **Webhooks**: Disabled by default until `ENGINE_WEBHOOK_ALLOWED_ORIGINS` lists exact allowed HTTPS origins (see [`docs/design/webhook-egress.md`](docs/design/webhook-egress.md)).
-- **EIP-7702**: Directly signed EOA type-4 transactions are supported; bundled EIP-7702 submission remains disabled until canonical execution witness verification is implemented.
+- **EIP-7702**: Directly signed single-transaction EOA type-4 transactions are supported.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -259,15 +257,9 @@ See [`server/DOCKER.md`](server/DOCKER.md) for container environment variables, 
 
 | Method & Path | Description |
 | --- | --- |
-| `POST /v1/write/transaction` | Queue EVM transactions (EOA, EIP-7702, ERC-4337) |
-| `POST /v1/write/contract` | Encode & queue EVM contract calls |
-| `POST /v1/read/contract` | Read EVM contract state (direct parallel or multicall) |
-| `POST /v1/encode/contract` | Encode EVM contract calldata |
+| `POST /v1/write/transaction` | Queue EVM transactions (EOA, incl. type-4 EIP-7702, and ERC-4337) |
 | `POST /v1/solana/transaction` | Queue Solana transactions |
-| `POST /v1/solana/sign/transaction` | Sign a Solana transaction |
 | `POST /v1/transactions/{id}/cancel` | Durably cancel an unbroadcast transaction |
-| `POST /v1/sign/message` | Sign arbitrary messages (EIP-191) |
-| `POST /v1/sign/typed-data` | Sign EIP-712 typed data |
 | `GET /health` | Readiness & recovery-gate health check |
 | `GET /metrics` | Prometheus metrics |
 | `GET /reference` · `GET /api.json` | Interactive Scalar API reference & OpenAPI 3.1 schema |
@@ -296,7 +288,7 @@ python3 formal/check.py
 python3 formal/fees/check.py
 ```
 
-For full local crash-recovery harnesses (Anvil, local Agave Solana validator, Redis AOF loss/rollback, and reorg injection), see [`LOCAL_TESTING.md`](LOCAL_TESTING.md).
+Local crash-recovery and reorg harnesses (Anvil, local Agave Solana validator, Redis AOF loss/rollback, and reorg injection) live under [`scripts/`](scripts/).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -308,9 +300,9 @@ For full local crash-recovery harnesses (Anvil, local Agave Solana validator, Re
 | --- | --- |
 | **Formal Verification** | [Overview](formal/README.md) · [Coverage Map](formal/coverage.md) · [Queue Model](formal/queue.md) · [EVM Model](formal/eoa.md) · [Solana Model](formal/solana.md) · [Finality](formal/finality.md) · [Disaster Recovery](formal/disaster-recovery.md) · [Kani Fee Proofs](formal/fees.md) |
 | **Recovery & Durability** | [Redis Disaster Recovery Runbook](docs/design/redis-disaster-recovery.md) · [Offline Queue Reconstruction](docs/design/queue-reconstruction.md) · [Journal Maintenance](docs/design/journal-maintenance.md) · [Recoverable Projection](docs/design/recoverable-projection.md) · [Retained Solana Recovery](docs/design/retained-solana-recovery.md) |
-| **Chains & Throughput** | [Chain Compatibility](docs/design/chain-compatibility.md) · [Finality & Reorg Handling](docs/design/finality-and-recovery.md) · [50 TPS Architecture Review](docs/design/throughput-50tps.md) · [Solana Status Batching](docs/design/solana-status-batching.md) · [EOA State Machine](README_EOA.md) |
+| **Chains & Throughput** | [Chain Compatibility](docs/design/chain-compatibility.md) · [Finality & Reorg Handling](docs/design/finality-and-recovery.md) · [50 TPS Architecture Review](docs/design/throughput-50tps.md) · [Solana Status Batching](docs/design/solana-status-batching.md) |
 | **Security & Operations** | [Security Audit](docs/audit-security.md) · [Queue Audit](docs/audit-queue.md) · [Webhook Egress Policy](docs/design/webhook-egress.md) · [Dependency Security](docs/design/dependency-security.md) · [KMS Protocol Tests](docs/design/kms-protocol-tests.md) · [Docker Setup](server/DOCKER.md) |
-| **Testing & Evidence** | [Test & Benchmark Design](docs/design/testing-and-benchmarks.md) · [Local Testing Guide](LOCAL_TESTING.md) · [Queue Benchmarks (`load-tests`)](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/queue-results.md) · [Public Testnet Results (`load-tests`)](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/public-transactions.md) |
+| **Testing & Evidence** | [Test & Benchmark Design](docs/design/testing-and-benchmarks.md) · [Queue Benchmarks (`load-tests`)](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/queue-results.md) · [Public Testnet Results (`load-tests`)](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/public-transactions.md) |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -318,6 +310,6 @@ For full local crash-recovery harnesses (Anvil, local Agave Solana validator, Re
 
 ## Provenance
 
-Forked from [thirdweb-dev/engine-core](https://github.com/thirdweb-dev/engine-core) at commit `b6b7a0b` and hardened for standalone, self-hosted operation without private thirdweb Vault dependencies.
+Forked from [thirdweb-dev/engine-core](https://github.com/thirdweb-dev/engine-core) at commit `b6b7a0b` and hardened for standalone, self-hosted operation without private thirdweb Vault or hosted thirdweb service dependencies.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

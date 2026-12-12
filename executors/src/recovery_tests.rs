@@ -150,7 +150,7 @@ async fn builder_preserves_authorizations_even_when_recipient_is_already_delegat
         webhook::{WebhookJobHandler, WebhookRetryConfig},
     };
     use alloy::providers::ProviderBuilder;
-    use engine_core::{chain::ThirdwebChainConfig, signer::EoaSigner};
+    use engine_core::{chain::ConfiguredChain, signer::EoaSigner};
     use serde_json::{Value, json};
     use std::sync::{
         Arc,
@@ -233,16 +233,7 @@ async fn builder_preserves_authorizations_even_when_recipient_is_already_delegat
             .await
             .unwrap(),
     );
-    let mut chain = ThirdwebChainConfig {
-        secret_key: "unused",
-        client_id: "unused",
-        chain_id: 31337,
-        rpc_base_url: "invalid",
-        bundler_base_url: "invalid",
-        paymaster_base_url: "invalid",
-    }
-    .to_chain()
-    .unwrap();
+    let mut chain = ConfiguredChain::local_anvil().unwrap();
     chain.provider = ProviderBuilder::new()
         .disable_recommended_fillers()
         .connect_http(url.parse().unwrap());
@@ -256,9 +247,7 @@ async fn builder_preserves_authorizations_even_when_recipient_is_already_delegat
         broadcast_concurrency: 32,
         max_recycled_nonces: 1,
         webhook_queue: webhooks,
-        signer: Arc::new(EoaSigner::new(
-            thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-        )),
+        signer: Arc::new(EoaSigner::new()),
         kms_client_cache: moka::future::Cache::new(1),
     };
     let mut request = request(sender);
