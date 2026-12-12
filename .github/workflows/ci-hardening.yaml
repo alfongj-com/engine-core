@@ -145,7 +145,24 @@ jobs:
       - name: Dependency advisories
         run: |
           cargo install cargo-audit --version 0.22.2 --locked
-          cargo audit
+          dalek_versions=$(python3 - <<'PY'
+          import tomllib
+
+          with open("Cargo.lock", "rb") as lockfile:
+              packages = tomllib.load(lockfile)["package"]
+          print(" ".join(package["version"] for package in packages
+                         if package["name"] == "curve25519-dalek"))
+          PY
+          )
+          compiler=$(rustc --version)
+          audit_args=()
+          # AAO-268 tracks removal when Solana supports the patched crate.
+          # For 4.1.3, the affected AVX-512 backend is only built on nightly.
+          if [[ "$dalek_versions" == "4.1.3" && "$compiler" == "rustc 1.98.1 "* ]]; then
+            echo "::notice::Applying the temporary RUSTSEC-2026-0620 exception for curve25519-dalek 4.1.3 on stable Rust (AAO-268)"
+            audit_args+=(--ignore RUSTSEC-2026-0620)
+          fi
+          cargo audit "${audit_args[@]}"
   capacity-build:
     if: github.event_name == 'workflow_dispatch' && inputs.capacity
     runs-on: ubuntu-latest
