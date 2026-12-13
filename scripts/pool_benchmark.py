@@ -2,6 +2,7 @@
 """Offer pooled transfers to disposable local chains and audit every settlement.
 
 A fixed --rate reveals saturation. --rate-per-member compares scaled workloads.
+Use --batch to compare a fixed transfer count at bounded concurrency.
 With --chain both, each family receives the stated rate on the same server.
 A completed drain alone never qualifies a rate as sustainable.
 """
@@ -15,7 +16,7 @@ from pathlib import Path
 import threading
 import time
 
-from capacity_campaign import (SOLANA_LEDGER_SHRED_LIMIT, BoundedPool, distribution, open_loop,
+from capacity_campaign import (SOLANA_LEDGER_SHRED_LIMIT, BoundedPool, Offer, distribution, open_loop,
                                rate_assessment)
 from pool_fixture import (EVM_RECIPIENT, build_binaries,
                           local_fixture, preflight, require, verify_transfers)
@@ -98,6 +99,8 @@ def qualification_failures(report):
     if (report["accepted"] != report["scheduled"] or report["load_errors"]
             or report["client_drops"] or report["client_failures"]):
         problems.append("incomplete admission")
+    if report.get("mode") == "batch":
+        return problems + ["fixed work has no offered rate"]
     if (report["dispatch_lag_ms"].get("max") or 0) > 50:
         problems.append("client started a request more than 50ms late")
     load = [r["seconds"] for r in report["samples"] if r["phase"] == "load"]
@@ -112,9 +115,32 @@ def qualification_failures(report):
     return problems
 
 
+def fixed_batch(pool, submit, chains, count, deadline, dropped, clock=time.monotonic, pause=time.sleep):
+    """A full client applies backpressure. Only an undispatched ID can wait.
+
+    Keep one offer per chain in sequence. Never resend an issued request,
+    including on a timeout. Count every unsent ID if the issue deadline hits.
+    """
+    for index in range(count):
+        for position, chain in enumerate(chains):
+            while True:
+                now = clock()
+                if now >= deadline:
+                    for i, name in enumerate(chains):
+                        remaining = count - index - int(i < position)
+                        if remaining:
+                            dropped[name]["batch_timeout"] += remaining
+                    return
+                if pool.submit(submit, Offer(chain, index, now)):
+                    break
+                pause(.001)
+
+
 def trial(fixture, args, rate):
+    batch = rate is None
+    scheduled = args.batch if batch else args.seconds * rate
     rates = dict.fromkeys(fixture.families, rate)
-    observer = JournalProgress(rates, args.seconds * rate)
+    observer = JournalProgress(rates, scheduled)
     assignments = {}
     latency = {f: [] for f in rates}
     lateness = {f: [] for f in rates}
@@ -158,7 +184,10 @@ def trial(fixture, args, rate):
     thread = threading.Thread(target=observe)
     thread.start()
     try:
-        open_loop(rates, args.seconds, start, .05, lambda offer: pool.submit(submit, offer), drop)
+        if batch:
+            fixed_batch(pool, submit, fixture.families, scheduled, start + args.seconds, dropped)
+        else:
+            open_loop(rates, args.seconds, start, .05, lambda offer: pool.submit(submit, offer), drop)
         during = sample(fixture, start, "load", observer)
     finally:
         finished.set()
@@ -167,7 +196,8 @@ def trial(fixture, args, rate):
     admissions_done = time.monotonic() - start
     samples.append(during)
     samples.sort(key=lambda row: row["seconds"])
-    deadline = start + args.seconds + args.drain_seconds
+    duration = during["seconds"] if batch else args.seconds
+    deadline = start + duration + args.drain_seconds
     next_sample = time.monotonic()
     drained = False
     while time.monotonic() < deadline:
@@ -198,13 +228,15 @@ def trial(fixture, args, rate):
         accepted = len(latency[family])
         report = {
             "chain": family, "members": fixture.members, "version": fixture.version,
-            "offered_tps": offered, "load_seconds": args.seconds, "scheduled": args.seconds * offered,
+            "mode": "batch" if batch else "open_loop",
+            "offered_tps": offered, "load_seconds": duration, "scheduled": scheduled,
             "client_peak": pool.peak, "client_drops": dict(dropped[family]), "load_errors": dict(errors[family]),
             "client_failures": Counter(pool.failures), "sampling_errors": sampling_errors,
             "admission_ms": distribution(latency[family]), "dispatch_lag_ms": distribution(lateness[family]),
             "admissions_complete_seconds": round(admissions_done, 3), "accepted": accepted,
             "at_load_end": during["chains"][family],
-            "assessment": rate_assessment(samples, family, args.seconds, offered), "samples": samples,
+            "assessment": ({"sustainable": False, "reason": "fixed work has no offered rate"} if batch
+                           else rate_assessment(samples, family, args.seconds, offered)), "samples": samples,
             "final": final["chains"][family], "end_to_end_seconds": final["seconds"],
             "end_to_end_tps": round(accepted / final["seconds"], 3),
             "drained_before_deadline": drained, "verified": verified is not None,
@@ -226,7 +258,8 @@ def arguments():
     rates = parser.add_mutually_exclusive_group(required=True)
     rates.add_argument("--rate", type=int, help="constant transfers/s per chain")
     rates.add_argument("--rate-per-member", type=int, help="transfers/s per chain multiplied by the member count")
-    parser.add_argument("--seconds", type=int, default=90)
+    rates.add_argument("--batch", type=int, help="fixed transfers per chain, up to 64 clients, no TPS target")
+    parser.add_argument("--seconds", type=int, default=90, help="load duration, or issue deadline for --batch")
     parser.add_argument("--drain-seconds", type=int, default=300)
     parser.add_argument("--window", type=int, default=50, help="EVM in-flight window per signer")
     parser.add_argument("--block-seconds", type=int, default=1)
@@ -251,12 +284,15 @@ def arguments():
         parser.error("Use a queue poll interval of 1–1000 ms")
     if not 1 <= args.broadcast_concurrency <= 128 or (args.chain == "solana" and args.broadcast_concurrency != 32):
         parser.error("Use 1–128 EVM broadcasts with --chain evm or both")
+    if args.batch is not None and (args.require_sustainable or not 1 <= args.batch <= 1_000_000):
+        parser.error("Use 1–1,000,000 transfers for --batch without --require-sustainable")
     limit = 1000 if args.chain == "both" else 2000
     if not (1 <= args.seconds <= 3600 and 1 <= args.drain_seconds <= 3600
             and 1 <= args.window <= 4096 and 1 <= args.workers <= 1000
             and 1 <= args.block_seconds <= 30 and 1 <= args.depth <= 256 and 1 <= args.poll_seconds <= 5
-            and all(1 <= n <= 64 and 1 <= (args.rate if args.rate is not None else n * args.rate_per_member)
-                    <= limit for n in args.members)):
+            and all(1 <= n <= 64 for n in args.members)
+            and (args.batch is not None or all(
+                1 <= (args.rate if args.rate is not None else n * args.rate_per_member) <= limit for n in args.members))):
         parser.error("Out of bounds. Use 1–64 members, a total of 1–2000 TPS and 1–3600 seconds")
     return args
 
@@ -271,6 +307,7 @@ def main():
               "created": datetime.now(timezone.utc).isoformat(), "engine_sha256": version,
               "durability": "SQLite FULL, fullfsync on, Redis AOF always", "workers": args.workers,
               "queue_poll_ms": args.queue_poll_ms, "drain_seconds": args.drain_seconds,
+              "issue_deadline_seconds": args.seconds,
               "chains": families, "chain_settings": {}, "trials": []}
     if "evm" in families:
         report["chain_settings"].update(block_seconds=args.block_seconds, depth=args.depth, window=args.window,
@@ -281,8 +318,10 @@ def main():
     args.report.parent.mkdir(parents=True, exist_ok=True)
     with args.report.open("x") as output:
         for n in args.members:
-            rate = args.rate if args.rate is not None else n * args.rate_per_member
-            print(f"Running {args.chain} with {n} signer(s) at {rate}/s per chain for {args.seconds}s", flush=True)
+            rate = n * args.rate_per_member if args.rate_per_member is not None else args.rate
+            workload = (f"{args.batch} transfers per chain" if rate is None
+                        else f"{rate}/s per chain for {args.seconds}s")
+            print(f"Running {args.chain} with {n} signer(s), {workload}", flush=True)
             with local_fixture(binaries, families, n, solana_bin_dir=args.solana_bin_dir,
                                window=args.window, workers=args.workers, block_seconds=args.block_seconds,
                                depth=args.depth, poll_seconds=args.poll_seconds,

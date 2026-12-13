@@ -18,6 +18,38 @@ benchmark settings in `.env`. Its old HTTP callback was incompatible with
 the [webhook policy](../../docs/design/webhook-egress.md). The new test
 compares signed transactions and receipts directly with the local node.
 
-For fixed-work comparisons, window sizes, larger pools or custom rates,
-use [the Python driver](../pool_benchmark.py) and the
-[benchmark protocol](../../docs/performance.md).
+## Measure the time to clear a batch
+
+To submit the same number of transfers through each pool size, run
+
+```sh
+reports="$(mktemp -d)"
+python3 scripts/pool_benchmark.py --chain evm --members 1 2 4 8 \
+  --batch 3200 --report "$reports/evm.json"
+```
+
+A batch waits for a free client slot before issuing each request. The
+`--seconds` option limits the time allowed to issue the batch. The default
+is 90 seconds. A timeout leaves an explicit count of unsent transfers.
+Compare `end_to_end_seconds` only after checking that `verified` is true
+and `accepted` equals `scheduled`.
+
+Use `--rate` or `--rate-per-member` for a sustained load. Timed tests
+count missed arrivals and record the reasons. A batch cannot qualify a
+rate. See [the measurement protocol](../../docs/performance.md).
+
+## Compare settings
+
+Keep all other arguments fixed while changing one setting at a time.
+
+| Option | Purpose |
+| --- | --- |
+| `--window` | Limit new EVM transactions awaiting nonce progress per sender. |
+| `--broadcast-concurrency` | Limit EVM broadcast concurrency per worker. |
+| `--workers` | Change the worker count for each active family. |
+| `--queue-poll-ms` | Change the queue polling interval. Workers can also wake when a slot opens. |
+| `--poll-seconds` | Set the ordinary Solana confirmation interval. |
+| `--solana-recipients` | Spread transfers over multiple writable destinations independently of payer selection. |
+
+The [driver](../pool_benchmark.py) records the settings, release binary
+digest, validator version, counts, latencies and per-signer totals.

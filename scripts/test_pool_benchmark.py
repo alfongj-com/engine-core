@@ -11,7 +11,8 @@ from unittest import mock
 
 from local_redis_tests import child_ready
 from capacity_campaign import Offer, rate_assessment
-from pool_benchmark import JournalProgress, arguments, journal_counts, main, qualification_failures, trial
+from pool_benchmark import (JournalProgress, arguments, fixed_batch, journal_counts, main,
+                            qualification_failures, trial)
 from pool_fixture import (SOL_AMOUNT, SOL_FUNDS, Fixture, check_sol_wire, expected_member,
                           preflight, settlement_rows)
 
@@ -27,6 +28,67 @@ def report():
 
 
 class PoolBenchmark(unittest.TestCase):
+    def test_fixed_work_waits_on_full_clients_without_retrying_an_issued_id(self):
+        client = mock.Mock()
+        client.submit.side_effect = [False, True, True, False, True, True]
+        dropped = {"evm": {}, "solana": {}}
+        send = object()
+        pause = mock.Mock()
+        fixed_batch(client, send, tuple(dropped), 2, 10, dropped, clock=iter(range(6)).__next__, pause=pause)
+        offers = [call.args[1] for call in client.submit.call_args_list]
+        self.assertEqual([(o.chain, o.index, o.scheduled) for o in offers],
+                         [("evm", 0, 0), ("evm", 0, 1), ("solana", 0, 2),
+                          ("evm", 1, 3), ("evm", 1, 4), ("solana", 1, 5)])
+        self.assertEqual(dropped, {"evm": {}, "solana": {}})
+        self.assertEqual(pause.call_count, 2)
+
+    def test_fixed_work_counts_only_unsent_requests_at_timeout(self):
+        from collections import Counter
+        for cutoff in range(7):
+            client = mock.Mock()
+            client.submit.return_value = True
+            dropped = {"evm": Counter(), "solana": Counter()}
+            fixed_batch(client, None, tuple(dropped), 3, cutoff, dropped, clock=iter(range(6)).__next__)
+            self.assertEqual(client.submit.call_count, cutoff)
+            self.assertEqual(dropped["evm"]["batch_timeout"], 3 - (cutoff + 1) // 2)
+            self.assertEqual(dropped["solana"]["batch_timeout"], 3 - cutoff // 2)
+
+    def test_batch_uses_the_same_settlement_audit_and_mixed_deadline(self):
+        fixture = mock.Mock(families=("evm", "solana"), members=2, version={})
+        fixture.settled.return_value = True
+        fixture.submit.side_effect = lambda family, identifier: family + "-key"
+        progress = {"phase": "load", "seconds": 0.02, "chains": {
+            name: dict.fromkeys(["admitted", "attempted", "included", "terminal"], 3)
+            for name in fixture.families
+        }}
+        with mock.patch("pool_benchmark.sample", return_value=progress), \
+                mock.patch("pool_benchmark.journal_counts", return_value={
+                    name: (3, 3, 3) for name in fixture.families}), \
+                mock.patch("pool_benchmark.verify_transfers", return_value={
+                    name: [1, 2] for name in fixture.families}) as verify:
+            rows = trial(fixture, mock.Mock(seconds=5, batch=3, drain_seconds=5), None)
+        expected = {f"{name}-{i}": name + "-key" for name in fixture.families for i in range(3)}
+        verify.assert_called_once_with(fixture, expected)
+        self.assertEqual(fixture.submit.call_count, len(expected))
+        self.assertEqual([r["chain"] for r in rows], list(fixture.families))
+        for row in rows:
+            self.assertEqual((row["scheduled"], row["accepted"], row["offered_tps"]), (3, 3, None))
+            self.assertTrue(row["verified"])
+            self.assertFalse(row["sustainable"])
+            self.assertEqual(row["client_drops"], {})
+
+    def test_batch_cannot_be_a_sustained_rate(self):
+        result = report()
+        result["mode"] = "batch"
+        self.assertEqual(qualification_failures(result), ["fixed work has no offered rate"])
+        argv = ["benchmark", "--chain", "both", "--report", "unused.json", "--batch"]
+        with mock.patch("sys.argv", argv + ["12800"]):
+            self.assertEqual(arguments().batch, 12800)
+        for options in [["0"], ["1000001"], ["2", "--rate", "1"], ["2", "--require-sustainable"]]:
+            with mock.patch("sys.argv", argv + options), mock.patch("sys.stderr", io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                arguments()
+
     def test_benchmark_polls_and_broadcasts_use_server_defaults_and_reject_invalid_values(self):
         argv = ["benchmark", "--chain", "evm", "--rate", "20", "--report", "unused.json"]
         with mock.patch("sys.argv", argv):
