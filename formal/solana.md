@@ -1,6 +1,10 @@
 # Solana recovery model
 
-**Status:** finite-state safety checks of a manually written abstraction, not a proof of the Rust binary. Initial review used runtime `224b638`; the source map and correspondence below were refreshed after the finality/journal runtime freeze on September 26, 2026. Earlier evidence reports retain their original source scope. No chain transactions or paid RPC calls are needed for the model.
+The [finite model](tla/SolanaRecovery.tla) checks signed identity, ownership,
+receipt evidence and [conditional progress](#conditional-progress). It is
+a hand-written abstraction. The [source map](source-map.json) records the
+reviewed implementation files. Earlier evidence applies to the revisions
+it names. The checks need no paid RPCs or public-chain transactions.
 
 ## Contract
 
@@ -129,7 +133,9 @@ the journal's broadcast decision and a live lock for each dispatch.
 | `TerminalHasChainProof` | Terminal success/failure agrees with the separately modeled finalized ledger outcome. |
 | `TerminalCleanupAtomic` | Redis terminal admission, queue result, and attempt removal move together. The separate authoritative terminal proof is committed before this Redis transition, and can survive an interrupted cleanup. |
 
-`TypeOK` additionally checks bounded counters and state domains. These are safety properties; there is **no eventual-completion claim**. Permanent RPC failure, absent history, exhausted allowance, or cancellation can prevent progress indefinitely.
+`TypeOK` also checks bounded counters and state domains. Permanent RPC
+failure, absent history, exhausted allowance or cancellation can prevent
+terminal settlement indefinitely.
 
 ## Configurations and expected outcomes
 
@@ -165,6 +171,44 @@ java -XX:+UseParallelGC -Xmx2g -cp "$TLA_JAR" tlc2.TLC \
 ```
 
 Substitute each configuration above; negative runs must identify its exact expected invariant. `CHECK_DEADLOCK FALSE` is deliberate: finite resource exhaustion and terminal/parked states are allowed, and the specification includes stuttering. It does not disable invariant checking.
+
+## Conditional progress
+
+A parked transaction still has an unknown outcome. It retains its original
+signature. The model checks two separate questions about a **signed** job.
+
+- **Will the worker reach a decision about the next step?** The
+  [disposition check](tla/SolanaRecovery_progress_disposition.cfg) allows
+  every status read to fail and the chain to stay silent forever. With
+  weak fairness for worker steps, the job eventually reaches either a
+  terminal result or a park decision. Parking represents deferral for
+  investigation or a later check. It does not assert that all retries end.
+- **Will available proof produce a terminal result?** The
+  [settlement check](tla/SolanaRecovery_progress_final.cfg) additionally
+  requires the RPC to supply complete final evidence when it exists.
+  If the transaction is final while a budgeted check is still pending,
+  during the first poll or during the second poll after expiry, the
+  worker eventually records the outcome. Both success and failure count.
+
+These runs use two workers, one job, two possible signed identities, up
+to two sends and two read rounds. Four claims allow initial preparation,
+both rounds and an extra claim to notice exhaustion. The
+[restart check](tla/SolanaRecovery_progress_restart.cfg) adds one claim
+and permits a single interruption on the first claim after signing.
+The old queue and storage leases must eventually clear. TLC still finds
+eventual disposition. This abstracts the [lease protocol](queue.md#workergeneration)
+and assumes working storage, timeouts that return control, continued
+scheduling and no cancellation or operator reset. It gives no time bound.
+
+The counterexamples explain each limitation. A [starved worker](tla/SolanaRecovery_progress_starved.cfg)
+can stall even at the park step. [Too few claims](tla/SolanaRecovery_progress_claims.cfg)
+leave a pending job with no worker. An RPC can [hide a final execution](tla/SolanaRecovery_progress_lost.cfg).
+Even with reliable evidence, [a crash during the last poll](tla/SolanaRecovery_progress_last.cfg)
+can spend the last read before the worker receives the response. The next
+worker parks without another lookup. A pool operator can request
+[a fresh check of the same signature](#operator-receipt-checks).
+Witnesses reach [finality on the last expiry read](tla/SolanaRecovery_progress_expire.cfg)
+and [exhaustion with a valid blockhash](tla/SolanaRecovery_progress_park.cfg).
 
 ## Replay reconciliation rounds
 

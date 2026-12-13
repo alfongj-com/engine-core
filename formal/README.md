@@ -54,6 +54,7 @@ and local chains.
 | EVM recovery | One intent per active nonce; crash retains attempts; absent receipts cannot cause a second execution; reverted receipt is failure | [EVM model](eoa.md) |
 | EVM allocator cleanup | Old retained receipts cannot rewind allocation below observed consumed count; outstanding reservations stay below the next nonce | [Allocator model](nonce-allocator.md) |
 | Solana recovery | Persist before send; retries keep signed identity; expiry/absence preserves evidence; fenced cleanup; exact journal-wire restoration with cumulative recovery grants | [Solana worker model](solana.md), [retained-attempt model](retained-solana.md) |
+| Solana progress | A signed job settles or parks under fair scheduling. A crash on the last read can prevent settlement. | [Assumptions and counterexamples](solana.md#conditional-progress) |
 | Solana attempt updates | Exact comparison even after a legacy encoding mismatch, immutable identity and monotone broadcast credits | [SolanaAttemptCAS, Kani and Redis tests](../docs/design/solana-processing-locks.md#updating-the-retained-attempt) |
 | Solana processing ownership | Lease fencing, live locks, takeover and [claim decisions in Rust](solana.md#resolve-a-claim) | [Processing-lock design](../docs/design/solana-processing-locks.md); new-format locks, atomic Redis abstraction |
 | Durable cancellation | Unsigned cancellation and broadcast reservation share one authority transaction | `IntentCancellation`; caller survival and publication remain executable obligations |

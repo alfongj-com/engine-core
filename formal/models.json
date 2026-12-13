@@ -138,6 +138,60 @@
     "kind": "witness"
   },
   {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_disposition.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_final.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_restart.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_last.cfg",
+    "expected": "liveness",
+    "kind": "boundary"
+  },
+  {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_starved.cfg",
+    "expected": "liveness",
+    "kind": "boundary"
+  },
+  {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_lost.cfg",
+    "expected": "liveness",
+    "kind": "boundary"
+  },
+  {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_claims.cfg",
+    "expected": "liveness",
+    "kind": "boundary"
+  },
+  {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_expire.cfg",
+    "expected": "invariant:NoFinalAtLastRead",
+    "kind": "witness"
+  },
+  {
+    "module": "SolanaRecovery",
+    "config": "SolanaRecovery_progress_park.cfg",
+    "expected": "invariant:NoExhaustedPark",
+    "kind": "witness"
+  },
+  {
     "module": "QueueLease",
     "config": "QueueLease.cfg",
     "expected": "pass",

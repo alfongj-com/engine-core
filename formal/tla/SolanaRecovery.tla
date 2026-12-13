@@ -245,4 +245,48 @@ TerminalCleanupAtomic == (s.admission # "Active") => (s.attempt = 0 /\ s.queue =
 BroadcastLimitWitnessNotReached == Len(s.messages) < MaxBroadcasts
 
 Spec == Init /\ [][Next]_vars
+
+\* Conditional progress for an uninterrupted run of the reconciliation
+\* loop. An RPC error consumes a round just like any other observation.
+\* The environment need never land a transaction or return a proof.
+Work == \E w \in Workers : WorkerStep(w)
+FairRounds == Spec /\ WF_vars(Work)
+Disposition == (s.attempt # 0) ~> (s.queue \in {"Parked", "Terminal"})
+
+\* A stronger assumption: once an execution is final, any subsequent
+\* history observation returns the matching complete proof. Include the
+\* last read after expiry even when the read budget is fully spent.
+Polling(w, i) == s.local[w] = i /\ s.phase[w] \in {"Polling", "CheckAgain"}
+Final(i) == s.chain[i] \in {"FinalOk", "FinalErr"}
+CanObserveFinal ==
+  \E i \in Identities :
+     /\ s.attempt = i /\ Final(i)
+     /\ (s.queue = "Pending" /\ s.checks < MaxChecks)
+        \/ (\E w \in Workers : Polling(w,i))
+ReportsFinal ==
+  \A w \in Workers, i \in Identities :
+     (Polling(w,i) /\ Final(i) /\ s'.phase[w] # s.phase[w])
+       => s'.observed[w] \in {"Success","Failure"}
+ReliableRounds == Init /\ [][Next /\ ReportsFinal]_vars /\ WF_vars(Work /\ ReportsFinal)
+Settlement == CanObserveFinal ~> (s.queue = "Terminal")
+NoFinalAtLastRead ==
+  ~(s.checks = MaxChecks /\ (\E w \in Workers : s.phase[w] = "CheckAgain") /\ CanObserveFinal)
+NoExhaustedPark == ~(s.queue = "Parked" /\ s.checks = MaxChecks /\ s.expired = {})
+
+\* Permit one interruption after persisting a signed attempt. Reuse the
+\* existing crash and expiry transitions. Releasing both leases is a
+\* progress assumption, independent of how long actual expiry takes.
+LostOwner == s.queue = "Active" /\ (\A w \in Workers : s.phase[w] = "Idle")
+Reclaim ==
+  /\ LostOwner
+  /\ IF s.storageOwner # 0 THEN ExpireStorageLease ELSE ExpireQueueLease
+FirstCut == s.epoch = 1 /\ s.attempt # 0 /\ (\E w \in Workers : Crash(w))
+LastCut == s.checks = MaxChecks /\ (\E w \in Workers :
+             s.phase[w] \in {"Polling","CheckAgain"} /\ Crash(w))
+EarlyCrash ==
+  /\ Init /\ [][Next \/ FirstCut \/ Reclaim]_vars
+  /\ WF_vars(Work \/ Reclaim)
+LateCrash ==
+  /\ Init /\ [][(Next /\ ReportsFinal) \/ LastCut \/ Reclaim]_vars
+  /\ WF_vars((Work /\ ReportsFinal) \/ Reclaim)
 =============================================================================
