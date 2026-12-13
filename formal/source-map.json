@@ -264,21 +264,23 @@
     },
     {
       "path": "executors/src/eoa/worker/send.rs",
-      "sha256": "3cd571993a0ec11be3bec21ae0dd63492d00b615b35e917fd4ed22f4edc8d450",
+      "sha256": "e40857b917e73e51967b278803520ad338d9473551579d25ca8be0fbe4bb6b00",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "NonceAllocator",
         "JournalGroup",
-        "PooledExecution"
+        "PooledExecution",
+        "EoaDispatch"
       ]
     },
     {
       "path": "executors/src/eoa/worker/send_dispatch_tests.rs",
-      "sha256": "fae28d5de96148a315357c6ca610b0e7c9efbe9243d52e4ce54f82fce7f703b2",
+      "sha256": "49eef24502b2908b7d39c2348b05f38865beba5a9bc05e2359a4bd00739ae288",
       "models": [
         "EoaRecovery",
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "EoaDispatch"
       ]
     },
     {
@@ -353,7 +355,8 @@
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
-        "JournalGroup"
+        "JournalGroup",
+        "EoaDispatch"
       ]
     },
     {
@@ -1128,6 +1131,13 @@
       "sha256": "a4b9cc95d668219d4e01d04a8b2c7b7e0290562889730fb7024a39cdaef97405",
       "models": [
         "QueueLease"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/worker/dispatch.rs",
+      "sha256": "34fc67e7ce9caa83dc255e267838df0a9b2367a823afff452ad60a9c92a8a665",
+      "models": [
+        "EoaDispatch"
       ]
     }
   ],

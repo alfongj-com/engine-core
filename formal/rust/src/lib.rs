@@ -1,4 +1,6 @@
 #![cfg(any(test, kani))]
+#[path = "../../../executors/src/eoa/worker/dispatch.rs"]
+mod dispatch;
 #[path = "../../../executors/src/eoa/worker/fee_math.rs"]
 mod fee_math;
 #[path = "../../../core/src/recovery/policy.rs"]
@@ -29,6 +31,21 @@ fn wide_reference(value: u128, multiplier: u32, cap: Option<u128>) -> u128 {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    #[kani::proof]
+    fn dispatch_groups_respect_both_limits() {
+        let limit: usize = kani::any();
+        match dispatch::layout(limit) {
+            None => assert!(limit == 0 || limit > 128),
+            Some((groups, width)) => {
+                assert!((1..=128).contains(&limit));
+                assert!((1..=4).contains(&groups));
+                assert!((1..=32).contains(&width));
+                assert!(groups * width <= limit, "dispatch concurrency");
+                assert!(groups * width + groups > limit);
+            }
+        }
+    }
 
     #[kani::proof]
     fn journal_decisions_match_exhaustive_table() {
@@ -232,6 +249,18 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_supported_dispatch_limit_and_both_boundaries() {
+        for limit in 1..=128 {
+            let (groups, width) = dispatch::layout(limit).unwrap();
+            assert!((1..=32).contains(&width));
+            assert!(groups * width <= limit && groups * width + groups > limit);
+        }
+        for invalid in [0, 129, usize::MAX] {
+            assert_eq!(dispatch::layout(invalid), None);
+        }
+    }
 
     #[test]
     fn exact_domain_edges() {

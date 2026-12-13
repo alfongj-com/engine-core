@@ -1,3 +1,6 @@
+#[path = "dispatch.rs"]
+mod dispatch;
+
 use super::fee_reads::FeeReads;
 use alloy::providers::Provider;
 use engine_core::{chain::Chain, error::AlloyRpcErrorToEngineError};
@@ -22,6 +25,7 @@ use crate::{
 // durable store must not defer receipt polling behind thousands of signatures.
 const MAX_NEW_TRANSACTIONS_PER_CYCLE: u64 = 256;
 const PREPARATION_CONCURRENCY: usize = 32;
+
 // NOOP combines preparation and dispatch; never exceed its prior ceiling.
 const NOOP_CONCURRENCY: usize = 32;
 
@@ -110,47 +114,49 @@ impl<C: Chain> EoaExecutorWorker<C> {
         &self,
         transactions: &[BorrowedTransaction],
     ) -> Result<Vec<SubmissionResult>, EoaExecutorWorkerError> {
-        // Commit a bounded contiguous range per durable authorization. The
-        // producer visits indices in order and stops on the first error, so
-        // no suffix can use an uncommitted range. Each later dispatch also
-        // rechecks ownership as its slot opens, even if prior RPCs were slow.
-        let width = self.broadcast_concurrency.min(PREPARATION_CONCURRENCY);
-        authorize_then_dispatch(
-            transactions.len(),
-            self.broadcast_concurrency,
-            |index| async move {
-                if index % width != 0 {
-                    self.store.ensure_eoa_lock_owned().await?;
-                    return Ok(());
-                }
-                let end = (index + width).min(transactions.len());
+        // One slot here represents a whole group of immediately runnable
+        // RPCs. Do not authorize it until all its slots are free. In particular
+        // a later group cannot reuse a check made while its slot was occupied.
+        // A grant is bounded independently of the configured RPC concurrency.
+        let (groups, width) = dispatch::layout(self.broadcast_concurrency)
+            .ok_or_else(|| crate::recovery::eoa_required("Invalid broadcast concurrency"))?;
+        let ranges: Vec<_> = transactions.chunks(width).collect();
+        let results = authorize_then_dispatch(
+            ranges.len(),
+            groups,
+            |index| {
                 measure_eoa(
                     self.chain_id,
                     ExecutorOperation::DurableAuthorization,
-                    self.authorize_while_owned(crate::recovery::before_eoa_range(
-                        &transactions[index..end],
-                    )),
+                    self.authorize_while_owned(crate::recovery::before_eoa_range(ranges[index])),
                 )
-                .await
             },
-            |index| async move {
-                let borrowed = &transactions[index];
-                let sent = measure_eoa(self.chain_id, ExecutorOperation::RpcBroadcast, async {
-                    self.chain
-                        .provider()
-                        .send_tx_envelope(borrowed.signed_transaction.clone().into())
-                        .await
-                })
-                .await;
-                SubmissionResult::from_send_result(
-                    borrowed,
-                    sent,
-                    SendContext::InitialBroadcast,
-                    &self.chain,
+            |index| {
+                futures::future::join_all(
+                    ranges[index]
+                        .iter()
+                        .map(|borrowed| self.dispatch_wire(borrowed)),
                 )
             },
         )
-        .await
+        .await?;
+        Ok(results.into_iter().flatten().collect())
+    }
+
+    async fn dispatch_wire(&self, borrowed: &BorrowedTransaction) -> SubmissionResult {
+        let sent = measure_eoa(self.chain_id, ExecutorOperation::RpcBroadcast, async {
+            self.chain
+                .provider()
+                .send_tx_envelope(borrowed.signed_transaction.clone().into())
+                .await
+        })
+        .await;
+        SubmissionResult::from_send_result(
+            borrowed,
+            sent,
+            SendContext::InitialBroadcast,
+            &self.chain,
+        )
     }
 
     // ========== SEND FLOW ==========
@@ -486,8 +492,8 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 )
                 .await?;
 
-            // Authorization and RPC dispatch overlap; all durable/owner fences
-            // still precede the corresponding wire and all results stay ordered.
+            // Authorize ranges in order and preserve the order of the results,
+            // even if later RPCs finish before earlier ones.
             let submission_results = self
                 .dispatch_reserved_transactions(&cleaned_results)
                 .await?;

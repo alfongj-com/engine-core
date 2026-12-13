@@ -1470,3 +1470,47 @@ async fn first_auth_error_suppresses_ready_prefix_before_network_start() {
     .await
     .expect("immediately-ready failure cut must finish");
 }
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL; real Redis takeover while HTTP replies are held"]
+async fn new_owner_fences_the_next_group_while_the_current_group_drains() {
+    if !child("new_owner_fences_the_next_group_while_the_current_group_drains") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let mut fixture = Fixture::new(5, 2).await;
+        fixture.reserve_all().await;
+        let mut accepted = fixture.accepted.take().unwrap();
+        let mut sends = Box::pin(
+            fixture
+                .worker
+                .dispatch_reserved_transactions(&fixture.prepared),
+        );
+        let mut in_flight = Vec::new();
+        for _ in 0..2 {
+            tokio::select! {
+                sent = accepted.recv() => in_flight.push(sent.unwrap()),
+                _ = &mut sends => panic!("both responses are held"),
+            }
+        }
+        in_flight.sort();
+        assert_eq!(in_flight, [0, 1]);
+        assert_eq!(fixture.state.lock().unwrap().peak, 2);
+        fixture.retained(2).await;
+
+        let mut redis = fixture.worker.store.redis.clone();
+        let key = fixture.worker.store.eoa_lock_key_name();
+        let _: () = redis.set(&key, "new-owner").await.unwrap();
+        fixture.release_all();
+        assert!(sends.await.is_err());
+        assert!(accepted.try_recv().is_err());
+        assert_eq!(redis.get::<_, String>(&key).await.unwrap(), "new-owner");
+        // Only a test fixture can put the original identity back. Delivery
+        // failed, so Redis must retain the entire borrowed five-wire batch.
+        let _: () = redis.set(&key, "owner").await.unwrap();
+        fixture.retained(2).await;
+        fixture.cleanup().await;
+    })
+    .await
+    .expect("group must drain after a takeover");
+}

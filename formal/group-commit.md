@@ -47,10 +47,35 @@ single larger legal request runs alone. Kani checks the actual integer limits.
 The [mixed-phase test](../core/src/recovery/group_tests.rs) holds the owner
 at acknowledgement and inspects the two groups and their individual replies.
 
-The EVM producer authorizes at most 32 contiguous borrowed
-transactions per range. It checks wallet ownership before and after the range
-and at every later dispatch slot. A transport loss retains the entire signed
-reservation. No assumption is made that every authorized wire reached a node.
+## EoaDispatch
+
+[The EVM producer](../executors/src/eoa/worker/send.rs) reserves every signed
+transaction in Redis before starting. A slot represents a group of up to
+32 immediately runnable sends. The producer checks wallet ownership before
+and after the ordered journal grant. It obtains a new grant only once an
+entire slot is free. A group starts its RPCs concurrently. Completed outcomes
+remain ordered. Each later group must make its own ownership checks.
+
+[The layout proof](rust/src/lib.rs) imports [the production calculation](../executors/src/eoa/worker/dispatch.rs).
+For every supported RPC limit from 1 to 128, one to four groups fit under
+the limit. Width is 1–32. Rounding leaves fewer unused RPC slots than groups.
+A mutation that rounds width up must exceed the configured bound.
+
+[EoaDispatch.tla](tla/EoaDispatch.tla) uses two slots, two pairs of wires and
+a final singleton. Losing ownership after the last check cannot retract a
+send. A known authorization failure suppresses all unstarted groups and drains
+in-flight RPCs. Cancellation and errors retain the borrowed batch for exact
+recovery. The model checks effective authorizations, ordered release eligibility
+and the larger pending batch. It abstracts out the Redis owner checks for
+result projection and the HTTP transport. Faults skip the journal or owner
+check, oversubscribe slots, send after a known refusal or release partial work.
+Witnesses require overlap, drain after error, and full completion.
+
+[Real dispatch tests](../executors/src/eoa/worker/send_dispatch_tests.rs)
+hold HTTP responses, revoke ownership with two of five calls in progress and
+check all original bytes and the two durable authorizations. Releasing an
+RPC result only permits fenced Redis processing. An uncertain response
+retains the original nonce and signed identity.
 
 ## HealthSnapshot
 

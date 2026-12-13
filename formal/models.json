@@ -1162,5 +1162,65 @@
     "config": "JournalPacking_ordered.cfg",
     "expected": "invariant:NoConflictCut",
     "kind": "witness"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_skip.cfg",
+    "expected": "invariant:Durable",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_stale.cfg",
+    "expected": "invariant:Owned",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_late.cfg",
+    "expected": "invariant:Stopped",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_oversubscribe.cfg",
+    "expected": "invariant:Bound",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_partial.cfg",
+    "expected": "invariant:AllResults",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_forget.cfg",
+    "expected": "invariant:AllResults",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_drain.cfg",
+    "expected": "invariant:NoDrain",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_overlap.cfg",
+    "expected": "invariant:NoPipeline",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_success.cfg",
+    "expected": "invariant:NoFinish",
+    "kind": "witness"
   }
 ]

@@ -14,13 +14,15 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.68.0"
+DISPATCH = Path("executors/src/eoa/worker/dispatch.rs")
 FEES = Path("executors/src/eoa/worker/fee_math.rs")
 PROOFS = Path("formal/rust/src/lib.rs")
 POLICY = Path("core/src/recovery/policy.rs")
 ROUTING = Path("core/src/pools/routing.rs")
-INPUTS = [FEES, POLICY, ROUTING, PROOFS, Path("formal/rust/src/state_table.rs"),
+INPUTS = [DISPATCH, FEES, POLICY, ROUTING, PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
+    "dispatch_groups_respect_both_limits",
     "journal_decisions_match_exhaustive_table",
     "prior_unsigned_decisions_always_exclude_send",
     "journal_groups_never_overflow_their_limits",
@@ -118,6 +120,8 @@ def main():
         outcome["runs"].append(verify(ROOT / "formal/rust/Cargo.toml", output, "production",
                                       args.timeout, args.jobs))
         mutations = [
+            ("oversubscribe_dispatch", DISPATCH, "concurrency / groups", "concurrency.div_ceil(groups)",
+             "dispatch_groups_respect_both_limits", "dispatch concurrency"),
             ("removed_cap", FEES, "bumped.min(cap.unwrap_or(u128::MAX))", "bumped",
              "all_multipliers_respect_caps_and_priority", "new_fee <= fee_cap.unwrap_or(u128::MAX)"),
             ("wrapping_multiply", FEES, ".saturating_mul(multiplier)", ".wrapping_mul(multiplier)",
