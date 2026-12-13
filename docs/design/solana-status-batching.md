@@ -15,6 +15,7 @@ memo, signing, lease, durable attempt and receipt checks independent. Serialized
 transactions and retained attempts keep their original blockhash. Disabling
 status batching disables shared blockhash lookups as well.
 [Read isolation model and tests](../../formal/shared-reads.md)
+[Status batch model and provider assumptions](../../formal/shared-reads.md#statusfanout)
 
 ## Observed implementation and baseline
 

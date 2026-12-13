@@ -4,6 +4,8 @@
 models under different schedules and failures. [Kani](https://model-checking.github.io/kani/)
 checks the actual Rust rules for journal decisions, group limits, signer routing,
 recovery credits, nonce ranges, dispatch limits, finality and fee arithmetic. The
+[journal history proof](pools.md#history-invariant) checks that successful
+decisions cannot erase prior events or reopen execution. The
 [journal matrix tests](pools.md#journal-transition-tests) apply the reference
 decisions to actual SQLite and Redis. Other tests exercise signed transactions,
 HTTP and local chains.
@@ -13,6 +15,7 @@ HTTP and local chains.
 | Area | Properties | Evidence and limits |
 |---|---|---|
 | Concurrent RPC reads | Only overlapping calls share a result. Cancellation, late readers and errors stay scoped to their query. | [SharedRead](shared-reads.md) |
+| Solana status batches | Each poll retains its capacity and its response position through cancellation, errors and shutdown. | [StatusFanout](shared-reads.md#statusfanout) |
 | Pool assignment | One ID retains its request and signer across races, growth, crashes and retirement | [PoolAssignment and Rust routing](pools.md#poolassignment) |
 | Pool network | Explicit EVM endpoints, chain-ID checks, policy retention, startup, signed recovery and archived retries | [PoolNetwork](pools.md#poolnetwork) |
 | Execution authority | Full journal decision matrix, replay ownership across signers, unsigned rejection, exact dispatch, terminal attribution and conflict halt | [PooledExecution and production Rust](pools.md) |

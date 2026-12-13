@@ -1528,5 +1528,107 @@
     "config": "PoolNetwork_switch.cfg",
     "expected": "invariant:Network",
     "kind": "boundary"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_overflow.cfg",
+    "expected": "invariant:Bounded",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_inflight.cfg",
+    "expected": "invariant:Bounded",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_early.cfg",
+    "expected": "invariant:CapacityHeld",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_dedup.cfg",
+    "expected": "invariant:Accounted",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_compact.cfg",
+    "expected": "invariant:Position",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_envelope.cfg",
+    "expected": "invariant:Position",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_poison.cfg",
+    "expected": "invariant:Position",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_abort.cfg",
+    "expected": "invariant:Position",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_null.cfg",
+    "expected": "invariant:Position",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_promote.cfg",
+    "expected": "invariant:Position",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_detach.cfg",
+    "expected": "invariant:Accounted",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_stuck.cfg",
+    "expected": "liveness",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_full.cfg",
+    "expected": "invariant:NoOverlap",
+    "kind": "witness"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_duplicates.cfg",
+    "expected": "invariant:NoDuplicates",
+    "kind": "witness"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_survivor.cfg",
+    "expected": "invariant:NoSurvivor",
+    "kind": "witness"
+  },
+  {
+    "module": "StatusFanout",
+    "config": "StatusFanout_provider.cfg",
+    "expected": "invariant:Position",
+    "kind": "boundary"
   }
 ]

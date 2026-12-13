@@ -40,3 +40,34 @@ to sign, send, replace or settle. Rust tests exercise dropped futures and a
 real HTTP boundary, including 100 overlapping SDK calls, malformed data,
 cluster separation and disabled coalescing. The other [protocol models](README.md)
 cover authority, recovery and settlement separately.
+
+## StatusFanout
+
+A call to `getSignatureStatuses` returns one value per input position.
+Two workers looking up the same signature still have separate positions.
+[StatusFanout](tla/StatusFanout.tla) models one endpoint and four one-shot
+callers, two for a duplicate signature. Up to three logical polls can hold
+capacity. Up to two requests of two polls each may be in flight and reply in
+either order. The [Rust coordinator](../executors/src/solana_executor/status_batcher.rs)
+uses 256 permits, four requests, 32 positions per request and a 5 ms
+collection window.
+
+- Admission takes a permit. Cancelling a waiter leaves the permit with its
+  poll until pruning, reply or shutdown. Dispatch takes a FIFO prefix after
+  pruning closed receivers. It fixes the positions of the remaining callers.
+- A failed transport or malformed envelope fails the whole request. A bad
+  item fails only its position. In-flight cancellation cannot shift a
+  neighbor's result. An absent status stays absent and a provisional status
+  stays provisional. A reply grants no permission to settle.
+- The invariants account for every admitted poll and check capacity, distinct
+  membership and delivery. The completion property assumes weakly fair service
+  of this finite set, including an eventual response or timeout. Shutdown
+  resolves outstanding polls. Witnesses require full capacity with overlapping
+  requests, duplicate positions and a successful reply after peer cancellation.
+
+The model treats response fanout as one step. It omits the channel internals,
+timer and runtime scheduling, individual permit releases within the loop and
+the SDK parser. A deliberately reordered provider response breaks position
+correctness. An honest, ordered endpoint remains an assumption. See the
+[HTTP and cancellation tests](../executors/src/solana_executor/status_batcher_tests.rs)
+and [runtime behavior](../docs/design/solana-status-batching.md).

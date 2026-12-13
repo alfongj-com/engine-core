@@ -747,7 +747,8 @@
       "path": "executors/src/solana_executor/status_batcher.rs",
       "models": [
         "SolanaRecovery",
-        "SharedRead"
+        "SharedRead",
+        "StatusFanout"
       ],
       "sha256": "44ffa24a955e6e8429e86e7cfe8d96c95b6bc268c1567d6797017f32200190b3"
     },
@@ -755,7 +756,8 @@
       "path": "executors/src/solana_executor/status_batcher_tests.rs",
       "models": [
         "SolanaRecovery",
-        "SharedRead"
+        "SharedRead",
+        "StatusFanout"
       ],
       "sha256": "b9ed0562460a26fd1d3269f90bd4441ca45acb459c0a515530e8ca7ae27cbb78"
     },
