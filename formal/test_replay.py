@@ -1,5 +1,6 @@
 """Checks for the path reduction in the journal conformance runner."""
 import json
+from itertools import product
 import unittest
 
 import replay
@@ -10,6 +11,22 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_rotation_covers_all_stopped_histories_and_rosters(self):
+        rows = json.loads((replay.HERE / "rotation-observations.json").read_text())
+        self.assertEqual(225, replay.check_rotation(rows + rows))
+        expected = []
+        for a, b, x, y in product(range(5), range(5), range(3), range(3)):
+            live = {a, b} & {1, 2}
+            installed = {i for i, mode in enumerate((x, y), 1) if mode}
+            expected.append([a, b, x, y, int(live <= installed)])
+        self.assertEqual(expected, rows)
+        with self.assertRaises(RuntimeError):
+            replay.check_rotation(rows[1:])
+        # Only one of two requests sharing the retired key is archived.
+        rows[rows.index([3, 1, 0, 2, 0])][-1] = 1
+        with self.assertRaises(RuntimeError):
+            replay.check_rotation(rows)
+
     def test_race_binds_replies_to_the_winning_row(self):
         source = vertex("ready")
         rejected = vertex("rejected")

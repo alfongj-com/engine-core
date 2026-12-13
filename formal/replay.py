@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay journal, receipt and public status observations through the Rust implementation."""
+"""Replay journal, restart, receipt and public status observations in Rust."""
 from collections import defaultdict, deque
 from itertools import combinations
 import hashlib
@@ -35,6 +35,9 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/pool-status-observations.json", "server/src/http/routes/pools/status_observations.rs",
           "server/src/http/routes/pools/status.rs", "server/src/http/routes/pools.rs",
           "server/src/http/extractors.rs", "core/src/recovery/inventory.rs",
+          "formal/tla/PoolRotation.tla", "formal/tla/PoolRotation.cfg",
+          "formal/PoolRotationObservations.tla", "formal/rotation-observations.json",
+          "core/src/recovery/rotation_observations.rs", "core/src/pools/file.rs",
           "scripts/local_redis_tests.py", "formal/source-map.json", "Cargo.lock")
 
 
@@ -90,6 +93,25 @@ DEPTH_POLL_STATES = 98
 
 def check_depth(rows):
     return check_projection(rows, "DepthPoll", "depth-observations.json", 73)
+
+
+ROTATION_STATES = 37_062
+
+
+def check_rotation(rows):
+    return check_projection(rows, "PoolRotation", "rotation-observations.json", 225)
+
+
+def replay_rotation(directory, binary):
+    count = check_rotation(observe(directory, "PoolRotation", "PoolRotationObservations", ROTATION_STATES))
+    os.environ["ENGINE_TLC_ROTATION"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "engine-core", "--lib",
+         "recovery::rotation_observations::projected_restarts", "--", "--exact", "--ignored"]
+    ])
+    if (directory / "restarts").read_text() != f"{count} {count}":
+        raise RuntimeError("Rust did not confirm every EVM and Solana restart decision")
+    return count
 
 
 POOL_STATUS_STATES = 3832
@@ -259,6 +281,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
+        restarts = replay_rotation(directory, binary)
+        print(f"{restarts} restart decisions matched for each family", flush=True)
         replies = replay_pool_status(directory, binary)
         print(f"{replies} public pool replies matched through HTTP, Redis and SQLite", flush=True)
         polls, depth = replay_polls(directory, binary)
@@ -290,6 +314,8 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
+                  rotation={"model": "PoolRotation", "states": ROTATION_STATES,
+                            "observations": restarts, "executions": restarts * 2},
                   pool_status={"model": "PoolStatus", "states": POOL_STATUS_STATES, "observations": replies},
                   solana={"model": "SolanaRecovery", "config": "SolanaRecoveryRounds",
                           "states": SOLANA_ROUND_STATES, "observations": rounds},

@@ -156,6 +156,26 @@ checks activation against real journal rows. Manual replacement files may
 omit a retired key directly. Only the CLI requires the prior draining step.
 The independent startup check protects live pins in either case.
 
+### Replay signer rotation
+
+The [observer](PoolRotationObservations.tla) asks whether the real
+`Start` action is enabled before each offline edit. This includes rosters
+that cannot start. Each ID has five possibilities (unused, live on either
+key or archived on either key). Each proposed key can be absent, draining
+or eligible. That gives [225 distinct decisions](rotation-observations.json)
+across the 37,062 states of the positive model. Of these decisions,
+173 allow startup and 52 require the original signer to be restored.
+
+[Replay](replay.py) regenerates those decisions. The [Rust test](../core/src/recovery/rotation_observations.rs)
+creates each two-ID history for each family, reopens its SQLite journal
+against a disposable Redis and loads nine private candidate files.
+An absent key is installed under another pool name. An unrelated signer
+of the other family keeps both pools valid. The test compares every
+startup check to TLC and verifies both admission records stay unchanged.
+An archived ID is represented by a permanent preparation failure. The
+replay covers configuration checks only. See the [restart drill](../LOCAL_TESTING.md#restart-and-rebuild-checks)
+for process restarts with signed transfers.
+
 ## PoolNetwork
 
 [PoolNetwork.tla](tla/PoolNetwork.tla) follows one pooled EVM intent with

@@ -1806,6 +1806,9 @@ mod state_table;
 mod transition_tests;
 
 #[cfg(test)]
+mod rotation_observations;
+
+#[cfg(test)]
 #[path = "recovery/tests.rs"]
 mod tests;
 

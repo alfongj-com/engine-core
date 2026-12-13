@@ -46,7 +46,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "943ce5c22a03cb681fab45f1dd18a4b7a64370c0fcaea0ba9206ba9c6c4e2d05",
+      "sha256": "90019b34de358c96a5a927057e276f60f927ff8eb2dcde42e913bfcbdd2f6f28",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -66,7 +66,8 @@
         "JournalLanes",
         "JournalPeers",
         "UserOpSend",
-        "UserOpReceipt"
+        "UserOpReceipt",
+        "PoolRotation"
       ]
     },
     {
@@ -1569,6 +1570,13 @@
       "sha256": "aa11378dfcda6fc5191350440b635b905584ac6e287399a2d53280d450e27fde",
       "models": [
         "ReceiptProbe"
+      ]
+    },
+    {
+      "path": "core/src/recovery/rotation_observations.rs",
+      "sha256": "060724115b74c01e78289334da90677533f532096b793e3ec302595cb6ac04e6",
+      "models": [
+        "PoolRotation"
       ]
     }
   ],
