@@ -56,8 +56,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: RPC spending guard and load generator tests
-        run: node --test scripts/rpc/budget-gateway.test.mjs scripts/rpc/load-probe.test.mjs
+      - name: RPC guard, load generator and pool client example tests
+        run: node --test scripts/rpc/budget-gateway.test.mjs scripts/rpc/load-probe.test.mjs examples/submit-pool.test.mjs
       - name: Local EOA custody guards (offline)
         run: python3 -m unittest discover -s scripts -p 'test_local_eoa*.py' -v
       - name: Pool assignment, isolation and measurement guards (offline)
