@@ -173,6 +173,20 @@ class PathTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             replay.action(source, vertex("unrecognized"))
 
+    def test_fanout_requires_cancelled_neighbors_and_duplicate_positions(self):
+        rows = json.loads((replay.HERE / "fanout-observations.json").read_text())
+        self.assertEqual(216, replay.check_fanout(rows + rows))
+        with self.assertRaises(RuntimeError):
+            replay.check_fanout(rows[1:])
+        for fault, value in [([3, 4, 3, 1, 5], 4),  # shift after cancellation
+                             ([2, 1, 2, 3, 2], 3),  # erase malformed duplicate
+                             ([1, 4, 0, 2, 2], 4)]:  # invent absence
+            row = rows[rows.index(fault)]
+            row[-1] = value
+            with self.assertRaises(RuntimeError):
+                replay.check_fanout(rows)
+            row[-1] = fault[-1]
+
     def test_status_requires_visibility_and_original_receipt_winner(self):
         rows = json.loads((replay.HERE / "pool-status-observations.json").read_text())
         self.assertEqual(64, replay.check_pool_status(rows + rows))

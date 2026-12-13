@@ -851,7 +851,7 @@
         "SharedRead",
         "StatusFanout"
       ],
-      "sha256": "b9ed0562460a26fd1d3269f90bd4441ca45acb459c0a515530e8ca7ae27cbb78"
+      "sha256": "3efcde79b7e70bb163cca0dc9c201c4e76ac4535d0d848ee70f7b5cbcc6f76b8"
     },
     {
       "path": "server/src/http/error.rs",
@@ -1757,6 +1757,13 @@
       "models": [
         "EoaWake",
         "EoaClaim"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/fanout_observations.rs",
+      "sha256": "c80bc75aebe8b7a0c0a29dca55a21beff52ca120cd52cbf50b09c7b2a3a90749",
+      "models": [
+        "StatusFanout"
       ]
     }
   ],

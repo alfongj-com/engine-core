@@ -8,6 +8,9 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
+#[path = "fanout_observations.rs"]
+mod observations;
+
 const SECRET: &str = "BATCH_RPC_SECRET_SENTINEL";
 
 struct Exchange {

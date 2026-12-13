@@ -71,3 +71,24 @@ the SDK parser. A deliberately reordered provider response breaks position
 correctness. An honest, ordered endpoint remains an assumption. See the
 [HTTP and cancellation tests](../executors/src/solana_executor/status_batcher_tests.rs)
 and [runtime behavior](../docs/design/solana-status-batching.md).
+
+### Replay response positions
+
+[`formal/replay.py`](replay.py) extracts every distinct request and reply
+from the positive model. [The observer](StatusFanoutObservations.tla)
+records the two caller IDs, the damaged position or envelope, and each
+receiver's fate. A missing second position is different from a cancelled
+call, an error and a valid absent status. The [216 reviewed rows](fanout-observations.json)
+include each order of the two callers that share a signature.
+
+A [Rust test](../executors/src/solana_executor/fanout_observations.rs)
+enqueues each row on the running coordinator and waits for the outbound
+HTTP request before cancelling the specified listeners. It compares every
+live reply, verifies that held capacity returns and checks the request count.
+Each row runs alone, at the outer edges of a 32-signature request and in
+the middle of another full request. The three layouts exercise a short reply,
+an RPC rejection and a missing context for envelope errors. Item errors use
+a malformed entry, a slot beyond the context and conflicting outcome fields.
+That covers 648 HTTP requests and 14,232 positions, including ordinary
+neighboring polls. This projection starts after dispatch. Overlapping
+requests and cancellation before dispatch have separate tests.

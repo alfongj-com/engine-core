@@ -58,6 +58,11 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "executors/src/eoa/worker/dispatch_observations.rs", "executors/src/eoa/worker/dispatch.rs",
           "executors/src/eoa/worker/send_dispatch_tests.rs", "executors/src/eoa/worker/send.rs",
           "executors/src/eoa/worker/error.rs",
+          "formal/tla/StatusFanout.tla", "formal/tla/StatusFanout.cfg",
+          "formal/StatusFanoutObservations.tla", "formal/fanout-observations.json",
+          "executors/src/solana_executor/status_batcher.rs", "executors/src/solana_executor/rpc_cache.rs",
+          "executors/src/solana_executor/status_batcher_tests.rs",
+          "executors/src/solana_executor/fanout_observations.rs",
           "formal/tla/EoaWake.tla", "formal/tla/EoaWake.cfg",
           "formal/EoaWakeObservations.tla", "formal/wake-observations.json",
           "executors/src/eoa/store/wake_observations.rs", "executors/src/eoa/store/admission.rs",
@@ -233,6 +238,28 @@ def replay_dispatch(directory, binary):
     if (directory / "dispatch").read_text() != "550 2430 1940":
         raise RuntimeError("Rust did not confirm every EOA send and receipt set")
     return count
+
+
+FANOUT_STATES = 2814
+
+
+def check_fanout(rows):
+    return check_projection(rows, "StatusFanout", "fanout-observations.json", 216)
+
+
+def replay_fanout(directory):
+    rows = observe(directory, "StatusFanout", "StatusFanoutObservations", FANOUT_STATES)
+    count = check_fanout(rows)
+    target = directory / "fanout"
+    target.unlink(missing_ok=True)
+    subprocess.run(["cargo", "test", "--locked", "-p", "engine-executors", "--lib",
+                    "solana_executor::status_batcher::tests::observations::projected_responses",
+                    "--", "--exact"], check=True, cwd=ROOT,
+                   env=dict(os.environ, ENGINE_TLC_FANOUT=str(directory)))
+    if target.read_text() != "648 14232":
+        raise RuntimeError("Rust did not confirm every Solana status position")
+    return dict(model="StatusFanout", states=FANOUT_STATES, observations=count,
+                executions=648, positions=14232)
 
 
 WAKE_STATES = 605
@@ -470,6 +497,8 @@ def main():
         print(f"{leases} lease decisions matched Redis across worker generations", flush=True)
         sent = replay_dispatch(directory, binary)
         print(f"{sent} EOA dispatch projections matched through HTTP and both stores", flush=True)
+        fanout = replay_fanout(directory)
+        print(f"{fanout['positions']} Solana status positions matched over HTTP", flush=True)
         wake = replay_wake(directory, binary)
         print(f"{wake['executions']} wallet admissions matched Redis", flush=True)
         hydrated = replay_hydration(directory, binary)
@@ -509,7 +538,7 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
-                  checkpoints=fences, deadlines=deadlines, lanes=lanes, wake=wake,
+                  checkpoints=fences, deadlines=deadlines, lanes=lanes, wake=wake, fanout=fanout,
                   generation={"model": "WorkerGeneration", "states": GENERATION_STATES,
                               "observations": leases, "replaced": 7},
                   dispatch={"model": "EoaDispatch", "states": DISPATCH_STATES, "observations": sent,
