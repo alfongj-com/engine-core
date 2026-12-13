@@ -85,6 +85,12 @@
   },
   {
     "module": "SolanaRecovery",
+    "config": "SolanaRecoveryRounds.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "SolanaRecovery",
     "config": "SolanaRecoveryLimit20.cfg",
     "expected": "pass",
     "kind": "positive"

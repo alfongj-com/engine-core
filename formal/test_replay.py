@@ -10,6 +10,17 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_rounds_require_all_observations_and_exact_budget_transitions(self):
+        rows = json.loads((replay.HERE / "solana-observations.json").read_text())
+        self.assertEqual(32, replay.check_rounds(rows + rows))
+        final = next(r for r in rows if r[0] == 1 and r[2:5] == ["Absent", "Success", "Proof"])
+        self.assertEqual(2, final[5])
+        with self.assertRaises(RuntimeError):
+            replay.check_rounds([r for r in rows if r != final])
+        final[5] += 1
+        with self.assertRaises(RuntimeError):
+            replay.check_rounds(rows)
+
     def test_poll_capture_rejects_omission_and_changed_outcome_despite_same_size(self):
         rows = json.loads((replay.HERE / "finality-observations.json").read_text())
         self.assertEqual(13, replay.check_polls(rows + rows))

@@ -395,7 +395,7 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "fff716ba84fbfba8885b0e07ce79c9e18b701f77ee3b8d5f5bda53c518cebe50",
+      "sha256": "0b38f0c888798b9de0b5b4fd9c2184f31cd55ca6fb6d9009c4b57cf88ae813f8",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -1388,6 +1388,13 @@
       "models": [
         "QueueLease",
         "QueueDeadline"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/observations.rs",
+      "sha256": "5f3b555c9f0be2a6b936eb70cd2341d2160762e39f5efa6c5d8d66a21ab8a6b2",
+      "models": [
+        "SolanaRecovery"
       ]
     }
   ],

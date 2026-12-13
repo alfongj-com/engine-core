@@ -12,8 +12,10 @@ decisions to actual SQLite and Redis. [Model replay](pools.md#replay-the-journal
 also exercises every distinct durable change in the two-intent pool model
 through the Rust journal. [Receipt replay](finality.md#replay-finalized-receipts)
 feeds every distinct completed poll in the finalized EVM model through the
-production confirmation worker. Other tests exercise signed transactions,
-HTTP and local chains.
+production confirmation worker. [Solana replay](solana.md#replay-reconciliation-rounds)
+checks the last two reconciliation and broadcast credits, including a second
+history query after expiry. Other tests exercise signed transactions, HTTP
+and local chains.
 
 ## What is checked
 

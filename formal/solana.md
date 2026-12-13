@@ -17,7 +17,7 @@ The ledger and Engine's knowledge are separate. `Execute` and `Finalize` change 
 | `Claim`, `ExpireQueueLease`, `CommitTerminal` | [TWMQ queue claims/completion](../twmq/src/lib.rs), [isolated WATCH/EXEC lease check](../twmq/src/transaction.rs) |
 | `Lock`, `LoadAttempt`, `Persist`, `ExpireStorageLease` | [Storage token checks, SET NX, persistent attempts](../executors/src/solana_executor/storage.rs) |
 | `PrepareSend`, `Send` | [`broadcast_attempt`](../executors/src/solana_executor/worker.rs): durable broadcast counter, signature/blockhash/wire verification, `maxRetries=0` |
-| `Observe`, `Decide`, `Validity` | [Worker](../executors/src/solana_executor/worker.rs) functions `execute_claim` and `reconcile_status`, with [Rust proofs](finality.md#production-decisions) for history, commitment, receipt matching, expiry, second history read |
+| `BeginCheck`, `Observe`, `Decide`, `Validity` | [Worker](../executors/src/solana_executor/worker.rs) functions `reconcile_existing_attempt` and `reconcile_status`, with [Rust proofs](finality.md#production-decisions) for history, commitment, receipt matching, expiry, second history read |
 | `ReleaseForCommit`, `CommitTerminal` | Worker `process`, `on_success`, `on_fail`: storage release before fenced queue completion; cleanup and terminal admission update in that commit |
 | `Park`, `Cancel`, `Resume` | Retain unknown attempts and active admission protection; explicit lock-protected `resume_reconciliation` resets read allowance without changing wire identity or lifetime send allowance |
 
@@ -72,12 +72,13 @@ the journal's broadcast decision and a live lock for each dispatch.
 
 ## Configurations and expected outcomes
 
-The main configuration uses two workers, two possible signed identities, three lease generations, broadcast/history allowances of two, and four possible dispatches. The budget configuration uses four lease generations and one broadcast/check allowance so parking, explicit resume, and retained send limits fit within the finite search. A separate configuration checks the **actual 20-broadcast limit**, with one stable worker/identity, 22 lease generations, 21 history checks, and room for 21 dispatches. Its reachability witness must reach the twentieth dispatch; the safety run must still forbid a twenty-first reservation. That targeted limit check disables crashes, lease expiry, cancellation and operator resume (`ExploreInterruptions=FALSE`); the smaller models exhaustively explore those interruptions. The production read limit of 500 remains abstracted. These finite checks do not prove arbitrary worker counts or unbounded executions.
+The main configuration uses two workers, two possible signed identities, three lease generations, two broadcasts, two reconciliation rounds, and four possible dispatches. The budget configuration uses four lease generations and one broadcast and one reconciliation round so parking, explicit resume, and retained send limits fit within the finite search. A separate configuration checks the **actual 20-broadcast limit**, with one stable worker/identity, 22 lease generations, 21 reconciliation rounds, and room for 21 dispatches. Its reachability witness must reach the twentieth dispatch; the safety run must still forbid a twenty-first reservation. That targeted limit check disables crashes, lease expiry, cancellation and operator resume (`ExploreInterruptions=FALSE`); the smaller models exhaustively explore those interruptions. The production read limit of 500 remains abstracted. These finite checks do not prove arbitrary worker counts or unbounded executions.
 
 | Configuration | Expected result |
 | --- | --- |
 | [`SolanaRecovery.cfg`](tla/SolanaRecovery.cfg) | All invariants pass |
 | [`SolanaRecoveryBudget.cfg`](tla/SolanaRecoveryBudget.cfg) | All invariants pass with smaller allowances and more lease generations |
+| [`SolanaRecoveryRounds.cfg`](tla/SolanaRecoveryRounds.cfg) | Stable owner, two reconciliation rounds and two sends, plus an exhausted claim for the worker replay |
 | [`SolanaRecoveryLimit20.cfg`](tla/SolanaRecoveryLimit20.cfg) | All invariants pass at the production broadcast limit |
 | [`SolanaRecoveryLimit20Witness.cfg`](tla/SolanaRecoveryLimit20Witness.cfg) | `BroadcastLimitWitnessNotReached` fails, proving the twentieth dispatch is reachable; this is a coverage witness, not a safety defect |
 | [`SolanaRecoveryRefreshFault.cfg`](tla/SolanaRecoveryRefreshFault.cfg) | `AtMostOneEffect` fails: old identity executes, expires, history is absent, refreshed identity executes again |
@@ -87,7 +88,10 @@ The main configuration uses two workers, two possible signed identities, three l
 | [`SolanaRecoveryRedisBoundary.cfg`](tla/SolanaRecoveryRedisBoundary.cfg) | `UnresolvedEvidenceRetained` fails when Redis loses a submitted attempt |
 | [`SolanaRecoveryReorgBoundary.cfg`](tla/SolanaRecoveryReorgBoundary.cfg) | `TerminalHasChainProof` fails if assumed-final state can be reversed |
 
-Local TLC runs completed the main state graph (686,724 distinct states, depth 37), the budget graph (1,000,540 states, depth 39), and the production send-limit graph (102,029 states, depth 197). These counts describe the explicit configurations, not lines of Rust verified. An exploratory 20-send search with all interruptions was stopped before completion and is not counted as a pass.
+See `formal/results/report.json` after a run for state counts with the
+current model. Each round spends its check before the first history request.
+The send-limit case explores a stable worker. The smaller, separate cases
+include interruptions.
 
 The three fault configurations intentionally select the named invariant: the refresh mutant is allowed to progress beyond identity change so TLC demonstrates a **second actual effect**, rather than stopping at the earlier signature change. Expected-negative boundary configurations document assumptions, not newly discovered implementation failures. A parser error, timeout, arbitrary invariant failure, or incomplete state search is not an expected pass.
 
@@ -100,6 +104,39 @@ java -XX:+UseParallelGC -Xmx2g -cp "$TLA_JAR" tlc2.TLC \
 ```
 
 Substitute each configuration above; negative runs must identify its exact expected invariant. `CHECK_DEADLOCK FALSE` is deliberate: finite resource exhaustion and terminal/parked states are allowed, and the specification includes stuttering. It does not disable invariant checking.
+
+## Replay reconciliation rounds
+
+Run `python3 formal/replay.py` from the repository root. TLC checks the
+[stable-owner configuration](tla/SolanaRecoveryRounds.cfg) and a
+[transition observer](SolanaObservations.tla) records completed rounds.
+From 683 reachable states, there are 32 distinct combinations of starting
+counters, ordered observations, next phase and ending counters. The runner
+compares the full set to [the reviewed cases](solana-observations.json).
+The model can see a transaction finalize, fail, remain provisional, or
+disappear from history between polls.
+
+The [Rust test](../executors/src/solana_executor/observations.rs) replays
+each row with a signed wire, a real Redis attempt, the production
+reconciliation code and a loopback JSON-RPC server. It maps the last two
+modeled credits to the last two production credits in each budget. The
+server inspects Redis before replying to every request, so saving a
+reservation only after the network response would fail the test. The
+replay checks the history flag, signature, slot and successful or failed
+outcome, finalized validity reads, exact retransmitted bytes, remaining
+credits and retention until queue completion.
+
+A missing signature followed by finalized expiry needs a second history
+read. That read belongs to the same round. Even the final check can
+corroborate a late success or failure. Two missing replies leave the
+attempt parked. A later claim with an exhausted budget makes no RPC.
+
+This replay starts with a retained, nonterminal attempt. It isolates
+reconciliation under a stable lock, with no competing workers, elapsed
+send-spacing restriction or journal. [Journal replay](pools.md#replay-the-journal),
+[restoration checks](retained-solana.md) and [lease tests](queue.md) cover
+separate boundaries. The observer does not prove their composition,
+arbitrary provider behavior or validator consensus.
 
 ## Assumptions and exclusions
 

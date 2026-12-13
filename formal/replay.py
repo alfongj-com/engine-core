@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay PooledExecution and Finality against Rust, SQLite and private Redis."""
+"""Replay journal transitions, EVM polls and Solana reconciliation rounds against Rust."""
 from collections import defaultdict, deque
 import hashlib
 import json
@@ -25,6 +25,9 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/tla/Finality.tla", "formal/tla/Finality.cfg", "formal/FinalityObservations.tla",
           "formal/finality-observations.json", "executors/src/finality_observations.rs",
           "executors/src/finality_tests.rs",
+          "formal/tla/SolanaRecovery.tla", "formal/tla/SolanaRecoveryRounds.cfg",
+          "formal/SolanaObservations.tla", "formal/solana-observations.json",
+          "executors/src/solana_executor/observations.rs", "executors/src/solana_executor/recovery_tests.rs",
           "scripts/local_redis_tests.py", "formal/source-map.json", "Cargo.lock")
 
 
@@ -33,11 +36,11 @@ def inputs():
     return {name: check.sha256(ROOT / name) for name in INPUTS}
 
 
-def observe(directory, model, observer, expected_states):
+def observe(directory, model, observer, expected_states, config=None):
     """Instrument the real positive config without maintaining a second copy of its rules."""
     shutil.copy(HERE / f"tla/{model}.tla", directory)
     shutil.copy(HERE / f"{observer}.tla", directory)
-    cfg = (HERE / f"tla/{model}.cfg").read_text()
+    cfg = (HERE / f"tla/{config or model}.cfg").read_text()
     (directory / f"{observer}.cfg").write_text(cfg + "\nPROPERTY Capture\n")
     emitted = directory / f"{observer}.log"
     command = [os.environ.get("JAVA", "java"), "-XX:+UseParallelGC", "-Xmx1g",
@@ -84,6 +87,31 @@ def replay_polls(directory, binary):
     return count
 
 
+SOLANA_ROUND_STATES = 683
+
+
+def check_rounds(rows):
+    actual = sorted(set(map(tuple, rows)))
+    expected = json.loads((HERE / "solana-observations.json").read_text())
+    if len(actual) != 32 or list(map(list, actual)) != expected:
+        raise RuntimeError(f"Review the changed SolanaRecovery projection: {actual}")
+    return len(actual)
+
+
+def replay_rounds(directory, binary):
+    count = check_rounds(observe(directory, "SolanaRecovery", "SolanaObservations",
+                                 SOLANA_ROUND_STATES, "SolanaRecoveryRounds"))
+    os.environ["ENGINE_TLC_ROUND_RESULTS"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "engine-executors", "--lib",
+         "solana_executor::worker::recovery_tests::observations::projected_rounds",
+         "--", "--exact", "--ignored"]
+    ])
+    if (directory / "rounds").read_text() != str(count):
+        raise RuntimeError("Rust did not confirm every Solana reconciliation round")
+    return count
+
+
 def paths(edges):
     """Reach each source by a shortest projected path, then exercise each outgoing edge."""
     graph = defaultdict(list)
@@ -122,6 +150,8 @@ def main():
         directory = Path(tmp)
         polls = replay_polls(directory, binary)
         print(f"{polls} finality observations matched in both stores", flush=True)
+        rounds = replay_rounds(directory, binary)
+        print(f"{rounds} Solana reconciliation rounds matched in the worker and Redis", flush=True)
         edges = capture(directory)
         states = {state for edge in edges for state in edge}
         digest = hashlib.sha256(json.dumps(sorted(edges)).encode()).hexdigest()
@@ -145,6 +175,8 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   projection_sha256=digest, source_sha256=sources, passed=True,
+                  solana={"model": "SolanaRecovery", "config": "SolanaRecoveryRounds",
+                          "states": SOLANA_ROUND_STATES, "observations": rounds},
                   finality={"model": "Finality", "states": 752, "observations": polls})
     report.parent.mkdir(exist_ok=True)
     report.write_text(json.dumps(result, indent=2) + "\n")

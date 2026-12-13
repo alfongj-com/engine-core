@@ -240,6 +240,21 @@ async fn rpc_with_timeout(
     Arc<Mutex<Vec<Value>>>,
     tokio::task::JoinHandle<()>,
 ) {
+    rpc_script(replies, timeout, None).await
+}
+
+#[path = "observations.rs"]
+mod observations;
+
+async fn rpc_script(
+    replies: Vec<Reply>,
+    timeout: Duration,
+    probe: Option<Arc<observations::Probe>>,
+) -> (
+    RpcClient,
+    Arc<Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
         "http://{}/secret-path?apiKey=RPC_SECRET_SENTINEL",
@@ -280,6 +295,9 @@ async fn rpc_with_timeout(
             assert_eq!(request["method"], reply.method);
             if reply.method == "getSignatureStatuses" {
                 assert_eq!(request["params"][1]["searchTransactionHistory"], true);
+            }
+            if let Some(probe) = &probe {
+                probe.verify(&request).await;
             }
             requests.lock().unwrap().push(request.clone());
             if let Some(mut body) = reply.body {
