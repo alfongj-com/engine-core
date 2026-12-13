@@ -3,7 +3,8 @@
 set -euo pipefail
 umask 077
 scratch="$(mktemp -d)"
-export COMPOSE_PROJECT_NAME="engine-check-$(openssl rand -hex 12)"
+COMPOSE_PROJECT_NAME="engine-check-$(openssl rand -hex 12)"
+export COMPOSE_PROJECT_NAME
 export ENGINE_ENV_FILE="$scratch/engine.env"
 export ENGINE_HOST_PORT=18609
 export COMPOSE_FILE="$PWD/compose.yaml"

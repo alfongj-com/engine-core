@@ -148,7 +148,10 @@ jobs:
       - name: Create manifest list and push
         working-directory: /tmp/digests
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+          set -euo pipefail
+          tag_args="$(jq -er '.tags[] | "--tag=" + .' <<< "$DOCKER_METADATA_OUTPUT_JSON")"
+          mapfile -t tags <<< "$tag_args"
+          docker buildx imagetools create "${tags[@]}" \
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:nightly-amd64 \
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:nightly-arm64
 
