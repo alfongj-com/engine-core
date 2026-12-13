@@ -174,8 +174,12 @@ fn check_claim(journal: Option<u8>, terminal: bool, key: Option<u64>, attempt: O
                 && settled == (durable && terminal),
             "preserve the claimed wire and finality"
         ),
-        Some(Prepare(_)) => assert!(ready),
-        None => assert!(conflict),
+        Some(Prepare(_)) => {
+            assert!(ready);
+        }
+        None => {
+            assert!(conflict);
+        }
     }
 }
 
@@ -454,7 +458,9 @@ mod proofs {
     fn dispatch_groups_respect_both_limits() {
         let limit: usize = kani::any();
         match dispatch::layout(limit) {
-            None => assert!(limit == 0 || limit > 128),
+            None => {
+                assert!(limit == 0 || limit > 128);
+            }
             Some((groups, width)) => {
                 assert!((1..=128).contains(&limit));
                 assert!((1..=4).contains(&groups));
@@ -605,8 +611,12 @@ mod proofs {
                 assert!(retry_after_ms > 0 && retry_after_ms <= 2000);
                 assert!(retry_after_ms + now.saturating_sub(previous) == 2000);
             }
-            Some(Exhausted) => assert!(count == 20),
-            None => assert!(!valid),
+            Some(Exhausted) => {
+                assert!(count == 20);
+            }
+            None => {
+                assert!(!valid);
+            }
         }
     }
 
