@@ -2,7 +2,34 @@
 
 ## Scope and code connection
 
-`executors/src/eoa/worker/transaction.rs` calls the dependency-free [fee_math.rs](../executors/src/eoa/worker/fee_math.rs). The [Kani harness](rust/src/lib.rs) imports that exact production file with `#[path]`; it does not maintain a second implementation as its verification target. The extraction preserves the existing arithmetic and transaction behavior.
+[Transaction construction](../executors/src/eoa/worker/transaction.rs)
+and [signed-wire validation](../executors/src/recovery.rs) use the same
+[fee rules](../executors/src/eoa/worker/fee_math.rs). The [Kani harness](rust/src/lib.rs)
+imports that production file directly. Five proofs check arithmetic and
+one checks the decision on the signed fields.
+
+## Signed transaction checks
+
+The signed transaction must carry the exact gas limit when supplied. A
+legacy gas price ceiling requires legacy pricing. Either dynamic fee ceiling
+requires a dynamic transaction and limits its corresponding fee. With no
+price limits, both forms are possible. In every mode a dynamic priority fee
+must fit under the signed total fee.
+
+Kani checks acceptance and rejection for every `u64` gas limit and every
+`u128` price and tip, including absent fields. The proof also checks the
+mapping from the fee policy to the two ceilings used by replacements.
+Separate mutations loosen the gas, price, priority, pricing mode and
+ordering guards. Every one must trigger its designated assertion.
+
+[Signed cases](../executors/src/recovery_tests.rs) exercise the adapter from
+the request and Alloy transaction to those fields. A [recovery regression](../executors/src/eoa/worker/send_dispatch_tests.rs)
+presents a correctly signed but overpriced transaction with a matching
+receipt. The whole grant must fail without recording attempts, sending
+another wire or queuing a notification. Signature recovery, fee estimation,
+the transaction decoder and the adapter are outside the arithmetic proof.
+
+## Replacement arithmetic
 
 The specification is `min(cap, 2^128−1, floor(value × multiplier / 100))`, with multiplication over natural numbers and absent caps interpreted as `2^128−1`. Dynamic priority fees are additionally limited to the resulting total fee. The current stalled-recovery caller uses multiplier **120**.
 
@@ -13,7 +40,7 @@ The specification is `min(cap, 2^128−1, floor(value × multiplier / 100))`, wi
 | Both dynamic fees do not decrease | Multiplier 120; old priority ≤ old total and each cap ≥ its corresponding old value |
 | Exact floor, saturation and cap | Multiplier 120; every `u128` input and optional cap, through the two compositional proofs below |
 
-The five proof harnesses include all automatically generated arithmetic safety checks. They contain no loops requiring a chosen application unwind bound and no stubs or unchecked proof contracts.
+The six proof harnesses include all automatically generated arithmetic safety checks. They contain no loops requiring a chosen application unwind bound and no stubs or unchecked proof contracts.
 
 ## Exact arithmetic argument
 
@@ -35,11 +62,15 @@ python3 formal/rust/check.py --output-dir formal/rust/results
 ```
 
 The [runner](rust/check.py) pins the verifier and checks the full harness
-inventory, including all five fee proofs. It records source hashes, commands,
+inventory, including all six fee proofs. It records source hashes, commands,
 checks and timings. It defaults to three parallel harnesses with a 300-second
 timeout per harness. Generated logs, results and build products are ignored.
 
-Two negative controls mutate temporary copies of the **production** module: remove the cap, and replace saturating multiplication with wrapping multiplication. They must produce the specific cap and nondecrease assertion failures. Installation errors, compilation errors, timeouts, missing JSON and unrelated failures are rejected. The working production file is never mutated by the runner.
+Two arithmetic controls remove a cap and replace saturating multiplication
+with wrapping multiplication. They must fail the cap and nondecrease
+assertions respectively. Like the six signed-field controls, these run on
+temporary copies. Compilation errors, timeouts, missing results and unrelated
+failures cannot satisfy the runner.
 
 ## Limits and tool choice
 

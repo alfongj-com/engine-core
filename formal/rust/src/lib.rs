@@ -791,6 +791,42 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn signed_eoa_fees_and_gas_match_every_admitted_ceiling() {
+        use fee_math::Limits;
+        let gas: u64 = kani::any();
+        let requested: Option<u64> = kani::any();
+        let (price, total, priority): (u128, Option<u128>, Option<u128>) = kani::any();
+        let (fee, tip): (u128, Option<u128>) = kani::any();
+        let exact = requested.unwrap_or(gas) == gas;
+        let ordered = tip.unwrap_or(0) <= fee;
+        assert!(
+            Limits::Auto.allows(requested, gas, fee, tip) == (exact && ordered),
+            "automatic prices preserve gas limit and order"
+        );
+        assert!(
+            Limits::Legacy(price).allows(requested, gas, fee, tip)
+                == (exact && tip.is_none() && fee <= price),
+            "signed legacy price ceiling and type"
+        );
+        let valid = exact
+            && ordered
+            && tip.is_some()
+            && fee <= total.unwrap_or(u128::MAX)
+            && tip.unwrap_or(0) <= priority.unwrap_or(u128::MAX);
+        let dynamic = Limits::Dynamic { total, priority };
+        assert!(
+            dynamic.allows(requested, gas, fee, tip) == valid,
+            "signed dynamic price ceilings and type"
+        );
+        assert!(
+            dynamic.caps() == (total, priority)
+                && Limits::Legacy(price).caps() == (Some(price), None)
+                && Limits::Auto.caps() == (None, None),
+            "bump and signed ceilings agree"
+        );
+    }
+
+    #[kani::proof]
     fn all_multipliers_respect_caps_and_priority() {
         let fee: u128 = kani::any();
         let priority: u128 = kani::any();
@@ -988,6 +1024,34 @@ mod tests {
                 let mut other = expected;
                 other[byte] ^= 1 << bit;
                 assert_eq!(dispatch::check_ack(expected, Ok(other), || 1), Err(1));
+            }
+        }
+    }
+
+    #[test]
+    fn wire_limits_fail_closed_at_each_field_boundary() {
+        use fee_math::Limits;
+        for gas in [0, 1, u64::MAX] {
+            for price in [0, 1, u128::MAX] {
+                let dynamic = Limits::Dynamic {
+                    total: Some(price),
+                    priority: Some(0),
+                };
+                assert!(dynamic.allows(Some(gas), gas, price, Some(0)));
+                assert!(!dynamic.allows(Some(gas), gas, price, None));
+                assert!(!dynamic.allows(None, gas, price, Some(1)));
+                assert!(!dynamic.allows(Some(gas), !gas, price, Some(0)));
+                assert!(Limits::Legacy(price).allows(None, gas, price, None));
+                assert!(!Limits::Legacy(price).allows(None, gas, price, Some(0)));
+                assert!(Limits::Auto.allows(None, gas, price, Some(price)));
+                assert!(!Limits::Auto.allows(Some(gas), !gas, price, None));
+                assert_eq!(Limits::Legacy(price).caps(), (Some(price), None));
+                assert_eq!(dynamic.caps(), (Some(price), Some(0)));
+                if let Some(more) = price.checked_add(1) {
+                    assert!(!Limits::Legacy(price).allows(None, gas, more, None));
+                    assert!(!dynamic.allows(None, gas, more, Some(0)));
+                    assert!(!Limits::Auto.allows(None, gas, price, Some(more)));
+                }
             }
         }
     }

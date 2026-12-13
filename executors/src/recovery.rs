@@ -180,6 +180,7 @@ fn validate_eoa_wire_bytes(
         _ => &[],
     };
     if transaction.chain_id() != Some(request.chain_id)
+        || !crate::eoa::worker::honors_fee_policy(transaction, Some(request))
         || transaction.to() != request.to
         || transaction.value() != request.value
         || transaction.input() != &request.data
@@ -272,6 +273,7 @@ fn validate_noop_wire_bytes(
     let wire_bytes = validate_signed_hash(tx)?;
     let transaction = tx.tx();
     if transaction.chain_id() != Some(chain_id)
+        || !crate::eoa::worker::honors_fee_policy(transaction, None)
         || transaction.to() != Some(sender)
         || !transaction.value().is_zero()
         || !transaction.input().is_empty()

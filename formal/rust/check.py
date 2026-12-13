@@ -58,6 +58,7 @@ HARNESS_NAMES = {
     "recovery_broadcast_never_replenishes_or_accelerates",
     "fresh_pool_assignment_is_in_the_unique_hash_bucket",
     "pool_retries_preserve_identity_or_fail_closed",
+    "signed_eoa_fees_and_gas_match_every_admitted_ceiling",
     "all_multipliers_respect_caps_and_priority",
     "all_increases_are_nondecreasing_when_cap_permits",
     "actual_parts_match_mathematical_saturation_threshold",
@@ -146,8 +147,6 @@ def main():
     hashes = fingerprints()
     outcome = {"status": "incomplete", "kani_version": VERSION, "source_sha256": hashes, "runs": []}
     try:
-        outcome["runs"].append(verify(ROOT / "formal/rust/Cargo.toml", output, "production",
-                                      args.timeout, args.jobs))
         mutations = [
             ("noncanonical_sender", USEROP_EVENT, "sender[..12] == [0; 12]", "true",
              "userop_event_requires_exact_abi", "exact UserOperation event words"),
@@ -227,6 +226,18 @@ def main():
              "queue_cadence_distinguishes_full_windows_from_recovery", "only poll a blocked window early"),
             ("spin_without_progress", DISPATCH, "self.unsigned && self.progressed", "self.unsigned",
              "queue_cadence_distinguishes_full_windows_from_recovery", "progress required for immediate"),
+            ("change_admitted_gas", FEES, "expected != gas", "expected < gas",
+             "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "automatic prices preserve gas limit and order"),
+            ("signed_tip_above_total", FEES, "tip.is_some_and(|p| p > fee)", "false",
+             "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "automatic prices preserve gas limit and order"),
+            ("exceed_signed_gas_price", FEES, "fee <= price", "true",
+             "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed legacy price ceiling and type"),
+            ("exceed_signed_max_fee", FEES, "total.is_none_or(|cap| fee <= cap)", "true",
+             "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
+            ("exceed_signed_tip", FEES, "priority.is_none_or(|cap| p <= cap)", "true",
+             "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
+            ("legacy_ignores_dynamic_caps", FEES, "(Self::Legacy(price), None) =>", "(Self::Dynamic { .. }, None) => true, (Self::Legacy(price), None) =>",
+             "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
             ("removed_cap", FEES, "bumped.min(cap.unwrap_or(u128::MAX))", "bumped",
              "all_multipliers_respect_caps_and_priority", "new_fee <= fee_cap.unwrap_or(u128::MAX)"),
             ("wrapping_multiply", FEES, ".saturating_mul(multiplier)", ".wrapping_mul(multiplier)",
@@ -274,6 +285,16 @@ def main():
             ("out_of_range_bucket", ROUTING, ">> 64", ">> 63",
              "fresh_pool_assignment_is_in_the_unique_hash_bucket", "pool boundary"),
         ]
+        # Reject stale mutations before running the more expensive symbolic proofs.
+        labels = {"production"}
+        for label, source, old, new, harness, assertion in mutations:
+            require(label not in labels and harness in HARNESS_NAMES and assertion,
+                    f"{label}: duplicate label, unknown harness or missing assertion")
+            require(source in INPUTS and old != new and (ROOT / source).read_text().count(old) == 1,
+                    f"{label}: production mutation anchor changed")
+            labels.add(label)
+        outcome["runs"].append(verify(ROOT / "formal/rust/Cargo.toml", output, "production",
+                                      args.timeout, args.jobs))
         for label, source, old, new, harness, assertion in mutations:
             with tempfile.TemporaryDirectory(prefix="engine-rust-mutation-") as directory:
                 mirror = Path(directory)

@@ -33,6 +33,7 @@ pub mod error;
 mod fee_reads;
 mod send;
 mod transaction;
+pub(crate) use transaction::honors_fee_policy;
 
 #[cfg(test)]
 mod scheduling_tests;

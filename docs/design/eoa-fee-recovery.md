@@ -8,6 +8,14 @@ Recovery applies its existing 20% fee increase only within those ceilings, clamp
 
 If EIP-1559 estimation is unsupported, a request containing either explicit dynamic-fee field fails closed instead of falling back to legacy pricing and dropping that limit. Requests with no explicit fee values retain automatic legacy fallback. This intentionally changes prior behavior.
 
+Engine rechecks the [signed gas limit and fee fields](../../formal/fees.md#signed-transaction-checks)
+before authorizing a send, including replay and replacement. A supplied
+gas limit must match exactly. A fee cap cannot change pricing modes. The
+request format has no access lists or blob fields, so a signed attempt
+introducing them fails validation. Offline reconstruction uses this same
+check. Preserve conflicting evidence and investigate the stored request
+and wire before restarting that signer.
+
 ## Recovery and operator consequences
 
 A failed stalled-transaction rebuild or replacement preserves the submitted intent and recovery evidence. Missing original request data also leaves the nonce unresolved. Neither case triggers the former fallback self-transfer or automatic nonce reset. The separate handling of deliberately recycled nonces is unchanged.

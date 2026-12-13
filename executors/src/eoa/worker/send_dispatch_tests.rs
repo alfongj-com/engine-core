@@ -1754,3 +1754,42 @@ async fn only_an_exact_mined_receipt_skips_rebroadcast_and_never_announces_a_sen
     .await
     .expect("mixed receipts should be judged independently");
 }
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL; signed replacement with excess price"]
+async fn borrowed_recovery_refuses_overpriced_wire_even_with_matching_receipt() {
+    if !child("borrowed_recovery_refuses_overpriced_wire_even_with_matching_receipt") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let mut fixture = Fixture::new(2, 2).await;
+        let signer: PrivateKeySigner = KEY.parse().unwrap();
+        let record = &mut fixture.prepared[1].data;
+        let mut wire = record.signed_transaction.tx().clone();
+        let TypedTransaction::Legacy(legacy) = &mut wire else {
+            panic!("expected legacy pricing")
+        };
+        legacy.gas_price += 1;
+        let signature = signer.sign_hash_sync(&wire.signature_hash()).unwrap();
+        record.signed_transaction = wire.into_signed(signature);
+        record.hash = record.signed_transaction.hash().to_string();
+        fixture
+            .state
+            .lock()
+            .unwrap()
+            .receipts
+            .insert(record.hash.clone(), receipt(&record.hash));
+        fixture.reserve_all().await;
+        fixture.release_all();
+        let result = fixture.worker.recover_borrowed_state().await;
+        assert!(
+            result.is_err(),
+            "an owned signature cannot raise an admitted fee cap"
+        );
+        fixture.retained(0).await;
+        assert!(fixture.state.lock().unwrap().wires.is_empty());
+        fixture.cleanup().await;
+    })
+    .await
+    .expect("a conflicting price should stop the whole authorization group");
+}

@@ -236,9 +236,11 @@
     },
     {
       "path": "executors/src/eoa/worker/fee_math.rs",
-      "sha256": "98a27d1919e073ccf8d3ce66ce665bd03a6e6a14671fe371e7c1e2b7006db6f0",
+      "sha256": "6ea205590310517395676a3f2132a7336aabf40c25b05f76b0df28488105b073",
       "models": [
-        "Fees"
+        "Fees",
+        "EoaRecovery",
+        "EoaDispatch"
       ]
     },
     {
@@ -268,7 +270,7 @@
     },
     {
       "path": "executors/src/eoa/worker/mod.rs",
-      "sha256": "7a43e800ea074328db06456461ec3d1fdf118ea288887cb4417be790390e3798",
+      "sha256": "51d9c16b36ee266d7e02b5dcc9b758e6ab08215083b909591405a472a56f8ca6",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -315,7 +317,7 @@
     },
     {
       "path": "executors/src/eoa/worker/send_dispatch_tests.rs",
-      "sha256": "7fa6b94905708b53057a5dab3f802a10a749c610c0af3245c8d36d18c75264e6",
+      "sha256": "7f3456d4218c5a158133596d3c6bd5488b8650e72915b51cade1877724922126",
       "models": [
         "EoaRecovery",
         "DisasterRecovery",
@@ -333,7 +335,7 @@
     },
     {
       "path": "executors/src/eoa/worker/transaction.rs",
-      "sha256": "e36af41d204f7a08d50e6346fad699a0cff816ec9426c2736194b5ac56f25bbc",
+      "sha256": "ba0eb7cf390c739a221adce082eb39c786fdd6ebe3ee391981f449f3e0797a26",
       "models": [
         "DisasterRecovery",
         "Fees",
@@ -406,7 +408,7 @@
     },
     {
       "path": "executors/src/recovery.rs",
-      "sha256": "986b1f14fa5922377e40f86a07c411cf00809c92669e517a89ddae2c1f49da8b",
+      "sha256": "d9e8b73d3399c07f12da83479184a768aa193a2a1b26caaad6b1d1a7df5c91c4",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
@@ -414,14 +416,17 @@
         "EoaDispatch",
         "NonceAllocator",
         "UserOpSend",
-        "UserOpReceipt"
+        "UserOpReceipt",
+        "EoaRecovery"
       ]
     },
     {
       "path": "executors/src/recovery_tests.rs",
-      "sha256": "978c1b9df0b6775f89104511b1641c910ac3e326e7b000ba112a29c88584a9af",
+      "sha256": "505f7d7779fb8c6f6ed2ecf29f951bd663407fd21d58bb8691711832adfcb76e",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "EoaRecovery",
+        "EoaDispatch"
       ]
     },
     {

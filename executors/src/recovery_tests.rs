@@ -391,3 +391,79 @@ fn publication_retry_bypasses_slow_polling_only_for_the_typed_state() {
         EoaExecutorWorkerError::RecoveryRequired { .. }
     ));
 }
+
+#[test]
+fn signed_transactions_revalidate_the_admitted_gas_limit_and_fee_caps() {
+    use alloy::consensus::TxLegacy;
+    use engine_core::transaction::{Transaction1559Data, TransactionLegacyData};
+
+    let signer = signer();
+    let sender = signer.address();
+    let mut request = request(sender);
+    let base = plain(sender);
+    let tx = signed(base.clone().into(), &signer);
+    let legacy = TxLegacy {
+        chain_id: Some(base.chain_id),
+        nonce: base.nonce,
+        gas_limit: base.gas_limit,
+        gas_price: base.max_fee_per_gas,
+        to: base.to,
+        ..Default::default()
+    };
+    let old = signed(legacy.clone().into(), &signer);
+    for signed in [&tx, &old] {
+        for gas in [Some(20_999), Some(21_000), Some(21_001), None] {
+            request.gas_limit = gas;
+            assert_eq!(
+                validate_eoa_wire(&request, signed).is_ok(),
+                gas.is_none_or(|v| v == 21_000),
+                "signed gas must match the explicit limit"
+            );
+        }
+    }
+    for price in [0, 9, 10, 11, u128::MAX] {
+        request.transaction_type_data = Some(TransactionTypeData::Legacy(TransactionLegacyData {
+            gas_price: Some(price),
+        }));
+        assert_eq!(validate_eoa_wire(&request, &old).is_ok(), price >= 10);
+        assert!(validate_eoa_wire(&request, &tx).is_err());
+    }
+    for total in [None, Some(0), Some(9), Some(10), Some(11), Some(u128::MAX)] {
+        for priority in [None, Some(0), Some(1), Some(u128::MAX)] {
+            let dynamic = Transaction1559Data {
+                max_fee_per_gas: total,
+                max_priority_fee_per_gas: priority,
+            };
+            let authorization = Transaction7702Data {
+                max_fee_per_gas: total,
+                max_priority_fee_per_gas: priority,
+                authorization_list: None,
+            };
+            for mode in [
+                TransactionTypeData::Eip1559(dynamic),
+                TransactionTypeData::Eip7702(authorization),
+            ] {
+                request.transaction_type_data = Some(mode);
+                assert_eq!(
+                    validate_eoa_wire(&request, &tx).is_ok(),
+                    total.is_none_or(|cap| 10 <= cap) && priority.is_none_or(|cap| 1 <= cap)
+                );
+                assert_eq!(
+                    validate_eoa_wire(&request, &old).is_ok(),
+                    total.is_none() && priority.is_none()
+                );
+            }
+        }
+    }
+    request.transaction_type_data = None;
+    let mut invalid = base.clone();
+    invalid.max_priority_fee_per_gas = 11;
+    let invalid = signed(invalid.into(), &signer);
+    assert!(validate_eoa_wire(&request, &invalid).is_err());
+    assert!(validate_noop_wire(31337, sender, &invalid).is_err());
+    let mut unrequested = base.clone();
+    unrequested.access_list.0.push(Default::default());
+    let unrequested = signed(unrequested.into(), &signer);
+    assert!(validate_eoa_wire(&request, &unrequested).is_err());
+    assert!(validate_noop_wire(31337, sender, &unrequested).is_err());
+}

@@ -49,6 +49,49 @@ const PREPARATION_RETRY_DELAY_MS: u64 = 100;
 #[path = "fee_math.rs"]
 mod fee_math;
 
+fn limits(requested: Option<&TransactionTypeData>) -> fee_math::Limits {
+    use fee_math::Limits;
+    let (total, priority) = match requested {
+        Some(TransactionTypeData::Legacy(data)) => {
+            return data.gas_price.map_or(Limits::Auto, Limits::Legacy);
+        }
+        Some(TransactionTypeData::Eip1559(data)) => {
+            (data.max_fee_per_gas, data.max_priority_fee_per_gas)
+        }
+        Some(TransactionTypeData::Eip7702(data)) => {
+            (data.max_fee_per_gas, data.max_priority_fee_per_gas)
+        }
+        None => return Limits::Auto,
+    };
+    if total.is_none() && priority.is_none() {
+        Limits::Auto
+    } else {
+        Limits::Dynamic { total, priority }
+    }
+}
+
+/// Validate the signed fields during initial authorization, every replay
+/// and offline reconstruction. NOOPs have no caller-supplied limits.
+/// The API cannot admit access lists or blobs.
+pub(crate) fn honors_fee_policy(
+    tx: &TypedTransaction,
+    request: Option<&EoaTransactionRequest>,
+) -> bool {
+    let supported = match tx {
+        TypedTransaction::Legacy(_) | TypedTransaction::Eip1559(_) => true,
+        TypedTransaction::Eip7702(tx) => !tx.authorization_list.is_empty(),
+        _ => false,
+    };
+    supported
+        && tx.access_list().is_none_or(|list| list.is_empty())
+        && limits(request.and_then(|r| r.transaction_type_data.as_ref())).allows(
+            request.and_then(|r| r.gas_limit),
+            tx.gas_limit(),
+            tx.max_fee_per_gas(),
+            tx.max_priority_fee_per_gas(),
+        )
+}
+
 /// Explicit caller fees remain ceilings during recovery. An unchanged fee pair
 /// is not a replacement and must not cause another signature/broadcast attempt.
 fn bump_transaction_fees(
@@ -59,16 +102,7 @@ fn bump_transaction_fees(
     if multiplier <= 100 {
         return None;
     }
-    let (fee_cap, priority_cap) = match requested {
-        Some(TransactionTypeData::Legacy(data)) => (data.gas_price, None),
-        Some(TransactionTypeData::Eip1559(data)) => {
-            (data.max_fee_per_gas, data.max_priority_fee_per_gas)
-        }
-        Some(TransactionTypeData::Eip7702(data)) => {
-            (data.max_fee_per_gas, data.max_priority_fee_per_gas)
-        }
-        None => (None, None),
-    };
+    let (fee_cap, priority_cap) = limits(requested).caps();
     let old_fees = (tx.max_fee_per_gas(), tx.max_priority_fee_per_gas());
     let dynamic = |fee: &mut u128, priority: &mut u128| {
         (*fee, *priority) =
