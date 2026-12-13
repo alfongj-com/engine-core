@@ -25,6 +25,24 @@ validating continuity remain separate obligations. The matrix checks the
 **decision function**, including invalid combinations. It cannot prove SQL
 always supplies the right inputs, or that no caller bypasses the function.
 
+### History invariant
+
+A separate [Kani proof](rust/src/lib.rs) checks the inductive step for
+committed decisions. The base case is a missing ID with an empty history.
+Each phase encodes which events have happened at least once. A successful
+decision must preserve all those events and add exactly its own event,
+including on retries. Preparation and send permission require an active
+intent. Recovery sends and signed settlement require a recorded attempt.
+An unsigned refusal or cancellation excludes any attempt.
+
+The step holds for every phase and action, so it composes over arbitrary
+sequences of the **policy function** with the same identity. Denials and
+halts add no successful event. The quarantined starting phase is checked
+too. The offline transition into it, persistence, authority fencing and
+the interpretation of a decision by callers remain separate obligations.
+Mutations erase the binding at settlement or allow preparation after
+settlement. Both must break the history property.
+
 ## Journal transition tests
 
 The [journal test](../core/src/recovery/transition_tests.rs) uses the

@@ -15,6 +15,47 @@ mod routing;
 mod solana_finality;
 mod state_table;
 
+/// Inductive invariant for an arbitrary history of committed policy decisions.
+/// Each bit says an event has happened at least once. It is never cleared.
+/// Missing starts empty. Offline quarantine can also supply the fenced
+/// starting state. No storage, payload, or network behavior is assumed here.
+fn preserves_journal_history(before: policy::Phase, action: policy::Action) -> bool {
+    use policy::{Action::*, Decision::*, Phase::*};
+    const ADMITTED: u8 = 1;
+    const ATTEMPTED: u8 = 2;
+    const REJECTED: u8 = 4;
+    const CANCELLED: u8 = 8;
+    const SETTLED: u8 = 16;
+    const FENCED: u8 = 32;
+    const CLOSED: u8 = REJECTED | CANCELLED | SETTLED | FENCED;
+    let events = |phase| match phase {
+        Missing => 0,
+        Ready => ADMITTED,
+        Bound => ADMITTED | ATTEMPTED,
+        Rejected => ADMITTED | REJECTED,
+        Cancelled => ADMITTED | CANCELLED,
+        Settled => ADMITTED | ATTEMPTED | SETTLED,
+        Quarantined => ADMITTED | ATTEMPTED | FENCED,
+    };
+    let after = match before.decide(action) {
+        Deny | Halt => return true, // no successful action on the intent
+        Reuse => before,
+        Write(next) => next,
+    };
+    let seen = events(before);
+    let active = seen & ADMITTED != 0 && seen & CLOSED == 0;
+    let (permitted, added) = match action {
+        Reserve => (true, ADMITTED),
+        Prepare => (active, 0),
+        Authorize { .. } => (active, ATTEMPTED),
+        RecoverySend => (active && seen & ATTEMPTED != 0, 0),
+        Reject { .. } => (seen & ATTEMPTED == 0, REJECTED),
+        Cancel { .. } => (seen & ATTEMPTED == 0, CANCELLED),
+        Settle { .. } => (seen & ATTEMPTED != 0, SETTLED),
+    };
+    permitted && events(after) == (seen | added)
+}
+
 /// Independent 192-bit product/division reference: three base-2^64 limbs.
 /// The production algorithm divides by 100 before multiplying; this reference
 /// first forms the complete product and then performs long division by 100.
@@ -205,6 +246,18 @@ mod proofs {
         kani::assume(i < STATES.len() && j < INPUTS.len());
         let decision = STATES[i].decide(INPUTS[j]);
         assert!(decision == EXPECTED[i][j], "journal state table");
+    }
+
+    #[kani::proof]
+    fn journal_events_accumulate_and_closed_intents_stay_closed() {
+        use state_table::*;
+        let i: usize = kani::any();
+        let j: usize = kani::any();
+        kani::assume(i < STATES.len() && j < INPUTS.len());
+        assert!(
+            preserves_journal_history(STATES[i], INPUTS[j]),
+            "journal history is monotone"
+        );
     }
 
     #[kani::proof]
@@ -399,6 +452,18 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_step_for_all_phases_and_actions() {
+        for phase in state_table::STATES {
+            for action in state_table::INPUTS {
+                assert!(
+                    preserves_journal_history(phase, action),
+                    "{phase:?} {action:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn checkpoint_and_signature_evidence_boundaries() {
