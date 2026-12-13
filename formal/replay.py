@@ -42,6 +42,11 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/PoolRotationObservations.tla", "formal/rotation-observations.json",
           "core/src/recovery/rotation_observations.rs", "core/src/pools/file.rs",
           "core/src/recovery/activity.rs",
+          "formal/tla/EoaDispatch.tla", "formal/tla/EoaDispatch.cfg",
+          "formal/EoaDispatchObservations.tla", "formal/dispatch-observations.json",
+          "executors/src/eoa/worker/dispatch_observations.rs", "executors/src/eoa/worker/dispatch.rs",
+          "executors/src/eoa/worker/send_dispatch_tests.rs", "executors/src/eoa/worker/send.rs",
+          "executors/src/eoa/worker/error.rs",
           "formal/tla/EoaHydration.tla", "formal/tla/EoaHydration.cfg",
           "formal/EoaHydrationObservations.tla", "formal/hydration-observations.json",
           "executors/src/eoa/store/hydration_observations.rs", "executors/src/eoa/store/tests.rs",
@@ -119,6 +124,27 @@ DEPTH_POLL_STATES = 98
 
 def check_depth(rows):
     return check_projection(rows, "DepthPoll", "depth-observations.json", 73)
+
+
+DISPATCH_STATES = 22_479
+
+
+def check_dispatch(rows):
+    return check_projection(rows, "EoaDispatch", "dispatch-observations.json", 243)
+
+
+def replay_dispatch(directory, binary):
+    rows = observe(directory, "EoaDispatch", "EoaDispatchObservations", DISPATCH_STATES)
+    count = check_dispatch(rows)
+    os.environ["ENGINE_TLC_DISPATCH"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "engine-executors", "--lib",
+         "eoa::worker::send::dispatch_tests::dispatch_observations::projected_groups",
+         "--", "--exact", "--ignored"]
+    ])
+    if (directory / "dispatch").read_text() != "550 2430 1940":
+        raise RuntimeError("Rust did not confirm every EOA send and receipt set")
+    return count
 
 
 HYDRATION_STATES = 278
@@ -327,6 +353,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
+        sent = replay_dispatch(directory, binary)
+        print(f"{sent} EOA dispatch projections matched through HTTP and both stores", flush=True)
         hydrated = replay_hydration(directory, binary)
         print(f"{hydrated} EOA request observations and all repaired reads matched Redis", flush=True)
         restarts = replay_rotation(directory, binary)
@@ -365,6 +393,8 @@ def main():
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
                   checkpoints=fences,
+                  dispatch={"model": "EoaDispatch", "states": DISPATCH_STATES, "observations": sent,
+                            "executions": 550, "probes": 2430, "sends": 1940},
                   hydration={"model": "EoaHydration", "states": HYDRATION_STATES,
                              "observations": hydrated, "executions": 269},
                   rotation={"model": "PoolRotation", "states": ROTATION_STATES,

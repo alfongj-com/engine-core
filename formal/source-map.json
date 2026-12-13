@@ -317,7 +317,7 @@
     },
     {
       "path": "executors/src/eoa/worker/send_dispatch_tests.rs",
-      "sha256": "7f3456d4218c5a158133596d3c6bd5488b8650e72915b51cade1877724922126",
+      "sha256": "6957dd2bc8a2b86e43351172cbf051df7011cdce0df6d8a4e653a5c8ddbb8592",
       "models": [
         "EoaRecovery",
         "DisasterRecovery",
@@ -1617,6 +1617,13 @@
       "sha256": "15924241f6adf371445268dab03de758cd12ef54d6797e3f68dc097355e755fe",
       "models": [
         "EoaHydration"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/worker/dispatch_observations.rs",
+      "sha256": "7c5790c4708d428f974b582a29743c9a4c5a1cc07ba6a69fafdf349471cc3228",
+      "models": [
+        "EoaDispatch"
       ]
     }
   ],

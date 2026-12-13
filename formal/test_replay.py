@@ -11,6 +11,22 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_dispatch_pairs_exhaust_all_five_independent_receipt_and_send_results(self):
+        rows = json.loads((replay.HERE / "dispatch-observations.json").read_text())
+        self.assertEqual(243, replay.check_dispatch(rows + rows))
+        expected = []
+        for statuses in product(("included", "ack", "uncertain"), repeat=5):
+            hits = sum(1 << i for i, value in enumerate(statuses) if value == "included")
+            ack = sum(1 << i for i, value in enumerate(statuses) if value == "ack")
+            sent = sum(1 << i for i, value in enumerate(statuses) if value != "included")
+            expected.append([hits, ack, sent, ack])
+        self.assertEqual(sorted(expected), rows)
+        with self.assertRaises(RuntimeError):
+            replay.check_dispatch(rows[:-1])
+        rows[rows.index([1, 2, 30, 2])][-1] = 3
+        with self.assertRaises(RuntimeError):
+            replay.check_dispatch(rows)
+
     def test_hydration_validates_both_slots_and_all_request_fields(self):
         rows = json.loads((replay.HERE / "hydration-observations.json").read_text())
         self.assertEqual(136, replay.check_hydration(rows + rows))

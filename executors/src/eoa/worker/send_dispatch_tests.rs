@@ -41,6 +41,9 @@ use twmq::redis::AsyncCommands;
 const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const LIMIT: Duration = Duration::from_secs(15);
 
+#[path = "dispatch_observations.rs"]
+mod dispatch_observations;
+
 #[path = "send_preparation_failure_tests.rs"]
 mod preparation_failure_tests;
 

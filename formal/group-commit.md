@@ -117,6 +117,20 @@ verify the exact bytes on retry, inject partial or foreign receipts and
 check webhook counts. A 65-wire recovery starting before the first grant
 must create exactly three durable checkpoints for groups of 32, 32 and 1.
 
+The [observer](EoaDispatchObservations.tla) projects each completed batch to
+four sets of input positions. Receipt hits and matching RPC responses are
+the inputs. Outgoing wires and eligible acknowledgements are the outputs.
+[Replay](replay.py) checks all 243 combinations over five transactions.
+The [Rust receiver test](../executors/src/eoa/worker/dispatch_observations.rs)
+runs them twice on recovery, using RPC errors and foreign valid hashes for
+uncertain outcomes. Both variants also run the 32 cases with no prior
+receipt on the initial path. Those 550 executions make 2,430 receipt reads
+and 1,940 signed submissions to a loopback receiver. The test verifies each
+wire against SQLite and Redis, compares all five results in order and stops
+before applying them. It reuses the reservations to exercise repeated
+authorization. This projection checks completed results, using groups of
+2, 2 and 1 with one slot. It omits timing, overlap and cancelled schedules.
+
 ## HealthSnapshot
 
 [HealthSnapshot.tla](tla/HealthSnapshot.tla) covers three probes, overlapping
