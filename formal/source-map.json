@@ -433,7 +433,7 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "30d0f4b03e65af7fcd605e07cd2d59cdb2ba1a46a791b2fc79e11b0711cfd0be",
+      "sha256": "62773e2cb0e5a463a47bde85ffd747e827d1e2e243eaa5285036b575e856c75f",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -563,7 +563,7 @@
     },
     {
       "path": "server/src/config.rs",
-      "sha256": "cf078fe640c28cb964c707690dc0febf2a2512c4f7bffae680a44a8888e4aca5",
+      "sha256": "28677f150c209fb26101421959b2de0675f01c2eefbd274909f77521f490e195",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -1452,7 +1452,7 @@
     },
     {
       "path": "executors/src/solana_executor/finality.rs",
-      "sha256": "78274f21cbbc49f78c664c6be7f5db5a902a73660ba6910133920d5cd163dbd7",
+      "sha256": "4a375c56a35642ab50f8722069510411252877b33313f34056e0a8af1f53b885",
       "models": [
         "SolanaRecovery",
         "Finality",
@@ -2108,6 +2108,7 @@
     "kms_source_boundary": "Signer conversion and actual SDK protocol tests are guarded as implementation obligations of unsigned failure classification. The finite EOA models abstract successful preparation and errors; they do not prove AWS metadata, DER/SPKI parsing, signature recovery or signer identity.",
     "durable_groups_and_pools": "JournalGroup, JournalPacking and HealthSnapshot cover grouped authority and observation boundaries. EoaWake covers the completion race. PoolAssignment, PooledExecution and EoaDispatch cover assignment, send and receipt authority. See formal/group-commit.md and formal/pools.md for source correspondence, fault injections, named witnesses and limits. The queue builder, hook pipelines, errors, shutdown and transaction registry are review dependencies for the scheduling and lease abstraction. RPC authorization checks and disabled bundled execution remain concrete tests.",
     "nonce_and_shared_reads": "NonceAllocator and the imported Rust nonce policy protect the consumed and outstanding floors and exact Redis/Lua range. Legacy recycled overlap and member checks use real Redis tests. SharedRead covers fixed-scope overlapping read generations, cancellation and fanout. SDK query matching, bounded decoding, connection identity and fee application are tested in Rust. See formal/nonce-allocator.md and formal/shared-reads.md.",
-    "pool_rotation_and_receipts": "PoolRotation models active and proposed key sets separately. A stopped process loses outstanding proposals. Startup rejects missing live signers. Fresh IDs index only eligible keys and retries validate the full roster. CLI-only changes do not replace journal checks. ReceiptProbe covers one operator observation of existing Solana evidence racing an ordinary worker. The probe has no grant, lease reset or signing path. Authentication, private file handling, cancellation, timing and signature validation remain implementation checks."
+    "pool_rotation_and_receipts": "PoolRotation models active and proposed key sets separately. A stopped process loses outstanding proposals. Startup rejects missing live signers. Fresh IDs index only eligible keys and retries validate the full roster. CLI-only changes do not replace journal checks. ReceiptProbe covers one operator observation of existing Solana evidence racing an ordinary worker. The probe has no grant, lease reset or signing path. Authentication, private file handling, cancellation, timing and signature validation remain implementation checks.",
+    "confirmed_polling": "A provider count on a confirmed signature may extend the base interval up to 16 seconds. This replaces the ten-second estimate in the earlier polling review. The Kani reference works in half seconds and checks every input, including arbitrary fractional base intervals. Pending or absent history, recovery counters and the requirement for finalized status plus a matching finalized receipt remain separate."
   }
 }

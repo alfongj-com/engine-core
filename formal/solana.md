@@ -35,8 +35,8 @@ The [worker](../executors/src/solana_executor/worker.rs) keeps the configured
 base interval after an accepted send and on a processed status. Only a
 provisional `confirmed` status with a count can delay the next check. The
 [scheduling rule](../executors/src/solana_executor/finality.rs) estimates the
-remaining time using a target of 32 confirmations and 400 ms per confirmation.
-It rounds down to whole seconds, caps the hint at ten and takes the larger
+remaining time using a target of 34 confirmations and 500 ms per confirmation.
+It preserves half seconds, caps the hint at 16 seconds and takes the larger
 of the hint and the configured interval. These numbers tune RPC demand.
 They have no role in deciding success, failure, expiry or finality.
 

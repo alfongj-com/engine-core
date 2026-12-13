@@ -51,9 +51,9 @@ pub(super) fn confirmed_delay(
     let Some(count) = confirmations else {
         return base;
     };
-    // Estimate remaining time with 32 confirmations and 400 ms per
-    // confirmation, rounded down to seconds. These are tuning constants.
-    // Cap the hint in case the provider is stale or finalizes much earlier.
-    let hint = ((32usize.saturating_sub(count) * 2) / 5).min(10);
-    base.max(std::time::Duration::from_secs(hint as u64))
+    // An empirical estimate for confirmed observations. Preserve half
+    // seconds and cap the wait if progress stalls or a fork disappears.
+    // These tuning constants have no role in deciding finality.
+    let hint = (34usize.saturating_sub(count) * 500).min(16_000);
+    base.max(std::time::Duration::from_millis(hint as u64))
 }

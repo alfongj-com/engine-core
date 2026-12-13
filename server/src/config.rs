@@ -139,7 +139,7 @@ pub struct QueueConfig {
     pub eoa_broadcast_concurrency: usize,
     pub solana_executor_workers: usize,
     /// Base polling interval. A confirmed status with a count may delay
-    /// the next check up to ten seconds before queue and transport delays.
+    /// the next check up to 16 seconds before queue and transport delays.
     #[serde(
         default = "default_solana_confirmation_poll_interval_seconds",
         deserialize_with = "deserialize_solana_confirmation_poll_interval_seconds"

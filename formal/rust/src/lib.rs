@@ -346,24 +346,20 @@ mod proofs {
         kani::assume(nanos < 1_000_000_000);
         let base = Duration::new(seconds, nanos);
         let actual = solana_finality::confirmed_delay(base, count);
-        let estimate_ms = match count {
-            Some(n) if n < 32 => 400 * (32 - n as u64),
+        // Express the reference as whole and half seconds independently
+        // of the production millisecond multiplication and saturation.
+        let halves = match count {
+            Some(0..=2) => 32,
+            Some(n @ 3..=33) => 34 - n as u64,
             _ => 0,
         };
-        let hint = if estimate_ms > 10_000 {
-            10
-        } else {
-            estimate_ms / 1000
-        };
-        let expected = if hint > seconds {
-            Duration::from_secs(hint)
-        } else {
-            base
-        };
+        let fraction = if halves % 2 == 1 { 500_000_000 } else { 0 };
+        let hint = Duration::new(halves / 2, fraction);
+        let expected = if base > hint { base } else { hint };
         assert!(actual == expected, "confirmed poll schedule");
         assert!(actual >= base, "ordinary polling floor");
         assert!(
-            actual == base || actual <= Duration::from_secs(10),
+            actual == base || actual <= Duration::from_secs(16),
             "confirmed poll cap"
         );
     }
@@ -1210,18 +1206,20 @@ mod tests {
         use solana_finality::confirmed_delay;
         use std::time::Duration;
         for (count, expected) in [
-            (None, 1),
-            (Some(0), 10),
-            (Some(7), 10),
-            (Some(8), 9),
-            (Some(15), 6),
-            (Some(27), 2),
-            (Some(29), 1),
-            (Some(32), 1),
-            (Some(usize::MAX), 1),
+            (None, 1_000),
+            (Some(0), 16_000),
+            (Some(2), 16_000),
+            (Some(3), 15_500),
+            (Some(17), 8_500),
+            (Some(27), 3_500),
+            (Some(31), 1_500),
+            (Some(32), 1_000),
+            (Some(33), 1_000),
+            (Some(34), 1_000),
+            (Some(usize::MAX), 1_000),
         ] {
             let delay = confirmed_delay(Duration::from_secs(1), count);
-            assert_eq!(delay, Duration::from_secs(expected));
+            assert_eq!(delay, Duration::from_millis(expected));
             assert_eq!(confirmed_delay(Duration::MAX, count), Duration::MAX);
         }
     }

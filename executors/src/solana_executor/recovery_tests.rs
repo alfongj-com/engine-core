@@ -1979,7 +1979,7 @@ async fn confirmed_progress_only_delays_the_next_status_read() {
         .collect();
     calls.extend([status(finalized()), details(&f.attempt)]);
     let (rpc, seen, server) = rpc(calls).await;
-    for (n, seconds) in [10, 6, 2, 2, 2].into_iter().enumerate() {
+    for (n, millis) in [16_000, 8_500, 3_500, 2_000, 2_000].into_iter().enumerate() {
         let result = f
             .handler
             .execute_transaction(&rpc, &f.data, &lock, n as u32 + 1)
@@ -1987,7 +1987,7 @@ async fn confirmed_progress_only_delays_the_next_status_read() {
         assert!(
             matches!(result, Err(JobError::Nack {
             error: SolanaExecutorError::NotYetConfirmed { .. }, delay: Some(delay), ..
-        }) if delay == Duration::from_secs(seconds)),
+        }) if delay == Duration::from_millis(millis)),
             "poll {n}"
         );
         assert_eq!(seen.lock().unwrap().len(), n + 1);
