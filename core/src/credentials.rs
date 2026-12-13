@@ -100,18 +100,6 @@ impl SigningCredential {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum SigningCredential {
-    /// Pool references are public. They never carry a key, token, index or path.
-    EvmPool {
-        pool: String,
-        address: Address,
-        /// Public execution policy pinned with the pool assignment, even
-        /// before the first network checkpoint has been accepted.
-        finality: crate::finality::FinalityPolicy,
-    },
-    SolanaPool {
-        pool: String,
-        public_key: solana_pubkey::Pubkey,
-    },
     /// Public identity of ENGINE_SOLANA_KEYPAIR_FILE, resolved by each worker.
     SolanaEnvironment {
         public_key: solana_pubkey::Pubkey,
@@ -129,6 +117,19 @@ pub enum SigningCredential {
     /// Note: This should only be used in test environments
     #[serde(skip)]
     PrivateKey(PrivateKeySigner),
+    // Append new variants to preserve older ordinal encodings. Engine uses JSON.
+    /// Pool references are public. They never carry a key, token, index or path.
+    EvmPool {
+        pool: String,
+        address: Address,
+        /// Public execution policy pinned with the pool assignment, even
+        /// before the first network checkpoint has been accepted.
+        finality: crate::finality::FinalityPolicy,
+    },
+    SolanaPool {
+        pool: String,
+        public_key: solana_pubkey::Pubkey,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
