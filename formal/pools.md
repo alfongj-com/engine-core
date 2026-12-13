@@ -167,6 +167,43 @@ Twelve faults violate replay ownership, wire identity, negative outcomes,
 finality or the halt. Four witnesses require independent EVM settlement,
 Solana settlement, a replacement win and a late landing after quarantine.
 
+## Replay the journal
+
+Run `python3 formal/replay.py` with the [local tools](../LOCAL_TESTING.md#tools).
+The runner starts a private Redis instance. It needs no chain, RPC endpoint
+or real keys. A successful run writes `formal/results/replay.json`.
+
+1. The [observer](JournalEdges.tla) adds an action property to the positive
+   PooledExecution configuration. TLC still evaluates the original specification
+   and invariants. It prints each transition that changes the journal view.
+   This view retains the network family, payer relationship, halt bit and both
+   intents' phases, replay keys, signed attempt sets and winning proof labels.
+2. The [runner](replay.py) collapses identical observations. The 37,040 model
+   states project to **1,576 journal states** connected by **2,514 distinct
+   changes**. It checks a reviewed digest of the edge set as well as the counts.
+   It finds a shortest projected path to each source, appends each outgoing
+   edge and removes redundant prefixes. The resulting 1,616 paths cover the
+   full projected edge set in 6,970 steps.
+3. The [Rust test](../core/tests/journal_replay.rs) creates a fresh journal
+   and Redis namespace per path. Starting with two admissions, it exercises
+   broadcast authorization, replacement, rejection, settlement, conflict
+   and offline quarantine. Repeating an authorized wire or an identical
+   final receipt must leave the checkpoint unchanged. It probes forbidden
+   actions such as taking a
+   sibling's replay key, replacing a Solana wire or sending after settlement.
+4. At the start and after each step, the test reads both admissions, attempts
+   and terminal witnesses from SQLite. It checks the expected epoch,
+   checkpoint, halt and pending state, then reads the checkpoint independently
+   from Redis. A write on one intent cannot silently change the other.
+
+The projection omits queue eligibility and chain observations. A projected
+path can join steps reached under different external histories. The test uses
+representative wire labels and supplies the trusted receipt at the journal
+boundary. When either settled intent could trigger the same halt, it chooses
+the first. This establishes coverage of the modeled journal changes for these
+inputs. It leaves cryptography, the choice of canonical chain, concurrency
+and exhaustive implementation refinement to separate work.
+
 ## PoolStatus
 
 The [status route](../server/src/http/routes/pools/status.rs) reads a

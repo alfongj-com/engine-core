@@ -8,8 +8,10 @@ recovery credits, nonce ranges, dispatch limits, finality and fee arithmetic. Th
 [journal history proof](pools.md#history-invariant) checks that successful
 decisions cannot erase prior events or reopen execution. The
 [journal matrix tests](pools.md#journal-transition-tests) apply the reference
-decisions to actual SQLite and Redis. Other tests exercise signed transactions,
-HTTP and local chains.
+decisions to actual SQLite and Redis. [Model replay](pools.md#replay-the-journal)
+also exercises every distinct durable change in the two-intent pool model
+through the Rust journal. Other tests exercise signed transactions, HTTP and
+local chains.
 
 ## What is checked
 
@@ -62,9 +64,10 @@ a TPS target or composes automatically into a whole-service proof.
 
 ## Run locally
 
-Requires Python 3.9+, Java 11+, and Kani 0.68.0 for the Rust checks. TLC 1.7.4 is
-downloaded from its official release and checked against a pinned SHA-256. Set
-`JAVA` or `TLA_JAR` to use existing installations; the jar digest is still enforced.
+Use Python 3.9+ and Java 11+ for TLC, Kani 0.68.0 for the Rust proofs and
+[the Rust toolchain and Redis](../LOCAL_TESTING.md#tools) for model replay.
+The runner downloads TLC 1.7.4 from its official release. Set `JAVA` or
+`TLA_JAR` to use existing installations. Both paths enforce the pinned jar digest.
 The [download helper](download.py) puts network work in a child process so one
 deadline covers DNS, connections, slow headers, redirects, retries and the body.
 On timeout or interruption it kills and reaps the child and removes staging;
@@ -73,6 +76,7 @@ only verified bytes replace the destination after successful completion.
 ```sh
 python3 -m unittest discover -s formal -p 'test_*.py' -v
 python3 formal/check.py
+python3 formal/replay.py
 python3 formal/rust/check.py
 ```
 

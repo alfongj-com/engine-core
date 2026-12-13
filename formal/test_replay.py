@@ -1,0 +1,29 @@
+"""Checks for the path reduction in the journal conformance runner."""
+import json
+import unittest
+
+import replay
+
+
+def vertex(phase):
+    return json.dumps(["evm", 1, 0, [[phase, 0, 0, 0, 0], ["ready", 0, 0, 0, 0]]])
+
+
+class PathTests(unittest.TestCase):
+    def test_branches_merge_and_cyclic_edges_survive_prefix_removal(self):
+        a, b, c, d = map(vertex, ["ready", "b", "c", "d"])
+        edges = {(a, b), (a, c), (c, d), (b, d), (d, b)}
+        paths = replay.paths(edges)
+        self.assertEqual(2, len(paths))
+        self.assertTrue(all(json.dumps(path[0]) == a for path in paths))
+        self.assertEqual({(json.dumps(u), json.dumps(v)) for path in paths
+                          for u, v in zip(path, path[1:])}, edges)
+
+    def test_empty_export_fails(self):
+        with self.assertRaises(RuntimeError):
+            replay.paths(set())
+
+    def test_unreachable_component_fails(self):
+        a, b, c, d = map(vertex, ["ready", "b", "c", "d"])
+        with self.assertRaises(RuntimeError):
+            replay.paths({(a, b), (c, d), (d, c)})

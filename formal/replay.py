@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Replay the durable edges of PooledExecution against Rust, SQLite and private Redis."""
+from collections import defaultdict, deque
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import check
+from check import HERE, ROOT
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import local_redis_tests
+
+# Keep the observer honest about omissions, including changes that happen to
+# preserve the number of states or edges. Review the difference before updating.
+PROJECTION_SHA256 = "358e2f4ec0142edc09b93bf0b57c9d9a2f052b3d02473b98ab0cd2b75f36c59f"
+INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
+          "formal/JournalEdges.tla", "formal/replay.py", "core/tests/journal_replay.rs",
+          "scripts/local_redis_tests.py", "formal/source-map.json", "Cargo.lock")
+
+
+def inputs():
+    check.check_source_map()
+    return {name: check.sha256(ROOT / name) for name in INPUTS}
+
+
+def capture(directory):
+    """Instrument the real positive config without maintaining a second copy of its rules."""
+    shutil.copy(HERE / "tla/PooledExecution.tla", directory)
+    shutil.copy(HERE / "JournalEdges.tla", directory)
+    cfg = (HERE / "tla/PooledExecution.cfg").read_text()
+    (directory / "JournalEdges.cfg").write_text(cfg + "\nPROPERTY Capture\n")
+    command = [os.environ.get("JAVA", "java"), "-XX:+UseParallelGC", "-Xmx1g",
+               "-cp", str(check.tlc_jar()), "tlc2.TLC", "-workers", "1", "-seed", "1",
+               "-fp", "0", "-userFile", "edges.log", "JournalEdges"]
+    result = subprocess.run(command, cwd=directory, timeout=180, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if not check.classify_output(result.stdout, result.returncode, "pass"):
+        raise RuntimeError(result.stdout[-6000:])
+    match = re.search(r"([\d,]+) distinct states found", result.stdout)
+    if not match or int(match[1].replace(",", "")) != 37_040:
+        raise RuntimeError("Review the changed PooledExecution state space")
+    # The observer emits only nested tuples, fixed strings and small integers.
+    # Use a strict JSON decoder. No expression from TLC is executed as code.
+    edges = set()
+    with (directory / "edges.log").open() as log:
+        for line in log:
+            origin, target = json.loads(line.replace("<<", "[").replace(">>", "]"))
+            edges.add((json.dumps(origin), json.dumps(target)))
+    return edges
+
+
+def paths(edges):
+    """Reach each source by a shortest projected path, then exercise each outgoing edge."""
+    graph = defaultdict(list)
+    for source, target in sorted(edges):
+        graph[source].append(target)
+    ready = ["ready", 0, 0, 0, 0]
+    starts = [json.dumps([chain, payer, 0, [ready, ready]])
+              for chain in ("evm", "solana") for payer in (1, 2)]
+    todo = deque(starts)
+    routes = {start: (start,) for start in starts}
+    traces = set()
+    while todo:
+        source = todo.popleft()
+        for target in graph[source]:
+            path = routes[source] + (target,)
+            traces.add(path)
+            if target not in routes:
+                routes[target] = path
+                todo.append(target)
+    # A prefix is already checked on the way to a longer path.
+    traces -= {path[:-1] for path in traces}
+    covered = {edge for path in traces for edge in zip(path, path[1:])}
+    if not edges or covered != edges:
+        raise RuntimeError("Missing or unreachable journal transitions")
+    return [[json.loads(state) for state in path] for path in sorted(traces)]
+
+
+def main():
+    report = HERE / "results/replay.json"
+    report.unlink(missing_ok=True)
+    sources = inputs()
+    binary = shutil.which(os.environ.get("REDIS_SERVER_BIN", "redis-server"))
+    if not binary:
+        raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
+    with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
+        directory = Path(tmp)
+        edges = capture(directory)
+        states = {state for edge in edges for state in edge}
+        digest = hashlib.sha256(json.dumps(sorted(edges)).encode()).hexdigest()
+        if (len(edges), len(states), digest) != (2514, 1576, PROJECTION_SHA256):
+            raise RuntimeError(f"Review the changed projection ({len(edges)} edges, {len(states)} states, {digest})")
+        traces = paths(edges)
+        steps = sum(len(p) - 1 for p in traces)
+        path = directory / "traces.json"
+        path.write_text(json.dumps(traces))
+        print(f"{len(states)} journal states, {len(edges)} distinct writes, "
+              f"{len(traces)} traces, {steps} steps", flush=True)
+        os.environ["ENGINE_TLC_TRACES"] = str(path)
+        local_redis_tests.run(binary, [
+            ["cargo", "test", "--locked", "-p", "engine-core", "--test", "journal_replay",
+             "--", "--ignored", "--nocapture"]
+        ])
+        if (directory / "replayed").read_text() != str(len(traces)):
+            raise RuntimeError("Rust did not confirm every trace")
+    if sources != inputs():
+        raise RuntimeError("Sources changed during replay")
+    result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
+                  states=len(states), edges=len(edges), traces=len(traces), steps=steps,
+                  projection_sha256=digest, source_sha256=sources, passed=True)
+    report.parent.mkdir(exist_ok=True)
+    report.write_text(json.dumps(result, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()
