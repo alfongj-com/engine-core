@@ -3,6 +3,58 @@ use super::*;
 use crate::{credentials::SigningCredential, finality::FinalityPolicy};
 use std::collections::HashMap;
 
+/// SQLite quick_check does not verify cross-table execution authority.
+/// Check under the exclusive owner before workers, offline recovery or
+/// reattachment. Never infer a fresh intent from a dangling attempt.
+/// IN can use the terminal index or materialize it once on a legacy ledger.
+pub(super) fn validate_active_history(conn: &Connection) -> Result<()> {
+    let inconsistent = || {
+        RecoveryError::RecoveryRequired(
+            "inconsistent recovery history. Preserve both stores for offline inspection",
+        )
+    };
+    if conn.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err(inconsistent());
+    }
+    let mut statement = conn.prepare(
+        "SELECT a.kind='solana', a.replay_key IS NOT NULL,
+                (SELECT COUNT(*) FROM attempts t WHERE t.id=a.id),
+                EXISTS(SELECT 1 FROM attempts t WHERE t.id=a.id
+                       AND t.replay_key IS NOT a.replay_key),
+                a.id IN (SELECT id FROM terminal_evidence)
+         FROM admissions a WHERE a.state='admitted'",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let history = policy::ActiveHistory {
+            solana: row.get(0)?,
+            bound: row.get(1)?,
+            attempts: row
+                .get::<_, i64>(2)?
+                .try_into()
+                .map_err(|_| RecoveryError::Storage)?,
+            other_key: row.get(3)?,
+            terminal: row.get(4)?,
+        };
+        if !history.consistent() {
+            return Err(inconsistent());
+        }
+    }
+    if control(conn)?.schema >= 3
+        && conn
+            .prepare(
+                "SELECT 1 FROM solana_recovery r JOIN admissions a ON a.id=r.id
+                 WHERE a.kind!='solana' OR NOT EXISTS (
+                     SELECT 1 FROM attempts t WHERE t.id=r.id AND t.digest=r.attempt_digest
+                 ) LIMIT 1",
+            )?
+            .exists([])?
+    {
+        return Err(inconsistent());
+    }
+    Ok(())
+}
+
 /// Full payloads may contain credentials. Never log or derive Debug for this type.
 pub struct RebuildRecord {
     pub admission: AdmissionRecord,

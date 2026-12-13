@@ -11,6 +11,8 @@ assertions in temporary source trees.
 | Decision | Production code | Independent check |
 |---|---|---|
 | Choose a signer | [routing.rs](../core/src/pools/routing.rs) | For 1–256 members, the entire 64-bit hash falls in the selected bucket. A retry gets the looked-up index or fails if the pin is absent or invalid. |
+| Decode the stored phase | [Row and history decisions](../core/src/recovery/policy.rs) | Each stored state tag and binding bit selects the intended one of six nonempty phases. Every action has the reference result on that phase. |
+| Admit a live history on startup | [History check](../core/src/recovery/inventory.rs) | Across all 64-bit counts, unbound work has zero attempts, bound work has at least one, Solana has at most one and no live work has another replay key or terminal evidence. |
 | Authorize an action | [policy.rs](../core/src/recovery/policy.rs) | [The reference matrix](rust/src/state_table.rs) lists all 7 phases × 13 action variants including flag combinations. Check each result and independently exclude sending after unsigned failure, cancellation or quarantine. |
 | Bound group size | [fits](../core/src/recovery/policy.rs) | No wrapped sum, no caller above 64 rows, no group above 128 rows, and no multi-request group above 4 MiB. A single large legal item can run alone. |
 | Spend a Solana recovery grant | [recovery_credit](../core/src/recovery/policy.rs) | Monotone consumption up to 20, no second credit inside two seconds, no replenishment on clock rollback and no grant for malformed counters or times. |
@@ -24,6 +26,26 @@ replay key, receipt and chain, checking ownership, persisting the change and
 validating continuity remain separate obligations. The matrix checks the
 **decision function**, including invalid combinations. It cannot prove SQL
 always supplies the right inputs, or that no caller bypasses the function.
+
+### Reading the journal
+
+The phase proof imports the production mapping and decision function.
+The isolated proof crate supplies the three enum names in place of the
+serializable type. It treats the stored tag and the presence of the replay
+key as inputs. It does not verify parsing or the database engine.
+
+Before normal startup acknowledges a pending transition, before reattaching
+Redis and before changing recovery epochs, Engine checks foreign keys and
+compares each live admission to its attempts and terminal witnesses. It also
+checks the Solana recovery digest reference. The check adds no queries on
+the submission path.
+
+[Restart tests](../core/src/recovery/history_index_tests.rs) damage seven
+relationships in databases that still pass SQLite `quick_check`. All three
+operations must refuse the database and preserve the control record and
+Redis marker. This is a consistency test. Missing history in a coherent
+older snapshot, incorrect payloads, forgery and undetected disk failures
+remain outside its guarantee.
 
 ### History invariant
 

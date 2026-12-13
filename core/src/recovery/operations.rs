@@ -50,6 +50,7 @@ impl RecoveryJournal {
         let c = control(&conn)?;
         solana_projection::validate_schema(&conn)?;
         let pending = projection::load(&conn, &c)?;
+        super::inventory::validate_active_history(&conn)?;
         if c.namespace != namespace {
             return Err(RecoveryError::Invalid(
                 "configured namespace does not match ledger",
@@ -143,6 +144,7 @@ impl RecoveryJournal {
         let conn = connection(path, false)?;
         let old = control(&conn)?;
         let discarded_pending = projection::load(&conn, &old)?;
+        super::inventory::validate_active_history(&conn)?;
         // Repeated equivalent evidence is a no-op. A second retained witness
         // therefore means an unresolved contradiction, not a Redis-only disaster.
         let terminal_conflict: bool = conn.query_row(

@@ -342,3 +342,74 @@ async fn cancelled_startup_retains_owner_until_blocking_ddl_finishes() {
     drop(j);
     f.cleanup(&[]).await;
 }
+
+/// quick_check sees each of these as a physically valid database. No owner
+/// may run, acknowledge, or change epochs once the rows contradict each other.
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn startup_and_offline_recovery_reject_inconsistent_live_authority() {
+    for damage in [
+        "UPDATE admissions SET replay_key=NULL",
+        "DELETE FROM attempts",
+        "UPDATE attempts SET replay_key='different-binding'",
+        "INSERT INTO terminal_evidence(id,evidence) VALUES('s','{}')",
+        "INSERT INTO attempts(id,replay_key,digest,payload)
+         SELECT id,replay_key,'another-digest',payload FROM attempts",
+        "INSERT INTO solana_recovery VALUES('s','missing-digest',0,0)",
+        "PRAGMA foreign_keys=OFF; DELETE FROM admissions",
+    ] {
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        let signature = solana_signature::Signature::from([7u8; 64]).to_string();
+        admit(&j, "solana", "s", request("s")).await;
+        j.before_broadcast(
+            "solana",
+            "s",
+            &format!("solana:devnet:{signature}"),
+            json!({"chainId":"devnet","signature":signature,"attempt":{
+                "signature":signature,"signed_transaction":"retained"}}),
+        )
+        .await
+        .unwrap();
+        drop(j);
+        let healthy = open_result(&f).await.unwrap();
+        drop(healthy);
+        let conn = connection(&f.path, false).unwrap();
+        conn.execute_batch(damage).unwrap();
+        let check: String = conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+        let before = control(&conn).unwrap();
+        let mut redis = redis_connection(&f.url).await.unwrap();
+        let marker: String = redis.get(before.key()).await.unwrap();
+        let fresh = format!("refuse_{}", uuid::Uuid::new_v4().simple());
+        let replacement = Some(fresh.clone());
+        for result in [
+            open_result(&f).await.map(drop),
+            RecoveryJournal::reattach(&f.path, &f.url, before.namespace.clone())
+                .await
+                .map(drop),
+            RecoveryJournal::recover(&f.path, &f.url, replacement.clone())
+                .await
+                .map(drop),
+        ] {
+            assert!(
+                matches!(result,Err(RecoveryError::RecoveryRequired(message))
+                if message.starts_with("inconsistent recovery history")),
+                "{damage}"
+            );
+        }
+        assert!(control(&conn).unwrap() == before);
+        assert_eq!(redis.get::<_, String>(before.key()).await.unwrap(), marker);
+        assert!(
+            !redis
+                .exists::<_, bool>(marker_key(&replacement))
+                .await
+                .unwrap()
+        );
+        drop(conn);
+        f.cleanup(&[&fresh]).await;
+    }
+}

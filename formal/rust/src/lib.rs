@@ -15,6 +15,24 @@ mod routing;
 mod solana_finality;
 mod state_table;
 
+/// Only the three enum tags substitute for the serde type in recovery.rs.
+/// The phase decoder and consistency rule are production implementations.
+#[derive(Clone, Copy)]
+enum AdmissionState {
+    Admitted,
+    Terminal,
+    Quarantined,
+}
+
+fn stored_row(state: AdmissionState, bound: bool) -> usize {
+    use AdmissionState::*;
+    match state {
+        Admitted => 1 + usize::from(bound),
+        Terminal => 3 + usize::from(bound),
+        Quarantined => 5 + usize::from(bound),
+    }
+}
+
 /// Inductive invariant for an arbitrary history of committed policy decisions.
 /// Each bit says an event has happened at least once. It is never cleared.
 /// Missing starts empty. Offline quarantine can also supply the fenced
@@ -244,6 +262,44 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn stored_phase_and_decisions_match_reference_rows() {
+        use state_table::*;
+        let state = if kani::any() {
+            AdmissionState::Admitted
+        } else if kani::any() {
+            AdmissionState::Terminal
+        } else {
+            AdmissionState::Quarantined
+        };
+        let bound: bool = kani::any();
+        let action: usize = kani::any();
+        kani::assume(action < INPUTS.len());
+        let row = stored_row(state, bound);
+        let phase = state.phase(bound);
+        assert!(phase == STATES[row], "stored phase");
+        assert!(
+            phase.decide(INPUTS[action]) == EXPECTED[row][action],
+            "stored action"
+        );
+    }
+
+    #[kani::proof]
+    fn startup_accepts_only_consistent_live_history() {
+        let history = policy::ActiveHistory {
+            solana: kani::any(),
+            bound: kani::any(),
+            attempts: kani::any(),
+            other_key: kani::any(),
+            terminal: kani::any(),
+        };
+        let valid = history.bound == (history.attempts != 0)
+            && (!history.solana || history.attempts <= 1)
+            && !history.terminal
+            && !history.other_key;
+        assert!(history.consistent() == valid, "live history consistency");
+    }
+
+    #[kani::proof]
     fn journal_decisions_match_exhaustive_table() {
         use state_table::*;
         let i: usize = kani::any();
@@ -457,6 +513,34 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_roles_and_extreme_attempt_counts() {
+        use AdmissionState::*;
+        for bound in [false, true] {
+            for tag in [Admitted, Terminal, Quarantined] {
+                assert_eq!(
+                    tag.phase(bound),
+                    state_table::STATES[stored_row(tag, bound)]
+                );
+            }
+            for solana in [false, true] {
+                for attempts in [0, 1, 2, u64::MAX] {
+                    let history = policy::ActiveHistory {
+                        solana,
+                        bound,
+                        attempts,
+                        other_key: false,
+                        terminal: false,
+                    };
+                    assert_eq!(
+                        history.consistent(),
+                        bound == (attempts > 0) && (!solana || attempts <= 1)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn history_step_for_all_phases_and_actions() {

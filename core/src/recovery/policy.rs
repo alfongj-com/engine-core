@@ -3,6 +3,44 @@
 //! ownership, wire/receipt membership, leases and continuity. Kani imports
 //! this file directly, including the bounds used in production.
 
+use super::AdmissionState;
+
+impl AdmissionState {
+    pub(super) fn phase(self, bound: bool) -> Phase {
+        match (self, bound) {
+            (Self::Admitted, false) => Phase::Ready,
+            (Self::Admitted, true) => Phase::Bound,
+            (Self::Terminal, false) => Phase::Rejected,
+            (Self::Terminal, true) => Phase::Settled,
+            (Self::Quarantined, false) => Phase::Cancelled,
+            (Self::Quarantined, true) => Phase::Quarantined,
+        }
+    }
+}
+
+/// Minimal facts from a live admission and its independent history. A
+/// historical EVM replacement may add a wire but never a second replay key.
+pub(super) struct ActiveHistory {
+    pub solana: bool,
+    pub bound: bool,
+    pub attempts: u64,
+    pub other_key: bool,
+    pub terminal: bool,
+}
+
+impl ActiveHistory {
+    pub(super) fn consistent(&self) -> bool {
+        if self.other_key || self.terminal {
+            return false;
+        }
+        match AdmissionState::Admitted.phase(self.bound) {
+            Phase::Ready => self.attempts == 0,
+            Phase::Bound => self.attempts == 1 || (!self.solana && self.attempts > 1),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Phase {
     Missing,

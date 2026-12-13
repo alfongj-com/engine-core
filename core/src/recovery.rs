@@ -119,17 +119,6 @@ pub enum AdmissionState {
     Quarantined,
 }
 impl AdmissionState {
-    fn phase(self, bound: bool) -> Phase {
-        match (self, bound) {
-            (Self::Admitted, false) => Phase::Ready,
-            (Self::Admitted, true) => Phase::Bound,
-            (Self::Terminal, false) => Phase::Rejected,
-            (Self::Terminal, true) => Phase::Settled,
-            (Self::Quarantined, false) => Phase::Cancelled,
-            (Self::Quarantined, true) => Phase::Quarantined,
-        }
-    }
-
     fn parse(s: &str) -> Result<Self> {
         match s {
             "admitted" => Ok(Self::Admitted),
@@ -941,6 +930,11 @@ impl RecoveryJournal {
                 .db(|conn| solana_projection::validate_schema(conn))
                 .await;
             preparing.storage_result(schema_check).await?;
+            // Never acknowledge pending publication against an incoherent
+            // live history. Preserve both stores for offline inspection.
+            preparing
+                .db(|conn| inventory::validate_active_history(conn))
+                .await?;
             preparing.healthy_locked().await?;
             // Blocking work may outlive its async task during runtime shutdown.
             let ddl_owner = preparing.clone();

@@ -2,7 +2,8 @@
 
 [TLA+ and TLC](https://docs.tlapl.us/using:tlc:start) explore finite protocol
 models under different schedules and failures. [Kani](https://model-checking.github.io/kani/)
-checks the actual Rust rules for journal decisions, group limits, signer routing,
+checks the Rust rules for stored phases, live history, journal decisions,
+group limits, signer routing,
 recovery credits, nonce ranges, dispatch limits, finality and fee arithmetic. The
 [journal history proof](pools.md#history-invariant) checks that successful
 decisions cannot erase prior events or reopen execution. The

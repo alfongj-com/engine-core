@@ -45,7 +45,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "c769fa67af52dc64a33a3ec2f6a219d0b8f54beeb83775681b81494bc1a6bc39",
+      "sha256": "9bde32d32d512530ad4f42099b1f40ae38ecbf2a1726e4abcfd6e4d2002f4f6b",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -68,7 +68,7 @@
     },
     {
       "path": "core/src/recovery/operations.rs",
-      "sha256": "3a115e52f3467288c9b9fbfcb1e3c9bdfcbe76dc10f7f7e34361ed0506b6bb31",
+      "sha256": "3218d76c92a035cee1750886cf92f8cc4e7e8f19822f1b58aaf46b981bc5bcdf",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
@@ -86,12 +86,14 @@
     },
     {
       "path": "core/src/recovery/history_index_tests.rs",
-      "sha256": "dc4214cae11f4097207e878eb93a7415c61156cf9fa615df9198ef79a95c2c82",
+      "sha256": "63cc76f8f274ba3c62c8bf3bc8d852083b00416019c556264435f4440bd9e8bf",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
-        "PoolAssignment"
+        "PoolAssignment",
+        "PooledExecution",
+        "SolanaRetainedAttempt"
       ]
     },
     {
@@ -855,13 +857,15 @@
     },
     {
       "path": "core/src/recovery/inventory.rs",
-      "sha256": "cf97eebb13ce4a78d19530065e388e5a216b0af48637c3dadbb5173c58865265",
+      "sha256": "ed185bca954d825e65e34d2367db2725db5f2a5158ac499a6e1a1277c9ed220b",
       "models": [
         "DisasterRecovery",
         "QueueRebuild",
         "PoolAssignment",
         "PoolNetwork",
-        "PoolStatus"
+        "PoolStatus",
+        "PooledExecution",
+        "SolanaRetainedAttempt"
       ]
     },
     {
@@ -1027,13 +1031,14 @@
     },
     {
       "path": "core/src/recovery/policy.rs",
-      "sha256": "357eb1864d18e8e144e81d5f5b9da5f43afe8249f3c6bfea2dd48a2ff49f28fb",
+      "sha256": "6b37924162d1db916ff74b8ab17ea09007846e3a091259048b06195b891a190f",
       "models": [
         "PooledExecution",
         "SolanaRetainedAttempt",
         "IntentCancellation",
         "JournalGroup",
-        "JournalPacking"
+        "JournalPacking",
+        "DisasterRecovery"
       ]
     },
     {
