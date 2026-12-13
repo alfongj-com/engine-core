@@ -6,20 +6,15 @@ use serde::{Deserialize, Serialize};
 use crate::{DurableExecution, Queue, error::TwmqError};
 
 /// Defines how job idempotency is handled
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub enum IdempotencyMode {
     /// Jobs stay in the deduplication set until pruned (existing behavior)
     /// This prevents duplicate jobs from being added even after completion
+    #[default]
     Permanent,
     /// Jobs are removed from the deduplication set immediately upon completion
     /// This only prevents duplicates of pending/delayed/active jobs
     Active,
-}
-
-impl Default for IdempotencyMode {
-    fn default() -> Self {
-        Self::Permanent
-    }
 }
 
 #[derive(Clone, Debug)]

@@ -231,20 +231,18 @@ mod proofs {
     }
 
     #[kani::proof]
-    fn short_nack_uses_first_safe_millisecond() {
+    fn delay_uses_first_safe_millisecond() {
         use std::time::Duration;
-        let now_secs: u64 = kani::any();
-        let now_ns: u32 = kani::any();
-        let delay_ns: u32 = kani::any();
-        kani::assume(now_ns < 1_000_000_000);
-        kani::assume(delay_ns > 0 && delay_ns < 1_000_000_000);
-        let now = Duration::new(now_secs, now_ns);
-        let delay = Duration::new(0, delay_ns);
-        let score = deadline::nack_millis(now, delay);
-        // Compare the subsecond displacement to avoid multiplying the
-        // shared Unix-second origin twice in the bit-vector solver.
-        let requested = u128::from(now_ns) + u128::from(delay_ns);
-        let encoded = (score - u128::from(now_secs) * 1_000) * 1_000_000;
+        let (a, b): (u64, u64) = kani::any();
+        let (start, extra): (u32, u32) = kani::any();
+        kani::assume(start < 1_000_000_000 && extra < 1_000_000_000);
+        let now = Duration::new(a, start);
+        let delay = Duration::new(b, extra);
+        let score = deadline::delay_millis(now, delay);
+        let base = (u128::from(a) + u128::from(b)) * 1_000;
+        assert!(score >= base, "no clock wrap");
+        let requested = u128::from(start) + u128::from(extra);
+        let encoded = (score - base) * 1_000_000;
         assert!(
             encoded >= requested && encoded - requested < 1_000_000,
             "first safe millisecond"
@@ -252,19 +250,13 @@ mod proofs {
     }
 
     #[kani::proof]
-    fn coarse_nack_keeps_legacy_score() {
-        use std::time::Duration;
-        let (a, b): (u64, u64) = kani::any();
-        let (nano, fraction): (u32, u32) = kani::any();
-        kani::assume(nano < 1_000_000_000 && fraction < 1_000_000_000);
-        kani::assume(b != 0 || fraction == 0);
-        let now = Duration::new(a, nano);
-        let delay = Duration::new(b, fraction);
-        let score = deadline::nack_millis(now, delay);
-        match a.checked_add(b) {
-            Some(at) => assert!(score == u128::from(at) * 1_000, "legacy delay clock"),
-            None => assert!(score > u128::from(u64::MAX) * 1_000, "no clock wrap"),
-        }
+    fn delay_score_respects_the_precision_limit() {
+        let millis: u128 = kani::any();
+        // Largest accepted millisecond is strictly before 2^43 seconds.
+        assert!(
+            deadline::representable(millis) == (millis <= 8_796_093_022_207_999),
+            "millisecond score bound"
+        );
     }
 
     #[kani::proof]
@@ -1101,17 +1093,26 @@ mod tests {
             let now = Duration::new(epoch, nanos);
             for delay in [1, 999_999, 1_000_000, 400_000_000, 999_999_999] {
                 let delay = Duration::new(0, delay);
-                let due = deadline::nack_millis(now, delay);
+                let due = deadline::delay_millis(now, delay);
                 let target = (now + delay).as_nanos();
                 let parse = |ms| deadline::score(ms).parse::<f64>().unwrap();
                 assert_eq!(due, target.div_ceil(1_000_000));
                 assert!(parse(due - 1) < parse(due) && parse(due) < parse(due + 1));
             }
-            for seconds in [0, 1, 2, 10] {
-                let due = deadline::nack_millis(now, Duration::from_secs(seconds));
-                assert_eq!(deadline::score(due), format!("{}.000", epoch + seconds));
+            for seconds in [0, 1, 2, 10, u64::MAX] {
+                let delay = Duration::new(seconds, 789_123_456);
+                let due = deadline::delay_millis(now, delay);
+                assert_eq!(due, (now.as_nanos() + delay.as_nanos()).div_ceil(1_000_000));
+                assert_eq!(deadline::representable(due), seconds != u64::MAX);
             }
         }
+        let limit = (1u128 << 43) * 1_000;
+        let parse = |ms| deadline::score(ms).parse::<f64>().unwrap();
+        for ms in limit - 1024..limit {
+            assert!(deadline::representable(ms));
+            assert!(parse(ms - 1) < parse(ms) && parse(ms) < parse(ms + 1));
+        }
+        assert!(!deadline::representable(limit));
     }
 
     #[test]

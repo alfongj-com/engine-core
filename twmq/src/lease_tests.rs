@@ -66,18 +66,22 @@ pub(crate) async fn cleanup(conn: &mut ConnectionManager, prefix: &str) {
 }
 
 #[test]
-fn short_delays_round_up_without_changing_the_score_unit() {
-    use deadline::{nack_millis, score};
+fn all_delays_round_up_without_changing_the_score_unit() {
+    use deadline::{delay_millis, score};
     let base = Duration::from_micros(1_800_000_000_123_456);
-    let due = |delay| score(nack_millis(base, delay));
+    let due = |delay| score(delay_millis(base, delay));
     assert_eq!(score(base.as_millis()), "1800000000.123");
     assert_eq!(due(Duration::from_nanos(1)), "1800000000.124");
     assert_eq!(due(Duration::from_millis(400)), "1800000000.524");
     assert_eq!(due(Duration::from_micros(876_544)), "1800000001.000");
     assert_eq!(due(Duration::from_micros(876_545)), "1800000001.001");
-    assert_eq!(due(Duration::ZERO), "1800000000.000");
-    assert_eq!(due(Duration::from_millis(1_400)), "1800000001.000");
-    assert_eq!(due(Duration::from_secs(10)), "1800000010.000");
+    assert_eq!(due(Duration::ZERO), "1800000000.124");
+    assert_eq!(due(Duration::from_millis(1_400)), "1800000001.524");
+    assert_eq!(due(Duration::from_secs(10)), "1800000010.124");
+    let edge = Duration::from_secs(1u64 << 43);
+    assert!(delay_score(edge - Duration::from_millis(2), Duration::from_millis(1)).is_ok());
+    assert!(delay_score(edge - Duration::from_millis(1), Duration::from_millis(1)).is_err());
+    assert!(delay_score(Duration::MAX, Duration::MAX).is_err());
 }
 
 #[tokio::test]
@@ -1320,9 +1324,16 @@ async fn delayed_hook_keeps_its_original_payload_and_deadline() {
         .job(1)
         .with_id("next")
         .with_delay(crate::job::DelayOptions {
-            delay: Duration::from_secs(600),
+            delay: Duration::from_millis(600_900),
             position: RequeuePosition::First,
         });
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    let before = now();
     tx.queue_job(job)
         .unwrap()
         .queue_job(q.clone().job(2).with_id("next"))
@@ -1330,8 +1341,8 @@ async fn delayed_hook_keeps_its_original_payload_and_deadline() {
     commands.query_async::<()>(&mut conn).await.unwrap();
     let next = q.get_job("next").await.unwrap().unwrap();
     assert_eq!((next.data, next.attempts), (1, 0));
-    let deadline: u64 = conn.zscore(q.delayed_zset_name(), "next").await.unwrap();
-    assert_eq!(deadline, next.created_at + 600);
+    let deadline: f64 = conn.zscore(q.delayed_zset_name(), "next").await.unwrap();
+    assert!((before + 600.9..=now() + 600.901).contains(&deadline));
     assert_eq!(q.count(JobStatus::Pending).await.unwrap(), 0);
     assert!(q.pop_batch_jobs(1).await.unwrap().is_empty());
     cleanup(&mut conn, &format!("twmq:{}", q.name())).await;

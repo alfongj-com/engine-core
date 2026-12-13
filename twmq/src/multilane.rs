@@ -9,7 +9,7 @@ use tracing::Instrument;
 
 use crate::{
     CancelResult, DurableExecution, FailHookData, NackHookData, QueueInternalErrorHookData,
-    SuccessHookData, UserCancellable, delay_to_queue_seconds,
+    SuccessHookData, UserCancellable,
     error::TwmqError,
     hooks::TransactionContext,
     job::{
@@ -166,7 +166,7 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             local lane_delayed_zset = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':delayed'
             local lane_pending_list = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':pending'
 
-            local delayed_jobs = redis.call('ZRANGEBYSCORE', lane_delayed_zset, 0, now)
+            local delayed_jobs = redis.call('ZRANGEBYSCORE', lane_delayed_zset, 0, ARGV[6])
             for _, job_id in ipairs(delayed_jobs) do
                 local job_meta_hash = 'twmq_multilane:' .. queue_id .. ':job:' .. job_id .. ':meta'
                 local reentry_position = redis.call('HGET', job_meta_hash, 'reentry_position') or 'last'
@@ -601,47 +601,13 @@ impl<H: DurableExecution> MultilaneQueue<H> {
 
     /// Get job by ID (works across all lanes)
     pub async fn get_job(&self, job_id: &str) -> Result<Option<Job<H::JobData>>, TwmqError> {
-        let mut conn = self.redis.clone();
-        let meta_key = self.job_meta_hash_name(job_id);
-        let (job_data_t_json, meta_fields): (
-            Option<String>,
-            (
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ),
-        ) = redis::pipe()
-            .hget(&self.keys.job_data_hash, job_id)
-            .cmd("HMGET")
-            .arg(&meta_key)
-            .arg("attempts")
-            .arg("created_at")
-            .arg("processed_at")
-            .arg("finished_at")
-            .query_async(&mut conn)
-            .await?;
-
-        if let Some(data_json) = job_data_t_json {
-            let data_t: H::JobData = serde_json::from_str(&data_json)?;
-            let (attempts_s, created_at_s, processed_at_s, finished_at_s) = meta_fields;
-
-            let attempts: u32 = attempts_s.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let created_at: u64 = created_at_s.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let processed_at: Option<u64> = processed_at_s.and_then(|s| s.parse().ok());
-            let finished_at: Option<u64> = finished_at_s.and_then(|s| s.parse().ok());
-
-            Ok(Some(Job {
-                id: job_id.to_string(),
-                data: data_t,
-                attempts,
-                created_at,
-                processed_at,
-                finished_at,
-            }))
-        } else {
-            Ok(None)
-        }
+        Job::read(
+            &self.redis,
+            &self.keys.job_data_hash,
+            &self.job_meta_hash_name(job_id),
+            job_id,
+        )
+        .await
     }
 
     /// Count jobs by status across all lanes or for a specific lane
@@ -773,6 +739,15 @@ impl<H: DurableExecution> MultilaneQueue<H> {
         self: &Arc<Self>,
         batch_size: usize,
     ) -> RedisResult<Vec<(String, BorrowedJob<H::JobData>)>> {
+        let sampled = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        self.pop_batch_at(batch_size, sampled).await
+    }
+
+    async fn pop_batch_at(
+        self: &Arc<Self>,
+        batch_size: usize,
+        sampled: Duration,
+    ) -> RedisResult<Vec<(String, BorrowedJob<H::JobData>)>> {
         if batch_size > 0 {
             self.options.check_lease()?;
         }
@@ -781,16 +756,9 @@ impl<H: DurableExecution> MultilaneQueue<H> {
         self.poll_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        let results_from_lua: (
-            Vec<(String, String, String, String, String, String, String)>,
-            Vec<(String, String)>,
-            Vec<(String, String)>,
-        ) = timings::measure(
+        let now = sampled.as_secs();
+        type Row = (String, String, String, String, String, String, String);
+        let results_from_lua: crate::job::PopReply<Row, (String, String)> = timings::measure(
             QueueType::Multilane,
             Phase::RedisPop,
             MULTILANE_POP_BATCH_SCRIPT
@@ -803,6 +771,7 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                 .arg(batch_size)
                 .arg(self.options.lease_duration.as_secs())
                 .arg(nanoid::nanoid!())
+                .arg(crate::deadline::score(sampled.as_millis()))
                 .invoke_async(&mut self.redis.clone()),
         )
         .await?;
@@ -1028,45 +997,6 @@ impl<H: DurableExecution> MultilaneQueue<H> {
         .await
     }
 
-    fn add_nack_operations(
-        &self,
-        job: &BorrowedJob<H::JobData>,
-        lease_key: &str,
-        meta_key: &str,
-        error: &H::ErrorData,
-        delay: Option<Duration>,
-        position: RequeuePosition,
-        pipeline: &mut Pipeline,
-    ) -> Result<(), TwmqError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        pipeline.del(lease_key);
-        pipeline.hdel(meta_key, "lease_token");
-
-        let error_record = JobErrorRecord {
-            attempt: job.job.attempts,
-            error,
-            details: JobErrorType::nack(delay, position),
-            created_at: now,
-        };
-
-        let error_json = crate::diagnostics::encode_record(&error_record)?;
-        crate::diagnostics::append_record(
-            pipeline,
-            &self.job_errors_list_name(&job.job.id),
-            error_json,
-        );
-
-        Ok(())
-    }
-
-    async fn post_nack_completion(&self) -> Result<(), TwmqError> {
-        Ok(())
-    }
-
     fn add_fail_operations(
         &self,
         job: &BorrowedJob<H::JobData>,
@@ -1175,43 +1105,23 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                 self.handler
                     .on_nack(job, nack_hook_data, &mut tx_context)
                     .await;
-                self.add_nack_operations(
-                    job,
-                    &lease_key,
-                    &meta_key,
-                    error,
-                    *delay,
-                    *position,
-                    &mut hook_pipeline,
-                )?;
-
-                // Remove from lane's active hash and requeue to appropriate lane queue
-                hook_pipeline.hdel(self.lane_active_hash_name(lane_id), &job.job.id);
-
-                if let Some(delay_duration) = delay {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap()
-                        .as_secs();
-                    let delay_until = now + delay_to_queue_seconds(*delay_duration);
-
-                    hook_pipeline
-                        .hset(meta_key.as_ref(), "reentry_position", position.as_str())
-                        .zadd(
-                            self.lane_delayed_zset_name(lane_id),
-                            &job.job.id,
-                            delay_until,
-                        );
+                let target = if delay.is_some() {
+                    self.lane_delayed_zset_name(lane_id)
                 } else {
-                    match position {
-                        RequeuePosition::First => {
-                            hook_pipeline.lpush(self.lane_pending_list_name(lane_id), &job.job.id);
-                        }
-                        RequeuePosition::Last => {
-                            hook_pipeline.rpush(self.lane_pending_list_name(lane_id), &job.job.id);
-                        }
-                    }
+                    self.lane_pending_list_name(lane_id)
+                };
+                return crate::requeue::Retry {
+                    redis: &self.redis,
+                    transactions: &self.transaction_connections,
+                    lease: &lease_key,
+                    meta: &meta_key,
+                    errors: &self.job_errors_list_name(job.id()),
+                    active: &self.lane_active_hash_name(lane_id),
+                    target: &target,
+                    lane: Some(lane_id),
                 }
+                .commit(job, error, *delay, *position, hook_pipeline)
+                .await;
             }
             Err(JobError::Fail(error)) => {
                 let fail_hook_data = FailHookData { error };
@@ -1229,10 +1139,10 @@ impl<H: DurableExecution> MultilaneQueue<H> {
             .commit_if_leased(QueueType::Multilane, &lease_key, hook_pipeline)
             .await?
         {
-            match &result {
-                Ok(_) => self.post_success_completion().await?,
-                Err(JobError::Nack { .. }) => self.post_nack_completion().await?,
-                Err(JobError::Fail(_)) => self.post_fail_completion().await?,
+            if result.is_ok() {
+                self.post_success_completion().await?;
+            } else {
+                self.post_fail_completion().await?;
             }
         }
         Ok(())

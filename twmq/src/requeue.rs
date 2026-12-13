@@ -1,14 +1,14 @@
-//! Completion of a single-queue retry. Hooks run once in Rust. Their Redis
-//! commands still need the watched transaction. Without hook writes, the
-//! lease check and the entire requeue fit in one Redis operation.
-
+//! Lease-checked retries use the same operation for a single queue and
+//! each lane. Hook writes join it in the watched transaction. Without
+//! hook writes, only one Redis script is needed.
 use super::*;
 
 const REQUEUE: &str = r#"
     if not redis.call('GET', KEYS[1]) then return 0 end
     local id = ARGV[1]
     if redis.call('HGET', KEYS[3], 'lease_token') ~= ARGV[2]
-        or redis.call('HEXISTS', KEYS[2], id) ~= 1 then
+        or redis.call('HEXISTS', KEYS[2], id) ~= 1
+        or (ARGV[7] and redis.call('HGET', KEYS[3], 'lane_id') ~= ARGV[7]) then
         return redis.error_reply('missing active retry owner')
     end
 
@@ -40,12 +40,22 @@ const REQUEUE: &str = r#"
 "#;
 static SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(REQUEUE));
 
-impl<H: DurableExecution> Queue<H> {
-    pub(super) async fn commit_retry(
-        &self,
-        job: &BorrowedJob<H::JobData>,
-        (lease, meta): (&str, &str),
-        error: &H::ErrorData,
+pub(super) struct Retry<'a> {
+    pub redis: &'a ConnectionManager,
+    pub transactions: &'a transaction::TransactionConnections,
+    pub lease: &'a str,
+    pub meta: &'a str,
+    pub active: &'a str,
+    pub errors: &'a str,
+    pub target: &'a str,
+    pub lane: Option<&'a str>,
+}
+
+impl Retry<'_> {
+    pub(super) async fn commit<D: Clone, E: Serialize>(
+        self,
+        job: &BorrowedJob<D>,
+        error: &E,
         delay: Option<Duration>,
         position: RequeuePosition,
         mut hooks: Pipeline,
@@ -57,17 +67,16 @@ impl<H: DurableExecution> Queue<H> {
             details: JobErrorType::nack(delay, position),
             created_at: sampled.as_secs(),
         })?;
-        let keys = self.keys();
-        let errors = self.job_errors_list_name(job.id());
-        let destination = if delay.is_some() {
-            &keys.delayed_zset
+        let targets = [self.lease, self.active, self.meta, self.errors, self.target];
+        let kind = if self.lane.is_some() {
+            QueueType::Multilane
         } else {
-            &keys.pending_list
+            QueueType::Single
         };
-        let targets = [lease, keys.active_hash.as_str(), meta, &errors, destination];
         let last = (diagnostics::MAX_JOB_ERROR_RECORDS - 1).to_string();
         let due = delay
-            .map(|d| deadline::score(deadline::nack_millis(sampled, d)))
+            .map(|d| delay_score(sampled, d))
+            .transpose()?
             .unwrap_or_default();
         let args = [
             job.id(),
@@ -76,17 +85,23 @@ impl<H: DurableExecution> Queue<H> {
             &last,
             &due,
             position.as_str(),
+            self.lane.unwrap_or_default(),
         ];
+        let args = if self.lane.is_some() {
+            &args[..]
+        } else {
+            &args[..6]
+        };
 
         if hooks.is_empty() {
             // A zero return means the lease expired or was already consumed.
             // Do not retry ambiguous transport failures or use an old checkout.
             let _: bool = timings::measure(
-                QueueType::Single,
+                kind,
                 Phase::Exec,
                 SCRIPT
                     .key(&targets[..])
-                    .arg(&args[..])
+                    .arg(args)
                     .invoke_async(&mut self.redis.clone()),
             )
             .await?;
@@ -98,9 +113,9 @@ impl<H: DurableExecution> Queue<H> {
                 .arg(REQUEUE)
                 .arg(targets.len())
                 .arg(&targets[..])
-                .arg(&args[..]);
-            self.transaction_connections
-                .commit_if_leased(QueueType::Single, lease, hooks)
+                .arg(args);
+            self.transactions
+                .commit_if_leased(kind, self.lease, hooks)
                 .await?;
         }
         Ok(())

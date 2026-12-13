@@ -340,16 +340,14 @@ static PRUNE_TERMINAL_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn delay_to_queue_seconds(delay: Duration) -> u64 {
-    let delay_secs = delay.as_secs();
-
-    if delay.is_zero() {
-        0
-    } else if delay_secs == 0 {
-        1
-    } else {
-        delay_secs
+fn delay_score(now: Duration, delay: Duration) -> Result<String, TwmqError> {
+    let millis = deadline::delay_millis(now, delay);
+    if !deadline::representable(millis) {
+        return Err(TwmqError::Runtime {
+            message: "Delay exceeds the millisecond resolution of Redis scores".into(),
+        });
     }
+    Ok(deadline::score(millis))
 }
 
 // Trait for error types to implement user cancellation
@@ -639,48 +637,13 @@ impl<H: DurableExecution> Queue<H> {
     }
 
     pub async fn get_job(&self, job_id: &str) -> Result<Option<Job<H::JobData>>, TwmqError> {
-        let mut conn = self.redis.clone();
-        let keys = self.keys();
-        let meta_key = self.job_meta_hash_name(job_id);
-        let (job_data_t_json, meta_fields): (
-            Option<String>,
-            (
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ),
-        ) = redis::pipe()
-            .hget(&keys.job_data_hash, job_id)
-            .cmd("HMGET")
-            .arg(&meta_key)
-            .arg("attempts")
-            .arg("created_at")
-            .arg("processed_at")
-            .arg("finished_at")
-            .query_async(&mut conn)
-            .await?;
-
-        if let Some(data_json) = job_data_t_json {
-            let data_t: H::JobData = serde_json::from_str(&data_json)?;
-            let (attempts_s, created_at_s, processed_at_s, finished_at_s) = meta_fields;
-
-            let attempts: u32 = attempts_s.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let created_at: u64 = created_at_s.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let processed_at: Option<u64> = processed_at_s.and_then(|s| s.parse().ok());
-            let finished_at: Option<u64> = finished_at_s.and_then(|s| s.parse().ok());
-
-            Ok(Some(Job {
-                id: job_id.to_string(),
-                data: data_t,
-                attempts,
-                created_at,
-                processed_at,
-                finished_at,
-            }))
-        } else {
-            Ok(None)
-        }
+        Job::read(
+            &self.redis,
+            &self.keys().job_data_hash,
+            &self.job_meta_hash_name(job_id),
+            job_id,
+        )
+        .await
     }
 
     pub async fn count(&self, status: JobStatus) -> Result<usize, TwmqError> {
@@ -789,11 +752,8 @@ impl<H: DurableExecution> Queue<H> {
 
         let now = sampled.as_secs();
         let keys = self.keys();
-        let results_from_lua: (
-            Vec<(String, String, String, String, String, String)>,
-            Vec<String>,
-            Vec<String>,
-        ) = timings::measure(
+        type Row = (String, String, String, String, String, String);
+        let results_from_lua: crate::job::PopReply<Row, String> = timings::measure(
             QueueType::Single,
             Phase::RedisPop,
             POP_BATCH_SCRIPT
@@ -1165,16 +1125,23 @@ impl<H: DurableExecution> Queue<H> {
                 self.handler
                     .on_nack(job, nack_hook_data, &mut tx_context)
                     .await;
-                return self
-                    .commit_retry(
-                        job,
-                        (&lease_key, &meta_key),
-                        error,
-                        *delay,
-                        *position,
-                        hook_pipeline,
-                    )
-                    .await;
+                let keys = self.keys();
+                return crate::requeue::Retry {
+                    redis: &self.redis,
+                    transactions: &self.transaction_connections,
+                    lease: &lease_key,
+                    meta: &meta_key,
+                    errors: &self.job_errors_list_name(job.id()),
+                    active: &keys.active_hash,
+                    target: if delay.is_some() {
+                        &keys.delayed_zset
+                    } else {
+                        &keys.pending_list
+                    },
+                    lane: None,
+                }
+                .commit(job, error, *delay, *position, hook_pipeline)
+                .await;
             }
             Err(JobError::Fail(error)) => {
                 let fail_hook_data = FailHookData { error };

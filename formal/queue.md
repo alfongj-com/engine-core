@@ -114,11 +114,12 @@ argument. Queue recovery cannot cancel a network send that already
 started. Existing signed-attempt, receipt and nonce checks still apply.
 There is no bound on time to restart, run a worker or reach finality.
 
-## Single-queue retries
+## Queue retries
 
 On a retry, the worker runs the Rust hook once per completion call. The
 [retry script](../twmq/src/requeue.rs) checks the per-borrow lease key,
-active membership and the current token. It validates the destination and
+active membership, the current token and the lane ID when applicable.
+It validates the destination and
 diagnostic types before consuming the lease, removing the active entry,
 trimming the diagnostic list and selecting one destination. A missing lease
 leaves the job alone, including when another worker has borrowed it again.
@@ -128,8 +129,8 @@ leaves the job alone, including when another worker has borrowed it again.
   outcomes in the model, a committed transition or no transition.
 - With hook writes, `ExecCommit` covers the commands and an inline `EVAL`
   in one watched transaction. A script-cache flush cannot turn that command
-  into a cache miss after the hook has run. Multilane queues keep the watched
-  pipeline for all completions. Only Redis commands queued by the hook are
+  into a cache miss after the hook has run. Both queue types use this
+  protocol. Only Redis commands queued by the hook are
   fenced. External hook effects have no such guarantee.
 
 The execution timer includes direct calls. Their lack of a separate
@@ -137,45 +138,49 @@ connection checkout and `WATCH` is expected. [Redis tests](../twmq/src/requeue_t
 cover order, fractional and whole-second delays, duplicate calls, expired
 and changed owners, diagnostic retention, a competing watched write and
 malformed keys. They compare Redis values before and after rejected direct
-calls. The model assumes a trusted Redis primary and a private queue
+calls. [Lane tests](../twmq/src/multilane_lease_tests.rs) also check both
+destinations against eight invalid ownership or key states.
+The model assumes a trusted Redis primary and a private queue
 namespace. An out-of-memory error or a hook that corrupts queue keys can
 still leave partial writes. See [assumptions](#assumptions-and-reductions).
 
 ## QueueDeadline
 
-For a single queue, a delayed negative acknowledgement (NACK) releases the
-current lease. A worker can borrow the job again only after the delay expires
-and it acquires a fresh lease. A delay grants no authority to broadcast.
+New delayed pushes, hook admissions and retries in both queue types share a
+[deadline calculation](../twmq/src/deadline.rs). It samples the producer's
+clock while preparing the command. The wait starts at that sample. Network
+or queue latency can consume part of it before the write becomes visible.
+A retry still needs a fresh lease. No timestamp grants broadcast permission.
 
-[QueueDeadline](tla/QueueDeadline.tla) checks the `due` decision abstracted by
-`QueueLease`. Each run starts with one committed delay. A second has eight
-ticks. A new reader observes pairs of ticks and a legacy reader observes
-whole seconds. They may alternate at any poll. Time advances through two
-seconds, including the longest modeled delay. Every start phase and every
-positive delay up to one second is included.
+[QueueDeadline](tla/QueueDeadline.tla) explores every starting phase of
+one second, with eight ticks per second and two ticks per score quantum.
+New waits span zero to 17 ticks, including whole seconds, fractions and
+a carry through a second boundary. The model also includes existing integer
+deadlines at one and two seconds. Either an integer-clock legacy reader
+or a new reader can poll on each tick through the third second.
 
-* A short delay rounds up to a score quantum. A new reader rounds its clock
-  down. Either reader promotes on its first eligible poll, never before the
-  stored deadline. A pending cancellation wins even on that poll.
-* Five counterexamples cover rounding the score down, rounding the clock
-  up, mixing units, ignoring whole-second jobs and promoting before
+- A writer adds the **full** wait to its sample and rounds up once. The
+  consumer rounds down. The first eligible poll promotes the job unless
+  a pending cancellation removes it.
+- Six negative cases round the deadline down, truncate both operands,
+  round the reader up, change units, ignore old scores or promote despite
   cancellation. Witnesses reach a subsecond wake, a legacy reader processing
   a fractional score and a new reader processing an integer score.
 
-The [Rust implementation](../twmq/src/deadline.rs) uses one millisecond
-per quantum and writes decimal Unix **seconds** to the existing Redis sorted
-set. [Kani](rust/src/lib.rs) checks that every delay strictly between zero
-and one second maps to the first whole millisecond at or after the sampled
-instant plus the delay. Other NACKs keep the existing sum of integer second
-parts, with a wider accumulator to prevent wrap. Initial pushes, hooks and
-multilane scheduling retain their existing clocks. Timestamp fields and the
-Redis lease TTL still use whole seconds.
+[Kani](rust/src/lib.rs) checks that every pair of Rust durations produces
+the first whole millisecond at or after their sum without wrapping. Redis
+scores remain decimal Unix seconds. Below 2^43 seconds adjacent binary64
+numbers are less than a millisecond apart. The caller rejects deadlines at
+or beyond that boundary before queue mutation. Kani checks the integer
+range decision. [Redis tests](../twmq/src/multilane_lease_tests.rs)
+exercise both readers immediately before and at mixed deadlines. They also
+reject extreme delays without consuming the current lease. [Hook tests](../twmq/src/lease_tests.rs)
+verify a repeated admission cannot shorten its original delay.
 
-[Redis regressions](../twmq/src/lease_tests.rs) check mixed scores at the
-millisecond boundary, cancellation, integer metadata and stale completion.
-The proofs assume comparable clocks and exact ordering of millisecond scores.
-Redis's floating-point parsing, clock skew, stalls, poll frequency and
-end-to-end latency remain outside the proofs.
+Previously stored scores stay as written. Old rounded scores cannot recover
+discarded fractions. Job timestamps and Redis leases still use integer
+seconds. Floating-point parsing, clock skew, backwards jumps, network
+stalls and time to the next poll remain outside the proofs.
 
 ## Admission, reset and deferred cancellation
 

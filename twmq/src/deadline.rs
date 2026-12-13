@@ -1,18 +1,23 @@
-//! Redis scores stay in Unix seconds so existing delayed jobs and readers
-//! remain compatible. Compare whole milliseconds, rounding a short NACK up
-//! and the pop clock down. No rounding is applied to lease TTLs here.
+//! Delayed jobs use decimal Unix seconds, including legacy integer scores.
+//! Round a new deadline up to a millisecond and the reader's clock down.
+//! Metadata timestamps and Redis lease TTLs remain in whole seconds.
 use std::time::Duration;
 
 pub(super) fn score(millis: u128) -> String {
     format!("{}.{:03}", millis / 1_000, millis % 1_000)
 }
 
-pub(super) fn nack_millis(now: Duration, delay: Duration) -> u128 {
-    // Retain the persisted whole-second schedule for zero or longer delays.
-    if delay.is_zero() || delay.as_secs() > 0 {
-        return (u128::from(now.as_secs()) + u128::from(delay.as_secs())) * 1_000;
-    }
-    // Two subsecond parts fit in u32, including the carry across a second.
+/// Do the addition before rounding. Even two maximum Durations fit in
+/// this representation, including the carry from the subsecond parts.
+pub(super) fn delay_millis(now: Duration, delay: Duration) -> u128 {
     let fraction = now.subsec_nanos() + delay.subsec_nanos();
-    u128::from(now.as_secs()) * 1_000 + u128::from(fraction.div_ceil(1_000_000))
+    (u128::from(now.as_secs()) + u128::from(delay.as_secs())) * 1_000
+        + u128::from(fraction.div_ceil(1_000_000))
+}
+
+/// Below 2^43 seconds adjacent IEEE-754 binary64 values differ by at most
+/// 2^-10 seconds, strictly less than a millisecond. Do not silently merge
+/// distinct deadline quanta or wrap an unrepresentable request.
+pub(super) fn representable(millis: u128) -> bool {
+    millis < (1u128 << 43) * 1_000
 }

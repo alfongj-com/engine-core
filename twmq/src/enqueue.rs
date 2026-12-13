@@ -8,7 +8,7 @@ use redis::aio::ConnectionManager;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    QueueKeys, delay_to_queue_seconds,
+    QueueKeys, delay_score,
     error::TwmqError,
     job::{Job, JobOptions},
 };
@@ -18,7 +18,7 @@ use crate::{
 // Only the multilane variant supplies the lane index and ID.
 const PUSH: &str = r#"
     local cancel, delayed, pending, data, meta, dedup, lanes = unpack(KEYS)
-    local id, payload, now, delay, position, lane = unpack(ARGV)
+    local id, payload, now, due, position, lane = unpack(ARGV)
     if redis.call('SISMEMBER', dedup, id) == 1 then return 0 end
 
     -- Redis does not roll back earlier writes on a command error.
@@ -44,9 +44,9 @@ const PUSH: &str = r#"
         redis.call('ZADD', lanes, 'NX', 0, lane)
         redis.call('HSET', meta, 'lane_id', lane)
     end
-    if tonumber(delay) > 0 then
+    if due ~= '' then
         redis.call('HSET', meta, 'reentry_position', position)
-        redis.call('ZADD', delayed, now + delay, id)
+        redis.call('ZADD', delayed, due, id)
     else
         redis.call('RPUSH', pending, id)
     end
@@ -71,39 +71,38 @@ impl QueueKeys {
 pub(crate) struct Prepared<T: Clone> {
     job: Job<T>,
     payload: String,
-    delay: u64,
+    due: String,
     position: &'static str,
 }
 
 impl<T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static> Prepared<T> {
     pub(crate) fn new(options: JobOptions<T>) -> Result<Self, TwmqError> {
-        let (delay, position) = options.delay.map_or((0, "last"), |d| {
-            (delay_to_queue_seconds(d.delay), d.position.as_str())
-        });
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let (due, position) = match options.delay {
+            Some(d) if !d.delay.is_zero() => (delay_score(now, d.delay)?, d.position.as_str()),
+            _ => (String::new(), "last"),
+        };
         Ok(Self {
             payload: serde_json::to_string(&options.data)?,
             job: Job {
                 id: options.id,
                 data: options.data,
                 attempts: 0,
-                created_at: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs(),
+                created_at: now.as_secs(),
                 processed_at: None,
                 finished_at: None,
             },
-            delay,
+            due,
             position,
         })
     }
 
-    fn args(&self) -> (&str, &str, u64, u64, &str) {
+    fn args(&self) -> (&str, &str, u64, &str, &str) {
         (
             &self.job.id,
             &self.payload,
             self.job.created_at,
-            self.delay,
+            &self.due,
             self.position,
         )
     }

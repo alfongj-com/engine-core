@@ -299,7 +299,7 @@
         "QueueLease",
         "QueueDeadline"
       ],
-      "sha256": "9a94018cc0dd70807caeb7ea5e22c789ebf1f5ed9cd4fd3d3db7bcaf0dfaa61f"
+      "sha256": "8ab3c8731d0546739204b497b497bd11cb797ab8b08cdad10b40534f73705e76"
     },
     {
       "path": "executors/src/eoa/worker/send.rs",
@@ -689,9 +689,10 @@
     },
     {
       "path": "twmq/src/diagnostic_tests.rs",
-      "sha256": "69f2c27fa363fefb3b51102787dc5b8527a88ab28d5f11374c1ed207cf797cee",
+      "sha256": "a797dc59299f2e31e90161758d63d7bfd6c9d55eda014cdaf0aab017dfe6fba6",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "QueueDeadline"
       ]
     },
     {
@@ -703,7 +704,7 @@
     },
     {
       "path": "twmq/src/lease_tests.rs",
-      "sha256": "46e8637149645ce6fc2b08c8a770743b70ed96f2c1113cd93f5392a3eb4bf35d",
+      "sha256": "706f66de4e33739856964bc579e5ad77f2d13188f5d94b2f2f0b52b2219ba09f",
       "models": [
         "QueueLease",
         "EoaWake",
@@ -712,7 +713,7 @@
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "7eb47d0e1d84ab4d2b3f2f75a1daf250ce47923b22652596b3a3545d4d242d52",
+      "sha256": "a22f2d50f0c204abf511adb8094845e6d14c992e9e60f5d93a24d82cdf16ecbc",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
@@ -724,28 +725,31 @@
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "f480e85cd57f64f279f1f9e9b35b857c7e7172fbbc0ff1b20d87dbf37d628027",
+      "sha256": "d535e1588174930c3a1d807d9f6579f7166cfb821d13b7facddc0ee7f339e304",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
         "LaneOrder",
-        "WorkerSlots"
+        "WorkerSlots",
+        "QueueDeadline"
       ]
     },
     {
       "path": "twmq/src/multilane_diagnostic_tests.rs",
-      "sha256": "45af6e318ef61060998bc51c887c20f715e534e89aa22708d028b498a2341a06",
+      "sha256": "dbef3620bc45777acce31ed89ebb2786c0467a33d222f0c3aaa1675a02ae8602",
       "models": [
         "QueueLease",
-        "LaneOrder"
+        "LaneOrder",
+        "QueueDeadline"
       ]
     },
     {
       "path": "twmq/src/multilane_lease_tests.rs",
-      "sha256": "89bc033adb8492578f21e80db99306b2a3fc971c40874f364d1aa293ead21d6a",
+      "sha256": "ebc9ef8de48be2b85a995b616a835bc8d4caf598f41c36779c7ec0d55ad2a9e7",
       "models": [
         "QueueLease",
-        "LaneOrder"
+        "LaneOrder",
+        "QueueDeadline"
       ]
     },
     {
@@ -910,9 +914,10 @@
     {
       "path": "twmq/src/job.rs",
       "models": [
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "QueueLease"
       ],
-      "sha256": "f8319570db55a67dbd932dc8a1a2aca4f28d2efc606781519a1b0302b254f90c"
+      "sha256": "afc618e5c0d44cb37472602a464e340021d59566290351c6a073de4ef321c001"
     },
     {
       "path": "server/src/execution_router/cancellation_tests.rs",
@@ -1385,7 +1390,7 @@
     },
     {
       "path": "twmq/src/queue.rs",
-      "sha256": "fa1f87d6bfbeb3672df8128d88211a8c1b82de7be79019cc9660fabd21d23445",
+      "sha256": "f1e2611900105036abf674442027ed2d0d2d8d17ac31c9b66e9aacadfbdefd7c",
       "models": [
         "QueueLease",
         "WorkerGeneration",
@@ -1456,7 +1461,7 @@
     },
     {
       "path": "twmq/src/deadline.rs",
-      "sha256": "aa26e3f0bab0539086b6127808cd106901d2432f243465d4ede3bc231594c1ab",
+      "sha256": "eb427cc1cdce6764099d3a6f24b438f9289c3ac649d34d1ede6eac686c9c3bcf",
       "models": [
         "QueueDeadline"
       ]
@@ -1483,7 +1488,7 @@
     },
     {
       "path": "twmq/src/requeue.rs",
-      "sha256": "55dc06f9f05eeb4f2d0705b11c9eaff082be4a785fbb8758a221b9308eae7049",
+      "sha256": "94b94775860e98face42f1c82ba6794660f1a625e1ead9a30085eba7df102b66",
       "models": [
         "QueueLease",
         "QueueDeadline"
@@ -1700,10 +1705,11 @@
     },
     {
       "path": "twmq/src/enqueue.rs",
-      "sha256": "97f0a27c1e6c6686b73db348802abafea8da6629058b24af01f28c18199e541d",
+      "sha256": "f9e3c774da38cc2380985e15983146b8a84ed80289e20956f1995d8af7b9beff",
       "models": [
         "QueueLease",
-        "LaneOrder"
+        "LaneOrder",
+        "QueueDeadline"
       ]
     },
     {

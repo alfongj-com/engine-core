@@ -241,17 +241,10 @@ async fn progress_requeues_at_tail_while_unknown_and_poll_only_work_stays_delaye
             assert_eq!(options.delay, Some(Duration::from_millis(ms)), "{name}");
             let created = u128::from(record.created_at) * 1_000;
             let after = clock();
-            let (earliest, latest) = if ms < 1_000 {
-                // Record creation stores only integer seconds. Bound the
-                // subsecond sample independently on both sides of the NACK.
-                (
-                    before.max(created) + u128::from(ms),
-                    (after + 1).min(created + 1_000) + u128::from(ms),
-                )
-            } else {
-                let at = created + u128::from(ms);
-                (at, at)
-            };
+            // The diagnostic stores integer seconds. Bound the actual
+            // millisecond deadline between observations around the NACK.
+            let earliest = before.max(created) + u128::from(ms);
+            let latest = (after + 1).min(created + 1_000) + u128::from(ms);
             if let Some(at) = scheduled {
                 assert_eq!(queued, ["tail"], "{name}: delayed work stays off pending");
                 let at = (at * 1_000.0).round() as u128;

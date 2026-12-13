@@ -25,7 +25,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 | A worker drains its handlers without acknowledging an unseen loan | [WorkerSlots](queue.md#workerslots), Redis stalled-reply, panic and shutdown tests | Handler progress, Tokio semantics and recovery after process loss |
 | Unexpected worker or listener exit triggers coordinated shutdown | [ServiceDrain](queue.md#servicedrain), CLI and task interruption tests | Two representative workers, no bound on shutdown time or detection of a live but stalled task |
 | Only a live queue lease commits completion and hooks | Queue model + Redis races | Arbitrary worker populations; Redis failover |
-| Single-queue retries consume one valid lease and invalidate other watches | [QueueLease](queue.md#single-queue-retries) and real Redis races, error cases and duplicate completions | Correct types, available memory, trusted hook commands |
+| Queue retries consume one valid lease and invalidate other watches | [QueueLease](queue.md#queue-retries) and real Redis races, error cases and duplicate completions | Correct types, available memory, trusted hook commands |
 | WATCH state belongs to one completion transaction | Queue model + shared-session regression | Redis/client implementation is trusted |
 | EXEC conflict is retried; command error is not replayed | Model for conflicts; real Redis partial-error test | Model per-command partial execution and outbox repair |
 | The next loan follows the last lane served in a batch | [LaneOrder](queue.md#laneorder) and 1,134 real Redis schedules | Three persistent lanes after housekeeping. No wall-clock bound with changing membership. |

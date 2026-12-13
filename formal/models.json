@@ -2185,6 +2185,12 @@
   },
   {
     "module": "QueueDeadline",
+    "config": "QueueDeadline_coarse.cfg",
+    "expected": "invariant:NotEarly",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueDeadline",
     "config": "QueueDeadline_roundUp.cfg",
     "expected": "invariant:NotEarly",
     "kind": "fault"

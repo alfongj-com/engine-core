@@ -869,3 +869,197 @@ async fn malformed_lane_index_cannot_reserve_an_id() {
     assert_eq!((lane.as_str(), *job.data()), ("b", 2));
     cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn retry_rejects_invalid_lane_and_destinations_before_consuming_authority() {
+    let q = queue().await;
+    let mut conn = q.redis.clone();
+    for delayed in [false, true] {
+        for fault in 0..8 {
+            q.push_to_lane("a", JobOptions::new(7).with_id("id"))
+                .await
+                .unwrap();
+            let (_, job) = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+            let keys = [
+                q.lease_key_name(job.id(), &job.lease_token),
+                q.lane_active_hash_name("a"),
+                q.job_meta_hash_name(job.id()),
+                q.job_errors_list_name(job.id()),
+                if delayed {
+                    q.lane_delayed_zset_name("a")
+                } else {
+                    q.lane_pending_list_name("a")
+                },
+            ];
+            let _: () = match fault {
+                0 => redis::pipe()
+                    .del(&keys[0])
+                    .rpush(&keys[0], "wrong")
+                    .query_async(&mut conn)
+                    .await
+                    .unwrap(),
+                1..=4 => conn.set(&keys[fault], "wrong").await.unwrap(),
+                5 => conn.hset(&keys[2], "lease_token", "other").await.unwrap(),
+                6 => conn.hdel(&keys[1], "id").await.unwrap(),
+                _ => conn.hset(&keys[2], "lane_id", "other").await.unwrap(),
+            };
+            let state = || {
+                let mut p = redis::pipe();
+                for key in &keys {
+                    p.cmd("DUMP").arg(key);
+                }
+                p
+            };
+            let before: Vec<Option<Vec<u8>>> = state().query_async(&mut conn).await.unwrap();
+            let result = q
+                .complete_job_in_lane(
+                    "a",
+                    &job,
+                    Err(JobError::Nack {
+                        delay: delayed.then(|| Duration::from_millis(1900)),
+                        position: RequeuePosition::Last,
+                        error: crate::lease_tests::TestError,
+                    }),
+                )
+                .await;
+            assert!(result.is_err(), "fault {fault}");
+            assert_eq!(
+                state()
+                    .query_async::<Vec<Option<Vec<u8>>>>(&mut conn)
+                    .await
+                    .unwrap(),
+                before
+            );
+            cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn direct_push_respects_the_full_requested_delay_in_both_queues() {
+    let q = queue().await;
+    let single = crate::lease_tests::queue().await;
+    let mut conn = q.redis.clone();
+    let delay = Duration::from_millis(1900);
+    let job = || {
+        JobOptions::new(7).with_id("id").with_delay(DelayOptions {
+            delay,
+            position: RequeuePosition::Last,
+        })
+    };
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let before = now();
+    q.push_to_lane("lane", job()).await.unwrap();
+    single.push(job()).await.unwrap();
+    let after = now();
+    for key in [q.lane_delayed_zset_name("lane"), single.delayed_zset_name()] {
+        let actual: f64 = conn.zscore(key, "id").await.unwrap();
+        assert!(
+            ((before + delay).as_secs_f64()..=(after + delay).as_secs_f64() + 0.001)
+                .contains(&actual)
+        );
+    }
+    cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
+    cleanup(&mut conn, &format!("twmq:{}", single.name())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn max_delay_never_wraps_or_consumes_a_lease() {
+    let q = queue().await;
+    let single = crate::lease_tests::queue().await;
+    let mut conn = q.redis.clone();
+    let delayed = || {
+        JobOptions::new(1)
+            .with_id("overflow")
+            .with_delay(DelayOptions {
+                delay: Duration::MAX,
+                position: RequeuePosition::First,
+            })
+    };
+    assert!(single.push(delayed()).await.is_err());
+    assert!(q.push_to_lane("a", delayed()).await.is_err());
+    assert!(q.get_job("overflow").await.unwrap().is_none());
+    assert!(single.get_job("overflow").await.unwrap().is_none());
+    q.push_to_lane("a", JobOptions::new(1).with_id("id"))
+        .await
+        .unwrap();
+    single.push(JobOptions::new(1).with_id("id")).await.unwrap();
+    let (_, lane) = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    let plain = single.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    let nack = || {
+        Err(JobError::Nack {
+            delay: Some(Duration::MAX),
+            position: RequeuePosition::First,
+            error: crate::lease_tests::TestError,
+        })
+    };
+    assert!(q.complete_job(&lane, nack()).await.is_err());
+    assert!(single.complete_job(&plain, nack()).await.is_err());
+    assert_eq!(q.count(JobStatus::Active, None).await.unwrap(), 1);
+    assert_eq!(single.count(JobStatus::Active).await.unwrap(), 1);
+    q.complete_job(&lane, Ok(1)).await.unwrap();
+    single.complete_job(&plain, Ok(1)).await.unwrap();
+    assert_eq!(q.count(JobStatus::Success, None).await.unwrap(), 1);
+    assert_eq!(single.count(JobStatus::Success).await.unwrap(), 1);
+    cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
+    cleanup(&mut conn, &format!("twmq:{}", single.name())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn both_readers_promote_the_same_millisecond_without_early_retry() {
+    let one = crate::lease_tests::queue().await;
+    let lanes = queue().await;
+    let mut conn = lanes.redis.clone();
+    for id in ["integer", "fraction"] {
+        one.push(JobOptions::new(7).with_id(id)).await.unwrap();
+        lanes
+            .push_to_lane("a", JobOptions::new(7).with_id(id))
+            .await
+            .unwrap();
+    }
+    let delay = Duration::from_millis(1900);
+    let nack = || {
+        Err(JobError::Nack {
+            error: crate::lease_tests::TestError,
+            delay: Some(delay),
+            position: RequeuePosition::Last,
+        })
+    };
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let start = now();
+    for job in one.pop_batch_jobs(2).await.unwrap() {
+        one.complete_job(&job, nack()).await.unwrap();
+    }
+    for (_, job) in lanes.pop_batch_jobs(2).await.unwrap() {
+        lanes.complete_job(&job, nack()).await.unwrap();
+    }
+    let end = now();
+    // Check the actual generated score. Replay one exact deadline and
+    // an older, integer-scored job against both consumer clocks.
+    for key in [one.delayed_zset_name(), lanes.lane_delayed_zset_name("a")] {
+        let due: f64 = conn.zscore(&key, "fraction").await.unwrap();
+        assert!(
+            ((start + delay).as_secs_f64()..=(end + delay).as_secs_f64() + 0.001).contains(&due)
+        );
+        let _: () = conn.zadd(&key, "fraction", "1800000000.701").await.unwrap();
+        let _: () = conn.zadd(&key, "integer", 1800000001).await.unwrap();
+    }
+    let base = Duration::from_secs(1_800_000_000);
+    for (offset, id) in [(701, "fraction"), (1000, "integer")] {
+        let at = base + Duration::from_millis(offset);
+        let before = at - Duration::from_nanos(1);
+        assert!(one.pop_batch_at(2, before).await.unwrap().is_empty());
+        assert!(lanes.pop_batch_at(2, before).await.unwrap().is_empty());
+        let a = one.pop_batch_at(2, at).await.unwrap();
+        let b = lanes.pop_batch_at(2, at).await.unwrap();
+        assert_eq!((a.len(), b.len()), (1, 1));
+        assert_eq!((a[0].id(), b[0].1.id()), (id, id));
+        assert_eq!(a[0].job.processed_at, b[0].1.job.processed_at);
+    }
+    cleanup(&mut conn, &format!("twmq_multilane:{}", lanes.queue_id())).await;
+    cleanup(&mut conn, &format!("twmq:{}", one.name())).await;
+}
