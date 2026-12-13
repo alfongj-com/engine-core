@@ -878,6 +878,103 @@ mod proofs {
         );
     }
 
+    // The arithmetic proofs check the real helpers. These two adapter
+    // proofs record the arguments and supply arbitrary helper results.
+    // Kani scopes each substitution to just its annotated harness.
+    mod fees {
+        use super::fee_math;
+        use std::cell::Cell;
+
+        type Price = (u128, u32, Option<u128>);
+        type Parts = (u128, u128);
+        // Only one sequential call under test per proof. No threads or shared state.
+        thread_local! {
+            static DIVISION: Cell<Option<(u128, Parts)>> = const { Cell::new(None) };
+            static BUMP: Cell<Option<(Parts, u32, Option<u128>, u128)>> = const { Cell::new(None) };
+            static PRICES: Cell<[Option<(Price, u128)>; 2]> = const { Cell::new([None; 2]) };
+        }
+
+        pub(super) fn divide(value: u128) -> (u128, u128) {
+            let result = kani::any();
+            DIVISION.with(|slot| {
+                assert!(slot.replace(Some((value, result))).is_none());
+            });
+            result
+        }
+
+        pub(super) fn bump(q: u128, r: u128, multiplier: u32, cap: Option<u128>) -> u128 {
+            let result = kani::any();
+            BUMP.with(|slot| {
+                assert!(slot
+                    .replace(Some(((q, r), multiplier, cap, result)))
+                    .is_none());
+            });
+            result
+        }
+
+        pub(super) fn scalar(fee: u128, multiplier: u32, cap: Option<u128>) -> u128 {
+            let result = kani::any();
+            PRICES.with(|slot| {
+                let mut calls = slot.get();
+                let index = usize::from(calls[0].is_some());
+                assert!(calls[index]
+                    .replace(((fee, multiplier, cap), result))
+                    .is_none());
+                slot.set(calls);
+            });
+            result
+        }
+
+        pub(super) fn scalar_adapter() {
+            let (input, multiplier, cap): Price = kani::any();
+            let actual = fee_math::capped_increase(input, multiplier, cap);
+            DIVISION.with(|division| {
+                BUMP.with(|bump| {
+                    let (value, parts) = division.take().unwrap();
+                    let (passed, factor, limit, output) = bump.take().unwrap();
+                    assert!(
+                        value == input
+                            && parts == passed
+                            && factor == multiplier
+                            && cap == limit
+                            && actual == output,
+                        "scalar fee uses both parts"
+                    );
+                })
+            });
+        }
+
+        pub(super) fn dynamic_adapter() {
+            let (fee, multiplier, cap): Price = kani::any();
+            let (priority, tip_cap): (u128, Option<u128>) = kani::any();
+            let actual = fee_math::capped_dynamic_fees(fee, priority, multiplier, cap, tip_cap);
+            PRICES.with(|prices| {
+                let [first, second] = prices.get();
+                let (base, total) = first.unwrap();
+                let (tip, bumped) = second.unwrap();
+                assert!(
+                    base == (fee, multiplier, cap)
+                        && tip == (priority, multiplier, tip_cap)
+                        && actual == (total, bumped.min(total)),
+                    "dynamic fees use independent ceilings and amounts"
+                );
+            });
+        }
+    }
+
+    #[kani::proof]
+    #[kani::stub(fee_math::division_parts, fees::divide)]
+    #[kani::stub(fee_math::capped_increase_parts, fees::bump)]
+    fn scalar_adapter_uses_quotient_and_remainder() {
+        fees::scalar_adapter();
+    }
+
+    #[kani::proof]
+    #[kani::stub(fee_math::capped_increase, fees::scalar)]
+    fn dynamic_fees_use_both_scalar_computations() {
+        fees::dynamic_adapter();
+    }
+
     #[kani::proof]
     fn all_multipliers_respect_caps_and_priority() {
         let fee: u128 = kani::any();

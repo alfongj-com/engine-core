@@ -31,6 +31,8 @@ INPUTS = [USEROP_EVENT, EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUN
           PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
+    "scalar_adapter_uses_quotient_and_remainder",
+    "dynamic_fees_use_both_scalar_computations",
     "last_eligible_bucket_and_last_installed_pin_remain_distinct",
     "only_draining_signers_can_leave_the_roster",
     "history_windows_are_bounded_and_exact",
@@ -88,7 +90,7 @@ def verify(manifest, output, label, timeout, jobs, harness=None, expected_failur
     # An old success must never mask a compiler error before JSON emission.
     report.unlink(missing_ok=True)
     command = ["cargo", "kani", "--manifest-path", str(manifest),
-               "--output-format", "terse", "-Z", "unstable-options",
+               "--output-format", "terse", "-Z", "unstable-options", "-Z", "stubbing",
                "--harness-timeout", f"{timeout}s", "--export-json", str(report),
                "-j", str(jobs)]
     if harness:
@@ -259,6 +261,30 @@ def main():
              "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
             ("legacy_ignores_dynamic_caps", FEES, "(Self::Legacy(price), None) =>", "(Self::Dynamic { .. }, None) => true, (Self::Legacy(price), None) =>",
              "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
+            ("discard_fee_remainder", FEES, "capped_increase_parts(quotient, remainder, multiplier, cap)",
+             "capped_increase_parts(quotient, 0, multiplier, cap)",
+             "scalar_adapter_uses_quotient_and_remainder", "scalar fee uses both parts"),
+            ("fee_cap_used_for_tip", FEES, "capped_increase(priority, multiplier, priority_cap)",
+             "capped_increase(priority, multiplier, fee_cap)",
+             "dynamic_fees_use_both_scalar_computations", "dynamic fees use independent ceilings and amounts"),
+            ("total_used_for_tip", FEES, "capped_increase(priority, multiplier, priority_cap)",
+             "capped_increase(fee, multiplier, priority_cap)",
+             "dynamic_fees_use_both_scalar_computations", "dynamic fees use independent ceilings and amounts"),
+            ("always_free_priority", FEES, "priority_cap).min(fee)",
+             "priority_cap).min(0)",
+             "dynamic_fees_use_both_scalar_computations", "dynamic fees use independent ceilings and amounts"),
+            ("wrong_fee_input", FEES, "division_parts(value);",
+             "division_parts(value / 2);",
+             "scalar_adapter_uses_quotient_and_remainder", "scalar fee uses both parts"),
+            ("wrong_fee_factor", FEES, "capped_increase_parts(quotient, remainder, multiplier, cap)",
+             "capped_increase_parts(quotient, remainder, 100, cap)",
+             "scalar_adapter_uses_quotient_and_remainder", "scalar fee uses both parts"),
+            ("wrong_fee_result", FEES, "capped_increase_parts(quotient, remainder, multiplier, cap)",
+             "capped_increase_parts(quotient, remainder, multiplier, cap).min(value)",
+             "scalar_adapter_uses_quotient_and_remainder", "scalar fee uses both parts"),
+            ("tip_can_exceed_total", FEES, "priority_cap).min(fee)",
+             "priority_cap)",
+             "dynamic_fees_use_both_scalar_computations", "dynamic fees use independent ceilings and amounts"),
             ("removed_cap", FEES, "bumped.min(cap.unwrap_or(u128::MAX))", "bumped",
              "all_multipliers_respect_caps_and_priority", "new_fee <= fee_cap.unwrap_or(u128::MAX)"),
             ("wrapping_multiply", FEES, ".saturating_mul(multiplier)", ".wrapping_mul(multiplier)",
