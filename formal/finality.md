@@ -65,6 +65,42 @@ against the refreshed frozen source map. This family passed its positive case
 counterexamples. The runner checked source fingerprints again after the run;
 this records finite model results, not whole-service correctness.
 
+## CheckpointRace
+
+[CheckpointRace.tla](tla/CheckpointRace.tla) explores two reconciliation
+workers, three heights, two policies and a competing hash. Each worker can
+observe the previous checkpoint, wait behind a peer, then submit a qualified
+candidate. Successful candidates can wait again before their individual
+terminal commits. A restart discards volatile observations and leaves
+durable checkpoints, terminal records and halts intact.
+
+| Step | Production decision |
+| --- | --- |
+| Read | [The executor](../executors/src/finality.rs) checks the prior checkpoint against the current network and policy. |
+| Compare | [The journal](../core/src/recovery.rs) compares the whole observed record under its write lock. A stale comparison must retry. Matching heights can share evidence only for the same policy and checkpoint hash. Lower candidates wait. The journal persists a policy or equal-height hash conflict. |
+| Settle | [Terminal reconciliation](../core/src/recovery/terminal.rs) rechecks the chain halt through `attempt_identity_matches` inside the transaction. Another worker can fence the chain between authorization and settlement. |
+| Detect, Restart | Contradictory canonical history stops settlement. The [race regression](../core/src/recovery/tests.rs) reopens the database, requires the affected chain to remain halted and checks another chain is still usable. |
+
+Fault cases omit the comparison, accept a rollback, ignore a policy or fork,
+settle without evidence or after a halt, or clear a halt on restart.
+Reachability cases require a successful retry after a lost race, sharing a
+checkpoint, advancing through three heights and halting with an outstanding
+receipt. The model assumes independently qualified candidates. It does not
+implement an RPC client, a consensus proof or the multi-store commit protocol.
+
+## Production decisions
+
+Kani imports [the EVM decisions](../core/src/finality/decision.rs) and
+[Solana receipt checks](../executors/src/solana_executor/finality.rs).
+The [proofs](rust/src/lib.rs) check receipt coverage over all 64-bit heights
+and depths using a wider sum. They check checkpoint decisions with arbitrary
+heights, policies, hash agreement and comparison results. The Solana check
+ranges over both slots, context, commitment, metadata presence, signature
+match, and independent errors from every status and receipt field. Optional
+error codes represent equality classes. The proof assumes correct parsing,
+SDK commitment semantics and error conversion. Five mutations must expose
+the specified broken decisions.
+
 ## Assumptions and gaps
 
 - The normal chain never changes a finalized canonical block. RPC block reads
@@ -78,8 +114,8 @@ this records finite model results, not whole-service correctness.
   replacements, nonce allocation and idempotency are not re-proved. Re-inclusion
   can change the outcome because execution state can change across branches.
 - Cross-cycle checkpoint selection is now represented separately by
-  [DepthCheckpoint](depth-checkpoint.md); monotonic multi-checkpoint persistence,
-  endpoint identity/chain qualification,
+  [DepthCheckpoint](depth-checkpoint.md) and [CheckpointRace](#checkpointrace).
+  Endpoint identity, chain qualification,
   policy changes, shared polling caches and reorg notification delivery are
   implementation obligations outside this finite gate model. Pending requests
   follow operator policy before the first chain checkpoint. Afterward, a policy

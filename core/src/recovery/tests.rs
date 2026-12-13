@@ -520,6 +520,87 @@ async fn checkpoint_cas_prevents_stale_validation_and_conflicting_chain_progress
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn malformed_or_stale_checkpoint_cannot_displace_a_durable_winner() {
+    use crate::finality::{FinalityEvidence, FinalityPolicy};
+    use alloy::primitives::B256;
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let first = FinalityEvidence {
+        block_number: 8,
+        block_hash: B256::repeat_byte(8),
+        checkpoint_number: 10,
+        checkpoint_hash: B256::repeat_byte(10),
+        policy: FinalityPolicy::Finalized,
+    };
+    for bad in [
+        FinalityEvidence {
+            block_number: 11,
+            ..first.clone()
+        },
+        FinalityEvidence {
+            block_number: 10,
+            ..first.clone()
+        },
+        FinalityEvidence {
+            policy: FinalityPolicy::Depth { confirmations: 0 },
+            ..first.clone()
+        },
+    ] {
+        assert!(matches!(
+            j.commit_checkpoint(1, None, bad).await,
+            Err(RecoveryError::Invalid(_))
+        ));
+        assert_eq!(j.load_checkpoint(1).await.unwrap(), None);
+    }
+    assert!(j.commit_checkpoint(1, None, first.clone()).await.unwrap());
+    let race = |height: u8| {
+        let journal = j.clone();
+        let expected = first.clone();
+        tokio::spawn(async move {
+            let proposed = FinalityEvidence {
+                checkpoint_number: height.into(),
+                checkpoint_hash: B256::repeat_byte(height),
+                ..expected.clone()
+            };
+            let won = journal
+                .commit_checkpoint(1, Some(expected), proposed.clone())
+                .await
+                .unwrap();
+            (won, proposed)
+        })
+    };
+    let (a, b) = tokio::join!(race(11), race(12));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_ne!(a.0, b.0);
+    let won = if a.0 { a.1 } else { b.1 };
+    let foreign = FinalityEvidence {
+        policy: FinalityPolicy::Depth { confirmations: 1 },
+        ..won.clone()
+    };
+    // Obsolete observation, even with a bad policy, must not halt the winner.
+    assert!(
+        !j.commit_checkpoint(1, Some(first.clone()), foreign.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !j.commit_checkpoint(1, Some(won.clone()), first)
+            .await
+            .unwrap()
+    );
+    assert_eq!(j.load_checkpoint(1).await.unwrap(), Some(won.clone()));
+    assert!(j.commit_checkpoint(1, Some(won), foreign).await.is_err());
+    drop(j);
+    let reopened = f.open().await;
+    assert!(reopened.check_chain_healthy(1).await.is_err());
+    reopened.check_chain_healthy(2).await.unwrap();
+    drop(reopened);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn storage_write_failure_cannot_authorize_broadcast() {
     let f = Fixture::fresh();
     f.initialize().await;

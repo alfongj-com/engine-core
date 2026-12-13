@@ -17,10 +17,11 @@
     },
     {
       "path": "core/src/finality.rs",
-      "sha256": "ffdad9f88eb09c4e38c9d3c87978395061753ef5a4b63af7ada6e33c2b3e6aae",
+      "sha256": "264a2a29d399c79f89b5df20d71311832ccd6de553ac53dfed8cc72e9ab84490",
       "models": [
         "Finality",
-        "DepthCheckpoint"
+        "DepthCheckpoint",
+        "CheckpointRace"
       ]
     },
     {
@@ -42,7 +43,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "68d39bb470ee931c1ff1ed61c342b966ea60105f23cb2e3f568a22a6703dec93",
+      "sha256": "43370bd1ce25dd00c33990379b6570f4f7cc1bea799484e615a8fcaa477e3fd4",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -56,7 +57,8 @@
         "PoolAssignment",
         "PooledExecution",
         "JournalPacking",
-        "SqlDispatch"
+        "SqlDispatch",
+        "CheckpointRace"
       ]
     },
     {
@@ -89,11 +91,12 @@
     },
     {
       "path": "core/src/recovery/tests.rs",
-      "sha256": "76095861bcaa255cd7e8a9ba23c4352296b65217f76b0e12dcc4d4debfc921ad",
+      "sha256": "090d01cec38b8bb71d67ff6b5d42c9fafd323bbd78210753da401b5377eb1452",
       "models": [
         "DisasterRecovery",
         "Finality",
-        "PooledExecution"
+        "PooledExecution",
+        "CheckpointRace"
       ]
     },
     {
@@ -333,7 +336,8 @@
       "models": [
         "DisasterRecovery",
         "Finality",
-        "DepthCheckpoint"
+        "DepthCheckpoint",
+        "CheckpointRace"
       ]
     },
     {
@@ -342,7 +346,8 @@
       "models": [
         "DisasterRecovery",
         "Finality",
-        "DepthCheckpoint"
+        "DepthCheckpoint",
+        "CheckpointRace"
       ]
     },
     {
@@ -374,13 +379,14 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "61d683e3c4df5dbacc878ee0c813aaf01b7c7631160f303dffd9702adba664bc",
+      "sha256": "775fcab1197f08494d7ec50aca5d8c6d22819b2e252906fcbcf2f468b7e4e9ff",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
         "SolanaRetainedAttempt",
         "SolanaProcessingLease",
-        "PooledExecution"
+        "PooledExecution",
+        "Finality"
       ]
     },
     {
@@ -409,7 +415,7 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "d155e7a6ab00cba0451c7dd9a0ae9c9a7417d37ed117fef52cf38dd540e98206",
+      "sha256": "2cb8bcf530c54371ede429def36ef9d4fd43702bf86ab2b80f66eebc8ca2ee85",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -418,7 +424,8 @@
         "SolanaProcessingLease",
         "JournalGroup",
         "PooledExecution",
-        "PoolAssignment"
+        "PoolAssignment",
+        "Finality"
       ]
     },
     {
@@ -974,7 +981,8 @@
         "Finality",
         "DisasterRecovery",
         "PooledExecution",
-        "JournalPacking"
+        "JournalPacking",
+        "CheckpointRace"
       ]
     },
     {
@@ -1128,7 +1136,7 @@
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "b6813206dabff65f2790d565e0837cb4972898ba970d82962c807f74e4da9d56",
+      "sha256": "fa0ced4bfac69022fcaa704b1002a45a1b6fe2b1b1ccdb67b38db363f3e8eaf5",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1197,10 +1205,11 @@
     },
     {
       "path": "executors/src/solana_executor/mod.rs",
-      "sha256": "3ad4871905f6d0f5cb1096cbe1187386a393e596fe67bee66beccd64c4f96849",
+      "sha256": "1112b99de390fb151cfb69ecc4e09401785c685d6a3f69c8a9c49d2b8b4899ba",
       "models": [
         "SharedRead",
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "Finality"
       ]
     },
     {
@@ -1257,6 +1266,23 @@
         "PooledExecution",
         "IntentCancellation",
         "EoaPreparationFailure"
+      ]
+    },
+    {
+      "path": "core/src/finality/decision.rs",
+      "sha256": "719491f651fa2b94c833514614480f504456ab216432653ef2be326f5ee0f767",
+      "models": [
+        "DepthCheckpoint",
+        "Finality",
+        "CheckpointRace"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/finality.rs",
+      "sha256": "f6208ac525426a19b2b39d13ee8cfb5849b0a2ae6c86ea8b56be1154a2161403",
+      "models": [
+        "SolanaRecovery",
+        "Finality"
       ]
     }
   ],

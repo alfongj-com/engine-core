@@ -1,3 +1,4 @@
+mod finality;
 pub mod rpc_cache;
 mod status_batcher;
 pub mod storage;

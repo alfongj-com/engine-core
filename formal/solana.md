@@ -17,7 +17,7 @@ The ledger and Engine's knowledge are separate. `Execute` and `Finalize` change 
 | `Claim`, `ExpireQueueLease`, `CommitTerminal` | [TWMQ queue claims/completion](../twmq/src/lib.rs), [isolated WATCH/EXEC lease check](../twmq/src/transaction.rs) |
 | `Lock`, `LoadAttempt`, `Persist`, `ExpireStorageLease` | [Storage token checks, SET NX, persistent attempts](../executors/src/solana_executor/storage.rs) |
 | `PrepareSend`, `Send` | [`broadcast_attempt`](../executors/src/solana_executor/worker.rs): durable broadcast counter, signature/blockhash/wire verification, `maxRetries=0` |
-| `Observe`, `Decide`, `Validity` | `execute_transaction` and `reconcile_status`: history, commitment, receipt matching, expiry, second history read |
+| `Observe`, `Decide`, `Validity` | [Worker](../executors/src/solana_executor/worker.rs) functions `execute_claim` and `reconcile_status`, with [Rust proofs](finality.md#production-decisions) for history, commitment, receipt matching, expiry, second history read |
 | `ReleaseForCommit`, `CommitTerminal` | Worker `process`, `on_success`, `on_fail`: storage release before fenced queue completion; cleanup and terminal admission update in that commit |
 | `Park`, `Cancel`, `Resume` | Retain unknown attempts and active admission protection; explicit lock-protected `resume_reconciliation` resets read allowance without changing wire identity or lifetime send allowance |
 

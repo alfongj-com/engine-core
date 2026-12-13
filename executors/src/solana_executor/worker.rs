@@ -1120,21 +1120,30 @@ impl SolanaExecutorJobHandler {
         let Some(status) = &statuses.value[0] else {
             return Ok(None);
         };
-        if status.err != status.status.clone().err() || statuses.context.slot < status.slot {
-            return Err(SolanaExecutorError::InternalError {
-                message: "RPC returned inconsistent transaction status".into(),
-            }
-            .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last));
-        }
+        use super::finality::{Status, receipt_matches, status as classify};
         let commitment = CommitmentConfig::finalized();
-        if !status.satisfies_commitment(commitment)
-            || status.confirmation_status
-                != Some(solana_transaction_status::TransactionConfirmationStatus::Finalized)
-        {
-            return Ok(Some(Err(SolanaExecutorError::NotYetConfirmed {
-                signature: attempt.signature.to_string(),
+        match classify(
+            status.slot,
+            statuses.context.slot,
+            status.satisfies_commitment(commitment),
+            status.confirmation_status
+                == Some(solana_transaction_status::TransactionConfirmationStatus::Finalized),
+            &status.err,
+            &status.status,
+        ) {
+            Status::Inconsistent => {
+                return Err(SolanaExecutorError::InternalError {
+                    message: "RPC returned inconsistent transaction status".into(),
+                }
+                .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last));
             }
-            .nack(Some(self.confirmation_poll_interval), RequeuePosition::Last))));
+            Status::Pending => {
+                return Ok(Some(Err(SolanaExecutorError::NotYetConfirmed {
+                    signature: attempt.signature.to_string(),
+                }
+                .nack(Some(self.confirmation_poll_interval), RequeuePosition::Last))));
+            }
+            Status::ReadReceipt => {}
         }
         let details = rpc_client
             .get_transaction_with_config(
@@ -1157,14 +1166,17 @@ impl SolanaExecutorJobHandler {
             solana_transaction_status::EncodedTransaction::Json(transaction)
                 if transaction.signatures.first() == Some(&expected_signature)
         );
-        if !signature_matches
-            || details.slot != status.slot
-            || details
+        if !receipt_matches(
+            status.slot,
+            details.slot,
+            signature_matches,
+            &status.err.clone().map(Into::into),
+            details
                 .transaction
                 .meta
                 .as_ref()
-                .is_none_or(|meta| meta.err != status.err.clone().map(Into::into))
-        {
+                .map(|meta| (&meta.err, &meta.status)),
+        ) {
             return Err(SolanaExecutorError::InternalError {
                 message: "Inconsistent transaction receipt; retry reconciliation".into(),
             }

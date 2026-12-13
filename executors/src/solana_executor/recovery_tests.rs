@@ -1217,19 +1217,57 @@ async fn response_timeout_retains_the_exact_attempt_for_recovery() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
-async fn a_receipt_for_another_signature_is_not_success() {
+async fn contradictory_finalized_receipts_cannot_erase_or_rebuild_an_attempt() {
     let f = Fixture::new().await;
     let lock = f.seed().await;
-    let mut wrong = details(&f.attempt);
-    wrong.body.as_mut().unwrap()["result"]["transaction"]["signatures"][0] =
-        json!(solana_signature::Signature::default().to_string());
-    let (rpc, _, server) = rpc(vec![status(finalized()), wrong]).await;
-    assert!(matches!(
-        assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, 1).await),
-        SolanaExecutorError::InternalError { .. }
-    ));
+    let mut replies = Vec::new();
+    for field in [
+        "signature",
+        "slot",
+        "missingMeta",
+        "legacyError",
+        "differentFailures",
+    ] {
+        let mut observed = finalized();
+        let mut wrong = details(&f.attempt);
+        let tx = &mut wrong.body.as_mut().unwrap()["result"];
+        match field {
+            "signature" => {
+                tx["transaction"]["signatures"][0] =
+                    json!(solana_signature::Signature::default().to_string())
+            }
+            "slot" => tx["slot"] = json!(91),
+            "missingMeta" => tx["meta"] = Value::Null,
+            "legacyError" => tx["meta"]["status"] = json!({"Err":"AccountNotFound"}),
+            "differentFailures" => {
+                observed["err"] = json!("AccountNotFound");
+                observed["status"] = json!({"Err":"AccountNotFound"});
+                tx["meta"]["err"] = json!("AccountNotFound");
+                tx["meta"]["status"] = json!({"Err":"AccountInUse"});
+            }
+            _ => unreachable!(),
+        }
+        replies.extend([status(observed), wrong]);
+    }
+    // An eventual consistent observation can settle the original signature.
+    replies.extend([status(finalized()), details(&f.attempt)]);
+    let (rpc, seen, server) = rpc(replies).await;
+    for n in 1..=5 {
+        assert!(matches!(
+            assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, n).await),
+            SolanaExecutorError::InternalError { .. }
+        ));
+        let stored = f.stored(&lock).await;
+        assert_eq!(stored.signed_transaction, f.attempt.signed_transaction);
+        assert_eq!(stored.signature, f.attempt.signature);
+        assert_eq!(stored.broadcast_attempts, f.attempt.broadcast_attempts);
+    }
+    let Ok(final_result) = f.handler.execute_transaction(&rpc, &f.data, &lock, 6).await else {
+        panic!("A matching finalized receipt must reconcile the original attempt");
+    };
+    assert_eq!(final_result.signature, f.attempt.signature.to_string());
     finish(server).await;
-    assert!(f.handler.storage.has_attempt("intent").await.unwrap());
+    assert_eq!(seen.lock().unwrap().len(), 12);
     lock.release().await.unwrap();
     f.cleanup().await;
 }

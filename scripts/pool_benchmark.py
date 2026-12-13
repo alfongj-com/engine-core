@@ -21,7 +21,7 @@ from pool_fixture import (EVM_RECIPIENT, SOL_AMOUNT, SOL_FUNDS, build_binaries,
 
 def sample(fixture, family, start, phase):
     before = time.monotonic()
-    admitted, attempted, terminal = fixture.counts()
+    admitted, attempted, terminal = fixture.progress()
     journal_read = time.monotonic()
     if family == "evm":
         included = int(fixture.evm.rpc("eth_getBalance", [EVM_RECIPIENT, "latest"]), 16)
@@ -118,8 +118,10 @@ def trial(fixture, args, rate):
               "at_load_end": by_end, "assessment": assessment, "samples": samples, "verified": False}
     deadline = start + args.seconds + args.drain_seconds
     next_sample = time.monotonic()
+    drained = False
     while time.monotonic() < deadline:
         if fixture.settled(len(assignments)):
+            drained = time.monotonic() <= deadline
             break
         if time.monotonic() >= next_sample:
             last = sample(fixture, family, start, "drain")
@@ -131,7 +133,8 @@ def trial(fixture, args, rate):
     report["final"] = final["chains"][family]
     report["end_to_end_seconds"] = final["seconds"]
     report["end_to_end_tps"] = round(len(assignments) / final["seconds"], 3)
-    if (not errors and not pool.failures and assignments and
+    report["drained_before_deadline"] = drained
+    if (drained and not errors and not pool.failures and assignments and
             all(value == len(assignments) for value in report["final"].values())):
         try:
             report["per_signer"] = verify_transfers(fixture, assignments)[family]
@@ -180,6 +183,7 @@ def main():
     report = {"scope": "Disposable loopback validator and real signed transfers. No public capacity claim.",
               "created": datetime.now(timezone.utc).isoformat(), "engine_sha256": version,
               "durability": "SQLite FULL, fullfsync on, Redis AOF always", "workers": args.workers,
+              "drain_seconds": args.drain_seconds,
               "chain_settings": ({"block_seconds": args.block_seconds, "depth": args.depth, "window": args.window}
                                  if args.chain == "evm" else {"poll_seconds": args.poll_seconds}),
               "trials": []}

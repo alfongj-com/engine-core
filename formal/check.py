@@ -56,11 +56,12 @@ def classify_output(output, code, expected):
 # Guard additions as well as changes. Only the offline timing fixture is
 # excluded within these protocol trees. A hash records review, never refinement.
 PROTOCOL_TREES = (
-    "core/src/recovery", "core/src/pools", "executors/src/eoa",
+    "core/src/recovery", "core/src/finality", "core/src/pools", "executors/src/eoa",
     "executors/src/solana_executor", "server/src/execution_router",
     "server/src/http/routes/pools", "twmq/src",
 )
 PROTOCOL_ROOTS = {
+    "core/src/finality.rs", "executors/src/finality.rs",
     "core/src/recovery.rs", "core/src/pools.rs", "executors/src/shared_read.rs",
     "server/src/http/routes/pools.rs", "server/src/recovery.rs",
     "server/src/queue_rebuild.rs", "server/src/solana_admission.rs",

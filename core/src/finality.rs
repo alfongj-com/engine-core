@@ -1,6 +1,8 @@
 //! Finality evidence from a qualified RPC. This is not a consensus/light-client
 //! proof. Callers must durably fence checkpoint advancement and terminal effects.
 
+pub(crate) mod decision;
+
 use alloy::{
     consensus::TxReceipt,
     primitives::B256,
@@ -197,45 +199,39 @@ pub async fn assess_receipt_finality<R: TxReceipt>(
     else {
         return Ok(FinalityAssessment::Pending { canonical: true });
     };
-    let required_height = match policy {
-        FinalityPolicy::Finalized => block_number,
-        FinalityPolicy::Depth { confirmations } => {
-            let Some(required) = block_number.checked_add(confirmations) else {
-                return Err(inconsistent(
-                    "Finality depth exceeds representable block height",
-                ));
-            };
-            required
-        }
+    let depth = match policy {
+        FinalityPolicy::Finalized => 0,
+        FinalityPolicy::Depth { confirmations } => confirmations,
     };
-    if observed_head.header.number < required_height {
-        return Ok(FinalityAssessment::Pending { canonical: true });
-    }
-    // A depth policy qualifies history only through head - depth. Persisting
-    // the observed tip would turn an ordinary shallow reorg above that boundary
-    // into a contradiction of already accepted history.
-    let checkpoint = match policy {
-        FinalityPolicy::Finalized | FinalityPolicy::Depth { confirmations: 0 } => {
-            observed_head.clone()
+    let boundary = match decision::coverage(block_number, observed_head.header.number, depth) {
+        decision::Coverage::Overflow => {
+            return Err(inconsistent(
+                "Finality depth exceeds representable block height",
+            ));
         }
-        FinalityPolicy::Depth { confirmations } => {
-            let Some(boundary) = observed_head.header.number.checked_sub(confirmations) else {
-                return Ok(FinalityAssessment::Pending { canonical: true });
-            };
-            let Some(qualified) = provider
-                .get_block_by_number(BlockNumberOrTag::Number(boundary))
-                .await
-                .map_err(|error| error.to_engine_error(chain))?
-            else {
-                return Ok(FinalityAssessment::Pending { canonical: true });
-            };
-            if qualified.header.number != boundary {
-                return Err(inconsistent(
-                    "RPC returned the wrong depth boundary block number",
-                ));
-            }
-            qualified
+        decision::Coverage::Pending => {
+            return Ok(FinalityAssessment::Pending { canonical: true });
         }
+        decision::Coverage::Qualified(height) => height,
+    };
+    // Only the qualified boundary may be persisted. Keep the tip for
+    // the independent recheck below, without copying the entire block.
+    let checkpoint_hash = if depth == 0 {
+        observed_head.header.hash
+    } else {
+        let Some(block) = provider
+            .get_block_by_number(BlockNumberOrTag::Number(boundary))
+            .await
+            .map_err(|error| error.to_engine_error(chain))?
+        else {
+            return Ok(FinalityAssessment::Pending { canonical: true });
+        };
+        if block.header.number != boundary {
+            return Err(inconsistent(
+                "RPC returned the wrong depth boundary block number",
+            ));
+        }
+        block.header.hash
     };
 
     // The receipt can be orphaned between the first read and the head read.
@@ -256,16 +252,16 @@ pub async fn assess_receipt_finality<R: TxReceipt>(
     }
     // Re-read the selected checkpoint by number rather than accepting height
     // alone. A mixed-backend/fork response must not silently complete the job.
-    let Some(rechecked_checkpoint) = provider
-        .get_block_by_number(BlockNumberOrTag::Number(checkpoint.header.number))
+    let Some(rechecked) = provider
+        .get_block_by_number(BlockNumberOrTag::Number(boundary))
         .await
         .map_err(|error| error.to_engine_error(chain))?
     else {
         return Ok(FinalityAssessment::Pending { canonical: true });
     };
-    if rechecked_checkpoint.header.number != checkpoint.header.number
-        || rechecked_checkpoint.header.hash != checkpoint.header.hash
-        || (checkpoint.header.number == block_number && checkpoint.header.hash != block_hash)
+    if rechecked.header.number != boundary
+        || rechecked.header.hash != checkpoint_hash
+        || (boundary == block_number && checkpoint_hash != block_hash)
     {
         return Err(inconsistent(
             "Finality checkpoint changed during receipt reconciliation",
@@ -275,7 +271,7 @@ pub async fn assess_receipt_finality<R: TxReceipt>(
     // Preserve the original within-assessment head consistency check. A tip
     // replacement causes a transient error, not a durable continuity conflict:
     // only the depth-qualified boundary is returned for journal persistence.
-    if observed_head.header.number != checkpoint.header.number {
+    if observed_head.header.number != boundary {
         let Some(rechecked_head) = provider
             .get_block_by_number(BlockNumberOrTag::Number(observed_head.header.number))
             .await
@@ -295,8 +291,8 @@ pub async fn assess_receipt_finality<R: TxReceipt>(
     Ok(FinalityAssessment::Finalized(FinalityEvidence {
         block_number,
         block_hash,
-        checkpoint_number: checkpoint.header.number,
-        checkpoint_hash: checkpoint.header.hash,
+        checkpoint_number: boundary,
+        checkpoint_hash,
         policy,
     }))
 }

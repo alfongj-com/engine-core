@@ -1372,5 +1372,77 @@
     "config": "SqlDispatch_stuck.cfg",
     "expected": "liveness",
     "kind": "fault"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_blind.cfg",
+    "expected": "invariant:Current",
+    "kind": "fault"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_rewind.cfg",
+    "expected": "invariant:Monotone",
+    "kind": "fault"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_fork.cfg",
+    "expected": "invariant:OneHash",
+    "kind": "fault"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_policy.cfg",
+    "expected": "invariant:OnePolicy",
+    "kind": "fault"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_unproved.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_late.cfg",
+    "expected": "invariant:Fenced",
+    "kind": "fault"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_clear.cfg",
+    "expected": "invariant:Durable",
+    "kind": "fault"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_retry.cfg",
+    "expected": "invariant:NoRaceRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_reuse.cfg",
+    "expected": "invariant:NoReuse",
+    "kind": "witness"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_advance.cfg",
+    "expected": "invariant:NoAdvance",
+    "kind": "witness"
+  },
+  {
+    "module": "CheckpointRace",
+    "config": "CheckpointRace_halt.cfg",
+    "expected": "invariant:NoWaitingProof",
+    "kind": "witness"
   }
 ]

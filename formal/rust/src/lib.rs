@@ -1,6 +1,8 @@
 #![cfg(any(test, kani))]
 #[path = "../../../executors/src/eoa/worker/dispatch.rs"]
 mod dispatch;
+#[path = "../../../core/src/finality/decision.rs"]
+mod evm_finality;
 #[path = "../../../executors/src/eoa/worker/fee_math.rs"]
 mod fee_math;
 #[path = "../../../executors/src/eoa/nonce.rs"]
@@ -9,6 +11,8 @@ mod nonce;
 mod policy;
 #[path = "../../../core/src/pools/routing.rs"]
 mod routing;
+#[path = "../../../executors/src/solana_executor/finality.rs"]
+mod solana_finality;
 mod state_table;
 
 /// Independent 192-bit product/division reference: three base-2^64 limbs.
@@ -33,6 +37,89 @@ fn wide_reference(value: u128, multiplier: u32, cap: Option<u128>) -> u128 {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    #[kani::proof]
+    fn depth_qualifies_only_covered_heights() {
+        use evm_finality::Coverage::*;
+        let receipt: u64 = kani::any();
+        let head: u64 = kani::any();
+        let depth: u64 = kani::any();
+        let total = u128::from(receipt) + u128::from(depth);
+        let decision = evm_finality::coverage(receipt, head, depth);
+        let valid = match decision {
+            Overflow => total > u128::from(u64::MAX),
+            Pending => total <= u128::from(u64::MAX) && total > u128::from(head),
+            Qualified(height) => {
+                height >= receipt && u128::from(height) + u128::from(depth) == u128::from(head)
+            }
+        };
+        assert!(valid, "qualified boundary");
+    }
+
+    #[kani::proof]
+    fn checkpoint_cas_is_monotone_and_fences_conflicts() {
+        use evm_finality::{checkpoint, Checkpoint::*, Prior};
+        let observed: bool = kani::any();
+        let old: Option<u64> = kani::any();
+        let height: u64 = kani::any();
+        let same_hash: bool = kani::any();
+        let same_policy: bool = kani::any();
+        let previous = old.map(|height| Prior {
+            height,
+            same_hash,
+            same_policy,
+        });
+        let decision = checkpoint(observed, previous, height);
+        let valid = match decision {
+            Advance => observed && old.is_none_or(|n| height > n && same_policy),
+            Reuse => observed && old == Some(height) && same_hash && same_policy,
+            Retry => !observed || (same_policy && old.is_some_and(|n| n > height)),
+            Halt => {
+                observed && old.is_some() && (!same_policy || (old == Some(height) && !same_hash))
+            }
+        };
+        assert!(valid, "checkpoint decision");
+    }
+
+    #[kani::proof]
+    fn solana_settlement_requires_consistent_finalized_evidence() {
+        use solana_finality::{receipt_matches, status, Status::*};
+        // Optional error codes abstract the equality classes of the SDK errors.
+        let slot: u64 = kani::any();
+        let context: u64 = kani::any();
+        let receipt_slot: u64 = kani::any();
+        let rooted: bool = kani::any();
+        let finalized: bool = kani::any();
+        let signed: bool = kani::any();
+        let present: bool = kani::any();
+        let e: Option<u8> = kani::any();
+        let legacy: Option<u8> = kani::any();
+        let receipt_error: Option<u8> = kani::any();
+        let receipt_legacy: Option<u8> = kani::any();
+        let result = legacy.map_or(Ok(()), Err);
+        let receipt_result = receipt_legacy.map_or(Ok(()), Err);
+        let stage = status(slot, context, rooted, finalized, &e, &result);
+        assert!(
+            (stage == Inconsistent) == (context < slot || e != legacy),
+            "status consistency"
+        );
+        assert!(
+            (stage == Pending) == (context >= slot && e == legacy && (!rooted || !finalized)),
+            "provisional status"
+        );
+        let meta = present.then_some((&receipt_error, &receipt_result));
+        let commit = stage == ReadReceipt && receipt_matches(slot, receipt_slot, signed, &e, meta);
+        let eligible = context >= slot
+            && finalized
+            && rooted
+            && signed
+            && receipt_slot == slot
+            && present
+            && legacy == e
+            && receipt_error == e
+            && receipt_legacy == e;
+        assert!(commit == eligible, "Solana terminal evidence");
+    }
 
     // Check narrow production arithmetic against an independent, wider
     // specification. Keep the decimal Redis/Lua limit explicit here.
@@ -312,6 +399,63 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_and_signature_evidence_boundaries() {
+        use evm_finality::{checkpoint, coverage, Checkpoint::*, Coverage::*, Prior};
+        use solana_finality::{receipt_matches, status, Status};
+        assert_eq!(coverage(u64::MAX, u64::MAX, 1), Overflow);
+        assert_eq!(coverage(50, 52, 3), Pending);
+        assert_eq!(coverage(50, 54, 3), Qualified(51));
+        let observed = || {
+            Some(Prior {
+                height: 51,
+                same_hash: false,
+                same_policy: true,
+            })
+        };
+        assert_eq!(checkpoint(false, observed(), 51), Retry);
+        assert_eq!(checkpoint(true, observed(), 51), Halt);
+        assert_eq!(checkpoint(true, observed(), 52), Advance);
+        assert_eq!(
+            checkpoint(
+                true,
+                Some(Prior {
+                    height: 51,
+                    same_hash: true,
+                    same_policy: true
+                }),
+                51
+            ),
+            Reuse
+        );
+        assert_eq!(
+            status(15, 20, true, true, &Some(1), &Err(1)),
+            Status::ReadReceipt
+        );
+        assert_eq!(
+            status(15, 20, false, true, &Some(1), &Err(1)),
+            Status::Pending
+        );
+        assert_eq!(
+            status(15, 14, true, true, &Some(1), &Err(1)),
+            Status::Inconsistent
+        );
+        assert!(receipt_matches(
+            15,
+            15,
+            true,
+            &Some(1),
+            Some((&Some(1), &Err(1)))
+        ));
+        assert!(!receipt_matches(
+            15,
+            15,
+            true,
+            &Some(1),
+            Some((&Some(1), &Err(2)))
+        ));
+    }
 
     #[test]
     fn last_representable_nonce_and_consumed_prefix() {

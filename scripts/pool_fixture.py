@@ -269,15 +269,29 @@ class Fixture:
         with self.read() as db:
             return db.execute("SELECT COUNT(*),COUNT(replay_key),COUNT(*) FILTER(WHERE state='terminal') FROM admissions").fetchone()
 
+    def progress(self):
+        """Use covering indexes for load samples. Audit actual states separately at the end."""
+        with self.read() as db:
+            return db.execute("""
+                SELECT (SELECT COUNT(*) FROM admissions),
+                       (SELECT COUNT(*) FROM admissions WHERE replay_key IS NOT NULL),
+                       (SELECT COUNT(*) FROM (SELECT DISTINCT id FROM terminal_evidence))
+            """).fetchone()
+
     def settled(self, count):
         """A staged terminal row can be visible before its checkpoint is acknowledged."""
         with self.read() as db:
+            # The first query uses live_admission_ids. Avoid repeatedly scanning
+            # completed payload history while a large burst drains.
+            if db.execute("SELECT 1 FROM admissions WHERE state='admitted' LIMIT 1").fetchone():
+                return False
             return db.execute("""
                 SELECT COUNT(*) = ?
+                       AND COUNT(*) FILTER (WHERE state='terminal') = ?
                        AND NOT EXISTS (SELECT 1 FROM projection_pending)
                        AND (SELECT halted FROM control) = 0
-                FROM admissions WHERE state='terminal'
-            """, (count,)).fetchone() == (1,)
+                FROM admissions
+            """, (count, count)).fetchone() == (1,)
 
     def close(self):
         for client in (self.http, self.evm, self.sol):

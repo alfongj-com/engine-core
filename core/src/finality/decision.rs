@@ -1,0 +1,56 @@
+//! Pure decisions shared by the RPC assessor, the journal and Kani. An
+//! upstream canonicality check and the journal's per-chain halt still apply.
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Coverage {
+    Overflow,
+    Pending,
+    Qualified(u64),
+}
+
+/// The observed head is the finalized tag with depth zero, or latest for
+/// explicit depth. Never retain the unqualified suffix as a checkpoint.
+pub(crate) fn coverage(receipt: u64, head: u64, depth: u64) -> Coverage {
+    match receipt.checked_add(depth) {
+        None => Coverage::Overflow,
+        Some(required) if required > head => Coverage::Pending,
+        Some(_) => Coverage::Qualified(head - depth),
+    }
+}
+
+pub(crate) struct Prior {
+    pub height: u64,
+    pub same_hash: bool,
+    pub same_policy: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Checkpoint {
+    Retry,
+    Reuse,
+    Advance,
+    Halt,
+}
+
+pub(crate) fn checkpoint(
+    observation_current: bool,
+    previous: Option<Prior>,
+    height: u64,
+) -> Checkpoint {
+    // A caller with an obsolete view must revalidate even a matching
+    // candidate. It may neither overwrite the winner nor declare a conflict.
+    if !observation_current {
+        return Checkpoint::Retry;
+    }
+    let Some(prior) = previous else {
+        return Checkpoint::Advance;
+    };
+    if !prior.same_policy || (height == prior.height && !prior.same_hash) {
+        return Checkpoint::Halt;
+    }
+    match height.cmp(&prior.height) {
+        std::cmp::Ordering::Less => Checkpoint::Retry,
+        std::cmp::Ordering::Equal => Checkpoint::Reuse,
+        std::cmp::Ordering::Greater => Checkpoint::Advance,
+    }
+}

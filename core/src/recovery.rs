@@ -1566,6 +1566,15 @@ impl RecoveryJournal {
         expected: Option<crate::finality::FinalityEvidence>,
         evidence: crate::finality::FinalityEvidence,
     ) -> Result<bool> {
+        use crate::finality::decision::{Checkpoint, Prior, checkpoint};
+
+        if evidence.block_number > evidence.checkpoint_number
+            || (evidence.block_number == evidence.checkpoint_number
+                && evidence.block_hash != evidence.checkpoint_hash)
+            || evidence.policy.validate(chain_id).is_err()
+        {
+            return Err(RecoveryError::Invalid("invalid finality checkpoint"));
+        }
         self.run_owned(move |journal| async move {
             let _guard = journal.serial_guard("checkpoint").await;
             journal.healthy_locked().await?;
@@ -1574,13 +1583,15 @@ impl RecoveryJournal {
                 let chain_key = chain_id.to_string();
                 ensure_chain_not_halted(&tx, &chain_key)?;
                 let current = load_chain_checkpoint(&tx, chain_id)?;
-                if current != expected {
-                    return Ok((false, None, false));
-                }
-                if let Some(previous) = current {
-                    if previous.policy != evidence.policy
-                        || (previous.checkpoint_number == evidence.checkpoint_number
-                            && previous.checkpoint_hash != evidence.checkpoint_hash) {
+                let previous = current.as_ref().map(|old| Prior {
+                    height: old.checkpoint_number,
+                    same_hash: old.checkpoint_hash == evidence.checkpoint_hash,
+                    same_policy: old.policy == evidence.policy,
+                });
+                match checkpoint(current == expected, previous, evidence.checkpoint_number) {
+                    Checkpoint::Retry => return Ok((false, None, false)),
+                    Checkpoint::Reuse => return Ok((true, None, false)),
+                    Checkpoint::Halt => {
                         tx.execute(
                             "INSERT OR IGNORE INTO chain_halts VALUES(?,'finality checkpoint conflict')",
                             [&chain_key],
@@ -1589,14 +1600,7 @@ impl RecoveryJournal {
                         commit_transaction(tx)?;
                         return Ok((false, Some(transition), true));
                     }
-                    if evidence.checkpoint_number < previous.checkpoint_number {
-                        return Ok((false, None, false));
-                    }
-                    if evidence.checkpoint_number == previous.checkpoint_number {
-                        // Receipt block identity belongs to each terminal witness.
-                        // The chain fence is unchanged when policy/head/hash match.
-                        return Ok((true, None, false));
-                    }
+                    Checkpoint::Advance => {}
                 }
                 let encoded = serde_json::to_string(&evidence).map_err(|_| RecoveryError::Storage)?;
                 tx.prepare_cached(

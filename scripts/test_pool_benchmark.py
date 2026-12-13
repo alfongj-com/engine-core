@@ -98,8 +98,34 @@ class PoolBenchmark(unittest.TestCase):
                 db.executescript("DELETE FROM projection_pending;")
                 self.assertTrue(fixture.settled(1))
                 self.assertFalse(fixture.settled(2))
+                for state in ("admitted", "quarantined"):
+                    db.execute("INSERT INTO admissions VALUES (?)", (state,))
+                    db.commit()
+                    self.assertFalse(fixture.settled(1))
+                    self.assertFalse(fixture.settled(2))
+                    db.executescript("DELETE FROM admissions WHERE state != 'terminal';")
                 db.executescript("UPDATE control SET halted=1;")
                 self.assertFalse(fixture.settled(1))
+            finally:
+                db.close()
+
+    def test_progress_matches_states_and_counts_duplicate_evidence_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory, Path(directory), ["evm"], 2)
+            self.addCleanup(fixture.close)
+            db = sqlite3.connect(fixture.journal)
+            try:
+                db.executescript("""
+                    CREATE TABLE admissions (id TEXT PRIMARY KEY, replay_key TEXT UNIQUE, state TEXT);
+                    CREATE TABLE terminal_evidence (id TEXT, sequence INTEGER);
+                    CREATE INDEX terminal_evidence_id_sequence ON terminal_evidence(id,sequence);
+                    INSERT INTO admissions VALUES ('a',NULL,'admitted'), ('b','b:0','admitted'),
+                                                  ('c','c:0','terminal'), ('d','d:0','quarantined'),
+                                                  ('e',NULL,'terminal');
+                    INSERT INTO terminal_evidence VALUES ('c',1),('c',2),('e',3);
+                """)
+                self.assertEqual(fixture.progress(), (5, 3, 2))
+                self.assertEqual(fixture.progress(), fixture.counts())
             finally:
                 db.close()
 
