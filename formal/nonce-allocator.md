@@ -42,8 +42,10 @@ reproduced all three results.
 The [nonce policy](../executors/src/eoa/nonce.rs) reserves nonempty half-open
 ranges. Redis sorted-set scores and the offline Lua cursor share the integer
 limit 9,007,199,254,740,991. The **exclusive end** must fit. Worker preparation,
-the watched move from pending to borrowed, and offline reconstruction apply
-this same boundary. The move publishes the checked end from validation.
+the [atomic claim](eoa.md#eoaclaim), and offline reconstruction apply
+this same boundary. For a batch of distinct nonces, Kani checks that the
+minimum, maximum and count describe a complete interval in any order.
+The claim publishes the checked end from validation.
 A partial final batch can use the remaining representable range.
 
 The budget is the minimum of three quantities, each floored at zero:

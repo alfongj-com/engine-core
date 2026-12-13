@@ -2,6 +2,7 @@
 //! TEST_REDIS_URL=redis://127.0.0.1:16379/ cargo test -p engine-executors eoa::store::atomic::tests -- --ignored
 //! No node, account credentials, or live chain is used.
 use super::*;
+use crate::eoa::store::BorrowedTransactionData;
 use crate::{eoa::store::EoaTransactionRequest, metrics::EoaMetrics, webhook::WebhookRetryConfig};
 use alloy::primitives::{Bytes, U256};
 use engine_core::{chain::RpcCredentials, credentials::SigningCredential};
@@ -567,48 +568,6 @@ async fn recycled_nonce_cannot_be_reserved_by_two_intents() {
     fixture.cleanup().await;
 }
 
-struct PendingRemoval<'a> {
-    inner: MovePendingToBorrowedWithIncrementedNonces<'a>,
-    observer: ConnectionManager,
-    attempts: AtomicUsize,
-}
-
-impl SafeRedisTransaction for PendingRemoval<'_> {
-    type ValidationData = (Vec<String>, u64);
-    type OperationResult = (usize, Option<u64>);
-    fn name(&self) -> &str {
-        "pending removal race"
-    }
-    fn watch_keys(&self) -> Vec<String> {
-        self.inner.watch_keys()
-    }
-    async fn validation(
-        &self,
-        conn: &mut MultiplexedConnection,
-        store: &EoaExecutorStore,
-    ) -> Result<Self::ValidationData, TransactionStoreError> {
-        let result = self.inner.validation(conn, store).await?;
-        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-            let _: () = self
-                .observer
-                .clone()
-                .zrem(
-                    store.pending_transactions_zset_name(),
-                    &self.inner.transactions[0].transaction_id,
-                )
-                .await?;
-        }
-        Ok(result)
-    }
-    fn operation(
-        &self,
-        pipeline: &mut Pipeline,
-        data: Self::ValidationData,
-    ) -> Self::OperationResult {
-        self.inner.operation(pipeline, data)
-    }
-}
-
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn removed_pending_request_cannot_be_borrowed_from_a_stale_read() {
@@ -616,22 +575,191 @@ async fn removed_pending_request_cannot_be_borrowed_from_a_stale_read() {
     let owner = fixture.owner().await;
     seed_pending(&owner, &["cancelled"], 0).await;
     let transactions = [borrowed("cancelled", 0)];
-    let operation = PendingRemoval {
-        inner: MovePendingToBorrowedWithIncrementedNonces {
-            transactions: &transactions,
-            keys: &owner.keys,
-            eoa: owner.eoa(),
-            chain_id: owner.chain_id(),
-        },
-        observer: fixture.client.get_connection_manager().await.unwrap(),
-        attempts: AtomicUsize::new(0),
-    };
+    // A removal may race preparation. The script must check again in its
+    // own turn, before it increments the cursor or stores the signed wire.
+    let removed: usize = fixture
+        .shared
+        .clone()
+        .zrem(owner.pending_transactions_zset_name(), "cancelled")
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
     assert!(matches!(
-        owner.execute_with_watch_and_retry(&operation).await,
+        owner
+            .atomic_move_pending_to_borrowed_with_incremented_nonces(&transactions)
+            .await,
         Err(TransactionStoreError::TransactionNotInPendingQueue { .. })
     ));
     assert_eq!(owner.get_borrowed_transactions_count().await.unwrap(), 0);
     assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 0);
+    fixture.cleanup().await;
+}
+
+async fn snapshot_claim(conn: &mut ConnectionManager, keys: &[String]) -> Vec<Option<Vec<u8>>> {
+    let mut pipe = twmq::redis::pipe();
+    for key in keys {
+        pipe.cmd("DUMP").arg(key);
+    }
+    pipe.query_async(conn).await.unwrap()
+}
+
+async fn reserve_pair(
+    owner: &AtomicEoaExecutorStore,
+    records: &[BorrowedTransactionData],
+    fresh: bool,
+) -> Result<usize, TransactionStoreError> {
+    if fresh {
+        owner
+            .atomic_move_pending_to_borrowed_with_incremented_nonces(records)
+            .await
+    } else {
+        owner
+            .atomic_move_pending_to_borrowed_with_recycled_nonces(records)
+            .await
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn every_claim_precondition_and_lost_reply_preserves_unrelated_work() {
+    // The 384 starting states of EoaClaim, each with a third admission.
+    // Run each through the production script twice. DUMP covers wrong-wire
+    // overwrites, membership, scores and every cursor, including absent keys.
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let keys = [
+        owner.eoa_lock_key_name(),
+        owner.pending_transactions_zset_name(),
+        owner.borrowed_transactions_hashmap_name(),
+        owner.optimistic_transaction_count_key_name(),
+        owner.recycled_nonces_zset_name(),
+    ];
+    let [lock, pending, busy, cursor, holes] = &keys;
+    let mut cases = 0;
+    let mut grants = 0;
+    for fresh in [true, false] {
+        let first = if fresh { 2 } else { 0 };
+        let records = [borrowed("a", first), borrowed("b", first + 1)];
+        let variants = if fresh { 3 } else { 9 };
+        for state in 0..(32 * variants) {
+            let membership = state % 4;
+            let existing = (state / 4) % 4;
+            let current = (state / 16) % 2 == 1;
+            let source = state / 32;
+            let mut seed = twmq::redis::pipe();
+            seed.atomic()
+                .del(&keys[..])
+                .set(
+                    lock,
+                    if current {
+                        owner.worker_id()
+                    } else {
+                        "new-owner"
+                    },
+                )
+                .zadd(pending, "peer", 3);
+            if !fresh {
+                seed.set(cursor, 6);
+            } else if source != 0 {
+                seed.set(cursor, source);
+            }
+            for (i, tx) in records.iter().enumerate() {
+                let id = &tx.transaction_id;
+                if membership & (1 << i) != 0 {
+                    seed.zadd(pending, id, i);
+                }
+                if existing & (1 << i) != 0 {
+                    seed.hset(busy, id, "original-wire");
+                }
+                if !fresh {
+                    // 0 missing, 1 present with a mismatched score, 2 valid.
+                    let slot = if i == 0 { source % 3 } else { source / 3 };
+                    if slot != 0 {
+                        seed.zadd(holes, i, if slot == 1 { i + 10 } else { i });
+                    }
+                }
+            }
+            seed.query_async::<()>(&mut conn).await.unwrap();
+            let before = snapshot_claim(&mut conn, &keys).await;
+            let reserved = reserve_pair(&owner, &records, fresh).await;
+            let valid = current && membership == 3 && existing == 0 && source == variants - 1;
+            let after = snapshot_claim(&mut conn, &keys).await;
+            if valid {
+                assert_eq!(reserved.unwrap(), 2);
+                let (remaining, next, wires, gaps): (Vec<String>, u64, Vec<String>, usize) =
+                    twmq::redis::pipe()
+                        .zrange(pending, 0, -1)
+                        .get(cursor)
+                        .cmd("HMGET")
+                        .arg(busy)
+                        .arg("a")
+                        .arg("b")
+                        .zcard(holes)
+                        .query_async(&mut conn)
+                        .await
+                        .unwrap();
+                assert_eq!(remaining, ["peer"]);
+                assert_eq!(next, if fresh { 4 } else { 6 });
+                assert_eq!(gaps, 0);
+                for (wire, tx) in wires.iter().zip(&records) {
+                    assert_eq!(wire, &serde_json::to_string(tx).unwrap());
+                }
+                assert_eq!(wires.len(), records.len());
+                grants += 1;
+            } else {
+                assert!(reserved.is_err(), "fresh={fresh} state={state}");
+                assert_eq!(before, after, "fresh={fresh} state={state}");
+            }
+            assert!(reserve_pair(&owner, &records, fresh).await.is_err());
+            assert_eq!(snapshot_claim(&mut conn, &keys).await, after);
+            cases += 1;
+        }
+    }
+    assert_eq!((cases, grants), (384, 2));
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn invalid_claim_key_types_cannot_leave_partial_reservations() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let records = [borrowed("a", 0), borrowed("b", 1)];
+    for fresh in [true, false] {
+        let keys = [
+            owner.eoa_lock_key_name(),
+            owner.pending_transactions_zset_name(),
+            owner.borrowed_transactions_hashmap_name(),
+            if fresh {
+                owner.optimistic_transaction_count_key_name()
+            } else {
+                owner.recycled_nonces_zset_name()
+            },
+        ];
+        for corrupt in &keys {
+            let mut seed = twmq::redis::pipe();
+            seed.atomic()
+                .del(&keys[..])
+                .set(&keys[0], owner.worker_id())
+                .zadd(&keys[1], "a", 1)
+                .zadd(&keys[1], "b", 2);
+            if fresh {
+                seed.set(&keys[3], 0);
+            } else {
+                seed.zadd(&keys[3], 0, 0).zadd(&keys[3], 1, 1);
+            }
+            seed.del(corrupt).rpush(corrupt, "wrong-type");
+            seed.query_async::<()>(&mut conn).await.unwrap();
+            let before = snapshot_claim(&mut conn, &keys).await;
+            assert!(matches!(
+                reserve_pair(&owner, &records, fresh).await,
+                Err(TransactionStoreError::RedisError { .. })
+            ));
+            assert_eq!(snapshot_claim(&mut conn, &keys).await, before);
+        }
+    }
     fixture.cleanup().await;
 }
 

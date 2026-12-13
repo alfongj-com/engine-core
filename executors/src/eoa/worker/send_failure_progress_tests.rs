@@ -43,7 +43,7 @@ async fn assert_unfailed(fixture: &Fixture, id: &str) {
 
 async fn run_workflow(fixture: &Fixture) -> crate::eoa::worker::EoaExecutorWorkerResult {
     match fixture.worker.execute_main_workflow().await {
-        Ok(result) => result,
+        Ok((result, _)) => result,
         Err(twmq::job::JobError::Nack { error, .. }) => {
             panic!("Worker workflow unexpectedly nacked: {error}");
         }

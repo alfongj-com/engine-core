@@ -1,297 +1,171 @@
-use std::collections::HashSet;
-
-use alloy::{consensus::Transaction, primitives::Address};
-use twmq::redis::{Pipeline, aio::MultiplexedConnection};
-
-use crate::eoa::{
-    EoaExecutorStore,
-    store::{
-        BorrowedTransactionData, EoaExecutorStoreKeys, TransactionStoreError,
-        atomic::SafeRedisTransaction,
+//! Reserve exactly the prepared IDs in one Redis turn. Watching the entire
+//! pending sorted set makes every unrelated admission invalidate the batch.
+use super::{AtomicEoaExecutorStore, BorrowedTransactionData, TransactionStoreError};
+use crate::{
+    eoa::nonce,
+    metrics::{
+        ExecutorFamily, ExecutorOperation, MetricChain, OperationOutcome, OperationTimer,
+        measure_eoa,
     },
 };
+use alloy::consensus::Transaction;
+use std::{collections::HashSet, sync::LazyLock};
+use twmq::redis::Script;
 
-/// Atomic operation to move pending transactions to borrowed state using incremented nonces
-///
-/// This operation validates that:
-/// 1. The nonces in the vector are sequential with no gaps
-/// 2. The lowest nonce matches the current optimistic transaction count
-/// 3. All transactions exist in the pending queue
-///
-/// Then atomically:
-/// 1. Removes transactions from pending queue
-/// 2. Adds transactions to borrowed state
-/// 3. Updates optimistic transaction count to highest nonce + 1
-pub struct MovePendingToBorrowedWithIncrementedNonces<'a> {
-    pub transactions: &'a [BorrowedTransactionData],
-    pub keys: &'a EoaExecutorStoreKeys,
-    pub eoa: Address,
-    pub chain_id: u64,
+// KEYS = current owner, pending, borrowed, cursor or recycled set.
+// ARGV = worker, first, end, then (id, nonce, signed record) triples.
+// Redis does not roll back a script on error. Read all preconditions, including
+// key types, before the first mutation. Keep cursor and identity as strings.
+static CLAIM: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(
+        r#"
+    if redis.call('GET', KEYS[1]) ~= ARGV[1] then return {'owner',''} end
+    local fresh = ARGV[2] ~= ''
+    if fresh then
+        local cursor = redis.call('GET', KEYS[4])
+        if not cursor then return {'missing',''} end
+        if cursor ~= ARGV[2] then return {'cursor', cursor} end
+    end
+    for i=4,#ARGV,3 do
+        local id, nonce = ARGV[i], ARGV[i+1]
+        if not redis.call('ZSCORE', KEYS[2], id) then return {'pending',id} end
+        if redis.call('HEXISTS', KEYS[3], id) == 1 then return {'borrowed',id} end
+        if not fresh then
+            local score = redis.call('ZSCORE', KEYS[4], nonce)
+            if not score or tonumber(score) ~= tonumber(nonce) then return {'recycled',nonce} end
+        end
+    end
+    for i=4,#ARGV,3 do
+        redis.call('HSET', KEYS[3], ARGV[i], ARGV[i+2])
+        redis.call('ZREM', KEYS[2], ARGV[i])
+        if not fresh then redis.call('ZREM', KEYS[4], ARGV[i+1]) end
+    end
+    if fresh then redis.call('SET', KEYS[4], ARGV[3]) end
+    return {'ok',''}
+    "#,
+    )
+});
+
+enum Source {
+    Fresh,
+    Recycled,
 }
 
-impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
-    type ValidationData = (Vec<String>, u64); // serialized transactions and checked exclusive end
-    type OperationResult = (usize, Option<u64>); // number of transactions processed, new optimistic nonce
-
-    fn name(&self) -> &str {
-        "pending->borrowed with incremented nonces"
-    }
-
-    fn watch_keys(&self) -> Vec<String> {
-        vec![
-            self.keys.optimistic_transaction_count_key_name(),
-            self.keys.borrowed_transactions_hashmap_name(),
-            self.keys.pending_transactions_zset_name(),
-        ]
-    }
-
-    async fn validation(
-        &self,
-        conn: &mut MultiplexedConnection,
-        _store: &EoaExecutorStore,
-    ) -> Result<Self::ValidationData, TransactionStoreError> {
-        if self.transactions.is_empty() {
-            return Err(TransactionStoreError::InternalError {
-                message: "Cannot process empty transaction list".to_string(),
-            });
-        }
-
-        validate_unique_allocations(self.transactions)?;
-
-        // Pipeline optimistic nonce read with pending membership check (ZMSCORE)
-        let mut pipe = twmq::redis::pipe();
-        pipe.get(self.keys.optimistic_transaction_count_key_name());
-        let mut zmscore = twmq::redis::cmd("ZMSCORE");
-        zmscore.arg(self.keys.pending_transactions_zset_name());
-        for tx in self.transactions {
-            zmscore.arg(&tx.transaction_id);
-        }
-        pipe.add_command(zmscore);
-        let (current_optimistic, scores): (Option<u64>, Vec<Option<u64>>) =
-            pipe.query_async(conn).await?;
-
-        let current_optimistic_nonce =
-            current_optimistic.ok_or(TransactionStoreError::NonceSyncRequired {
-                eoa: self.eoa,
-                chain_id: self.chain_id,
-            })?;
-
-        // Extract and validate nonces
-        let mut nonces: Vec<u64> = self
-            .transactions
-            .iter()
-            .map(|tx| tx.signed_transaction.nonce())
-            .collect();
-        nonces.sort_unstable();
-
-        let end = crate::eoa::nonce::end(current_optimistic_nonce, nonces.len() as u64)
-            .ok_or_else(invalid_nonce_range)?;
-        if !nonces.into_iter().eq(current_optimistic_nonce..end) {
-            return Err(TransactionStoreError::InternalError {
-                message: "Non-sequential nonce reservation".into(),
-            });
-        }
-
-        for (tx, score) in self.transactions.iter().zip(scores.iter()) {
-            if score.is_none() {
-                return Err(TransactionStoreError::TransactionNotInPendingQueue {
-                    transaction_id: tx.transaction_id.clone(),
-                });
-            }
-        }
-
-        // Pre-serialize all borrowed transaction data
-        let mut serialized_transactions = Vec::with_capacity(self.transactions.len());
-        for tx in self.transactions {
-            let borrowed_json =
-                serde_json::to_string(tx).map_err(|e| TransactionStoreError::InternalError {
-                    message: format!("Failed to serialize borrowed transaction: {e}"),
-                })?;
-            serialized_transactions.push(borrowed_json);
-        }
-
-        Ok((serialized_transactions, end))
-    }
-
-    fn operation(
-        &self,
-        pipeline: &mut Pipeline,
-        (serialized_transactions, end): Self::ValidationData,
-    ) -> Self::OperationResult {
-        let borrowed_key = self.keys.borrowed_transactions_hashmap_name();
-        let pending_key = self.keys.pending_transactions_zset_name();
-        let optimistic_key = self.keys.optimistic_transaction_count_key_name();
-
-        let pending_ids: Vec<&str> = self
-            .transactions
-            .iter()
-            .map(|tx| tx.transaction_id.as_str())
-            .collect();
-        let borrowed_entries: Vec<(&str, &str)> = self
-            .transactions
-            .iter()
-            .zip(serialized_transactions.iter())
-            .map(|(tx, json)| (tx.transaction_id.as_str(), json.as_str()))
-            .collect();
-
-        if !pending_ids.is_empty() {
-            // Remove from pending queue
-            pipeline.zrem(&pending_key, &pending_ids);
-            // Add to borrowed state
-            pipeline.hset_multiple(&borrowed_key, &borrowed_entries);
-        }
-
-        pipeline.set(&optimistic_key, end);
-        (self.transactions.len(), Some(end))
-    }
-}
-
-/// Atomic operation to move pending transactions to borrowed state using recycled nonces
-///
-/// This operation validates that:
-/// 1. All nonces exist in the recycled nonces set
-/// 2. All transactions exist in the pending queue
-///
-/// Then atomically:
-/// 1. Removes nonces from recycled set
-/// 2. Removes transactions from pending queue
-/// 3. Adds transactions to borrowed state
-pub struct MovePendingToBorrowedWithRecycledNonces<'a> {
-    pub transactions: &'a [BorrowedTransactionData],
-    pub keys: &'a EoaExecutorStoreKeys,
-}
-
-impl SafeRedisTransaction for MovePendingToBorrowedWithRecycledNonces<'_> {
-    type ValidationData = Vec<String>; // serialized borrowed transactions
-    type OperationResult = usize; // number of transactions processed
-
-    fn name(&self) -> &str {
-        "pending->borrowed with recycled nonces"
-    }
-
-    fn watch_keys(&self) -> Vec<String> {
-        vec![
-            self.keys.recycled_nonces_zset_name(),
-            self.keys.borrowed_transactions_hashmap_name(),
-            self.keys.pending_transactions_zset_name(),
-        ]
-    }
-
-    async fn validation(
-        &self,
-        conn: &mut MultiplexedConnection,
-        _store: &EoaExecutorStore,
-    ) -> Result<Self::ValidationData, TransactionStoreError> {
-        if self.transactions.is_empty() {
-            return Err(TransactionStoreError::InternalError {
-                message: "Cannot process empty transaction list".to_string(),
-            });
-        }
-
-        validate_unique_allocations(self.transactions)?;
-
-        // Pipeline recycled nonces read with pending membership check (ZMSCORE)
-        let mut pipe = twmq::redis::pipe();
-        pipe.zrange(self.keys.recycled_nonces_zset_name(), 0, -1);
-        let mut zmscore = twmq::redis::cmd("ZMSCORE");
-        zmscore.arg(self.keys.pending_transactions_zset_name());
-        for tx in self.transactions {
-            zmscore.arg(&tx.transaction_id);
-        }
-        pipe.add_command(zmscore);
-        let (recycled_nonces, scores): (HashSet<u64>, Vec<Option<u64>>) =
-            pipe.query_async(conn).await?;
-
-        // Verify all nonces are in recycled set
-        for tx in self.transactions {
-            let nonce = tx.signed_transaction.nonce();
-            if !recycled_nonces.contains(&nonce) {
-                return Err(TransactionStoreError::NonceNotInRecycledSet { nonce });
-            }
-        }
-
-        for (tx, score) in self.transactions.iter().zip(scores.iter()) {
-            if score.is_none() {
-                return Err(TransactionStoreError::TransactionNotInPendingQueue {
-                    transaction_id: tx.transaction_id.clone(),
-                });
-            }
-        }
-
-        // Pre-serialize all borrowed transaction data
-        let mut serialized_transactions = Vec::with_capacity(self.transactions.len());
-        for tx in self.transactions {
-            let borrowed_json =
-                serde_json::to_string(tx).map_err(|e| TransactionStoreError::InternalError {
-                    message: format!("Failed to serialize borrowed transaction: {e}"),
-                })?;
-            serialized_transactions.push(borrowed_json);
-        }
-
-        Ok(serialized_transactions)
-    }
-
-    fn operation(
-        &self,
-        pipeline: &mut Pipeline,
-        serialized_transactions: Self::ValidationData,
-    ) -> Self::OperationResult {
-        let recycled_key = self.keys.recycled_nonces_zset_name();
-        let pending_key = self.keys.pending_transactions_zset_name();
-        let borrowed_key = self.keys.borrowed_transactions_hashmap_name();
-
-        let nonces: Vec<u64> = self
-            .transactions
-            .iter()
-            .map(|tx| tx.signed_transaction.nonce())
-            .collect();
-        let pending_ids: Vec<&str> = self
-            .transactions
-            .iter()
-            .map(|tx| tx.transaction_id.as_str())
-            .collect();
-        let borrowed_entries: Vec<(&str, &str)> = self
-            .transactions
-            .iter()
-            .zip(serialized_transactions.iter())
-            .map(|(tx, json)| (tx.transaction_id.as_str(), json.as_str()))
-            .collect();
-
-        if !pending_ids.is_empty() {
-            // Remove nonces from recycled set
-            pipeline.zrem(&recycled_key, &nonces);
-            // Remove from pending queue
-            pipeline.zrem(&pending_key, &pending_ids);
-            // Add to borrowed state
-            pipeline.hset_multiple(&borrowed_key, &borrowed_entries);
-        }
-
-        self.transactions.len()
-    }
-}
-
-fn invalid_nonce_range() -> TransactionStoreError {
+fn invalid(message: &str) -> TransactionStoreError {
     TransactionStoreError::InternalError {
-        message: "Nonce range exceeds exact storage bounds".into(),
+        message: message.into(),
     }
 }
 
-fn validate_unique_allocations(
-    transactions: &[BorrowedTransactionData],
-) -> Result<(), TransactionStoreError> {
-    let mut nonces = HashSet::with_capacity(transactions.len());
-    let mut ids = HashSet::with_capacity(transactions.len());
-    for tx in transactions {
-        let nonce = tx.signed_transaction.nonce();
-        if nonce >= crate::eoa::nonce::MAX_CURSOR {
-            return Err(invalid_nonce_range());
-        }
-        if !nonces.insert(nonce) || !ids.insert(&tx.transaction_id) {
-            return Err(TransactionStoreError::InternalError {
-                message: "A nonce allocation batch must contain unique transaction IDs and nonces"
-                    .into(),
-            });
-        }
+impl AtomicEoaExecutorStore {
+    /// Reserve a contiguous range at the current optimistic cursor.
+    pub async fn atomic_move_pending_to_borrowed_with_incremented_nonces(
+        &self,
+        transactions: &[BorrowedTransactionData],
+    ) -> Result<usize, TransactionStoreError> {
+        self.claim(transactions, Source::Fresh).await
     }
-    Ok(())
+
+    /// Fill existing gaps without changing the optimistic cursor.
+    pub async fn atomic_move_pending_to_borrowed_with_recycled_nonces(
+        &self,
+        transactions: &[BorrowedTransactionData],
+    ) -> Result<usize, TransactionStoreError> {
+        self.claim(transactions, Source::Recycled).await
+    }
+
+    async fn claim(
+        &self,
+        transactions: &[BorrowedTransactionData],
+        source: Source,
+    ) -> Result<usize, TransactionStoreError> {
+        if transactions.is_empty() {
+            return Err(invalid("Cannot reserve an empty transaction list"));
+        }
+        let mut ids = HashSet::with_capacity(transactions.len());
+        let mut nonces = HashSet::with_capacity(transactions.len());
+        let mut first = u64::MAX;
+        let mut last = 0;
+        for tx in transactions {
+            let n = tx.signed_transaction.nonce();
+            if n >= nonce::MAX_CURSOR {
+                return Err(invalid("Nonce range exceeds exact storage bounds"));
+            }
+            if !ids.insert(&tx.transaction_id) || !nonces.insert(n) {
+                return Err(invalid(
+                    "A reservation requires distinct transaction IDs and nonces",
+                ));
+            }
+            first = first.min(n);
+            last = last.max(n);
+        }
+
+        let mut command = CLAIM.prepare_invoke();
+        command
+            .key(self.eoa_lock_key_name())
+            .key(self.pending_transactions_zset_name())
+            .key(self.borrowed_transactions_hashmap_name())
+            .arg(self.worker_id());
+        match source {
+            Source::Fresh => {
+                let end = nonce::reservation_end(first, last, transactions.len() as u64)
+                    .ok_or_else(|| invalid("Non-sequential nonce reservation"))?;
+                command
+                    .key(self.optimistic_transaction_count_key_name())
+                    .arg(first)
+                    .arg(end);
+            }
+            Source::Recycled => {
+                command
+                    .key(self.recycled_nonces_zset_name())
+                    .arg("")
+                    .arg("");
+            }
+        }
+        for tx in transactions {
+            command
+                .arg(&tx.transaction_id)
+                .arg(tx.signed_transaction.nonce())
+                .arg(serde_json::to_string(tx)?);
+        }
+
+        // As for WATCH, use the owner's non-reconnecting connection. A lost
+        // acknowledgement is ambiguous. Never replay it or dispatch on error.
+        let wait = OperationTimer::start(
+            ExecutorFamily::Eoa,
+            MetricChain::Evm(self.chain_id),
+            ExecutorOperation::RedisConnectionWait,
+        );
+        let mut connection = self.transaction_connection.lock().await;
+        wait.finish(OperationOutcome::Success);
+        measure_eoa(self.chain_id, ExecutorOperation::RedisCommit, async {
+            let (decision, value): (String, String) =
+                command.invoke_async(&mut *connection).await?;
+            let number = || {
+                value
+                    .parse()
+                    .map_err(|_| invalid("Invalid nonce in reservation reply"))
+            };
+            match decision.as_str() {
+                "ok" => Ok(transactions.len()),
+                "owner" => Err(self.eoa_lock_lost_error()),
+                "missing" => Err(self.nonce_sync_required_error()),
+                "cursor" => Err(TransactionStoreError::OptimisticNonceChanged {
+                    expected: first,
+                    actual: number()?,
+                }),
+                "pending" => Err(TransactionStoreError::TransactionNotInPendingQueue {
+                    transaction_id: value,
+                }),
+                "borrowed" => Err(TransactionStoreError::TransactionConflict {
+                    transaction_id: value,
+                }),
+                "recycled" => {
+                    Err(TransactionStoreError::NonceNotInRecycledSet { nonce: number()? })
+                }
+                _ => Err(invalid("Unknown reservation decision")),
+            }
+        })
+        .await
+    }
 }

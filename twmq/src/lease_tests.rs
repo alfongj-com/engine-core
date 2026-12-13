@@ -65,6 +65,97 @@ pub(crate) async fn cleanup(conn: &mut ConnectionManager, prefix: &str) {
     }
 }
 
+#[test]
+fn short_delays_round_up_without_changing_the_score_unit() {
+    use deadline::{nack_millis, score};
+    let base = Duration::from_micros(1_800_000_000_123_456);
+    let due = |delay| score(nack_millis(base, delay));
+    assert_eq!(score(base.as_millis()), "1800000000.123");
+    assert_eq!(due(Duration::from_nanos(1)), "1800000000.124");
+    assert_eq!(due(Duration::from_millis(400)), "1800000000.524");
+    assert_eq!(due(Duration::from_micros(876_544)), "1800000001.000");
+    assert_eq!(due(Duration::from_micros(876_545)), "1800000001.001");
+    assert_eq!(due(Duration::ZERO), "1800000000.000");
+    assert_eq!(due(Duration::from_millis(1_400)), "1800000001.000");
+    assert_eq!(due(Duration::from_secs(10)), "1800000010.000");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn mixed_delay_scores_promote_at_the_deadline_without_reusing_authority() {
+    let queue = queue().await;
+    let mut conn = queue.redis.clone();
+    // Install legacy and fractional scores in the same queue. Advance only
+    // this consumer's clock, independently of the Redis lease expiration.
+    let start = Duration::from_secs(1_800_000_000);
+    for id in ["legacy", "short", "cancelled"] {
+        queue.push(JobOptions::new(7).with_id(id)).await.unwrap();
+    }
+    let jobs = queue.pop_batch_at(3, start).await.unwrap();
+    for job in &jobs {
+        let delay = if job.id() == "legacy" {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_millis(400)
+        };
+        if job.id() == "cancelled" {
+            queue.cancel_job(job.id()).await.unwrap();
+        }
+        queue
+            .complete_job(
+                job,
+                Err(JobError::Nack {
+                    error: TestError,
+                    delay: Some(delay),
+                    position: RequeuePosition::Last,
+                }),
+            )
+            .await
+            .unwrap();
+        let score = if job.id() == "legacy" {
+            "1800000001"
+        } else {
+            "1800000000.417"
+        };
+        let _: () = conn
+            .zadd(queue.delayed_zset_name(), job.id(), score)
+            .await
+            .unwrap();
+    }
+    assert_eq!(queue.count(JobStatus::Delayed).await.unwrap(), 3);
+    let before = start + Duration::from_micros(416_999);
+    assert!(queue.pop_batch_at(3, before).await.unwrap().is_empty());
+    assert_eq!(queue.count(JobStatus::Failed).await.unwrap(), 1);
+    assert_eq!(queue.count(JobStatus::Delayed).await.unwrap(), 2);
+    let at = start + Duration::from_millis(417);
+    let mut due = queue.pop_batch_at(3, at).await.unwrap();
+    assert_eq!(due.len(), 1);
+    let current = due.pop().unwrap();
+    assert_eq!(current.id(), "short");
+    assert_eq!(current.job.processed_at, Some(start.as_secs()));
+    let processed: u64 = conn
+        .hget(queue.job_meta_hash_name("short"), "processed_at")
+        .await
+        .unwrap();
+    assert_eq!(processed, start.as_secs());
+    let stale = jobs.iter().find(|job| job.id() == "short").unwrap();
+    assert_ne!(current.lease_token, stale.lease_token);
+    queue.complete_job(stale, Ok(7)).await.unwrap();
+    assert_eq!(queue.count(JobStatus::Active).await.unwrap(), 1);
+    queue.complete_job(&current, Ok(7)).await.unwrap();
+    let legacy = queue
+        .pop_batch_at(3, start + Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(legacy.len(), 1);
+    assert_eq!(legacy[0].id(), "legacy");
+    queue.complete_job(&legacy[0], Ok(7)).await.unwrap();
+    assert_eq!(queue.count(JobStatus::Delayed).await.unwrap(), 0);
+    assert_eq!(queue.count(JobStatus::Success).await.unwrap(), 2);
+    assert_eq!(conn.get::<_, u64>(&queue.handler.counter).await.unwrap(), 2);
+    cleanup(&mut conn, &format!("twmq:{}", queue.name())).await;
+}
+
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn pruning_preserves_delayed_reused_id_and_deletes_finished_jobs() {

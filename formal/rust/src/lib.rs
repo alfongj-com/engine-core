@@ -1,4 +1,6 @@
 #![cfg(any(test, kani))]
+#[path = "../../../twmq/src/deadline.rs"]
+mod deadline;
 #[path = "../../../executors/src/eoa/worker/dispatch.rs"]
 mod dispatch;
 #[path = "../../../core/src/finality/decision.rs"]
@@ -96,6 +98,43 @@ fn wide_reference(value: u128, multiplier: u32, cap: Option<u128>) -> u128 {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    #[kani::proof]
+    fn short_nack_uses_first_safe_millisecond() {
+        use std::time::Duration;
+        let now_secs: u64 = kani::any();
+        let now_ns: u32 = kani::any();
+        let delay_ns: u32 = kani::any();
+        kani::assume(now_ns < 1_000_000_000);
+        kani::assume(delay_ns > 0 && delay_ns < 1_000_000_000);
+        let now = Duration::new(now_secs, now_ns);
+        let delay = Duration::new(0, delay_ns);
+        let score = deadline::nack_millis(now, delay);
+        // Compare the subsecond displacement to avoid multiplying the
+        // shared Unix-second origin twice in the bit-vector solver.
+        let requested = u128::from(now_ns) + u128::from(delay_ns);
+        let encoded = (score - u128::from(now_secs) * 1_000) * 1_000_000;
+        assert!(
+            encoded >= requested && encoded - requested < 1_000_000,
+            "first safe millisecond"
+        );
+    }
+
+    #[kani::proof]
+    fn coarse_nack_keeps_legacy_score() {
+        use std::time::Duration;
+        let (a, b): (u64, u64) = kani::any();
+        let (nano, fraction): (u32, u32) = kani::any();
+        kani::assume(nano < 1_000_000_000 && fraction < 1_000_000_000);
+        kani::assume(b != 0 || fraction == 0);
+        let now = Duration::new(a, nano);
+        let delay = Duration::new(b, fraction);
+        let score = deadline::nack_millis(now, delay);
+        match a.checked_add(b) {
+            Some(at) => assert!(score == u128::from(at) * 1_000, "legacy delay clock"),
+            None => assert!(score > u128::from(u64::MAX) * 1_000, "no clock wrap"),
+        }
+    }
 
     #[kani::proof]
     fn depth_qualifies_only_covered_heights() {
@@ -206,6 +245,17 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn prepared_nonce_span_has_no_gaps() {
+        let (first, last, count): (u64, u64, u64) = kani::any();
+        let high = u128::from(last) + 1;
+        let valid = first <= last && high <= EXACT && high - u128::from(first) == u128::from(count);
+        assert!(
+            nonce::reservation_end(first, last, count).map(u128::from) == valid.then_some(high),
+            "prepared nonce span"
+        );
+    }
+
+    #[kani::proof]
     fn fresh_nonce_budget_respects_every_bound() {
         let cursor: u64 = kani::any();
         let consumed: u64 = kani::any();
@@ -242,6 +292,43 @@ mod proofs {
             assert!(
                 nonce::recyclable(consumed, cursor, hole) == allowed,
                 "recycled nonce bounds"
+            );
+        }
+    }
+
+    #[kani::proof]
+    fn queue_cadence_distinguishes_full_windows_from_recovery() {
+        use std::time::Duration;
+        let cycle = dispatch::Cycle {
+            unsigned: kani::any(),
+            submitted: kani::any(),
+            recovering: kani::any(),
+            progressed: kani::any(),
+        };
+        let delegated: Option<bool> = kani::any();
+        let full: bool = kani::any();
+        assert!(
+            !cycle.remaining() == (!cycle.unsigned && !cycle.submitted && !cycle.recovering),
+            "only retire empty wallets"
+        );
+        let delay = cycle.delay(delegated, full);
+        let known = delegated == Some(false);
+        let blocked = cycle.submitted && !cycle.recovering && full;
+        let quick = known && cycle.unsigned && blocked;
+        let again = known && cycle.unsigned && !blocked && cycle.progressed;
+        assert!(
+            delay.is_none() == again,
+            "progress required for immediate continuation"
+        );
+        assert!(
+            (delay == Some(Duration::from_millis(300))) == quick,
+            "only poll a blocked window early"
+        );
+        if !again && !quick {
+            let seconds = if delegated == Some(true) { 2 } else { 1 };
+            assert!(
+                delay == Some(Duration::from_secs(seconds)),
+                "ordinary polling"
             );
         }
     }
@@ -515,6 +602,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_full_window_only_accelerates_polling_with_unsigned_work() {
+        use std::time::Duration;
+        let mut cycle = dispatch::Cycle {
+            unsigned: true,
+            submitted: true,
+            recovering: false,
+            progressed: true,
+        };
+        assert_eq!(
+            cycle.delay(Some(false), true),
+            Some(Duration::from_millis(300))
+        );
+        assert_eq!(cycle.delay(Some(false), false), None);
+        cycle.unsigned = false;
+        assert!(cycle.remaining());
+        assert_eq!(cycle.delay(Some(false), true), Some(Duration::from_secs(1)));
+        cycle.submitted = false;
+        assert!(!cycle.remaining());
+        cycle.recovering = true;
+        assert!(cycle.remaining());
+        assert_eq!(cycle.delay(None, true), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn decimal_scores_straddle_each_delay_exactly() {
+        use std::time::Duration;
+        let epoch = 1_800_000_000;
+        for nanos in [0, 1, 1_234_567, 999_999_999] {
+            let now = Duration::new(epoch, nanos);
+            for delay in [1, 999_999, 1_000_000, 400_000_000, 999_999_999] {
+                let delay = Duration::new(0, delay);
+                let due = deadline::nack_millis(now, delay);
+                let target = (now + delay).as_nanos();
+                let parse = |ms| deadline::score(ms).parse::<f64>().unwrap();
+                assert_eq!(due, target.div_ceil(1_000_000));
+                assert!(parse(due - 1) < parse(due) && parse(due) < parse(due + 1));
+            }
+            for seconds in [0, 1, 2, 10] {
+                let due = deadline::nack_millis(now, Duration::from_secs(seconds));
+                assert_eq!(deadline::score(due), format!("{}.000", epoch + seconds));
+            }
+        }
+    }
+
+    #[test]
     fn stored_roles_and_extreme_attempt_counts() {
         use AdmissionState::*;
         for bound in [false, true] {
@@ -618,6 +750,10 @@ mod tests {
         assert_eq!(max, 9_007_199_254_740_991);
         assert_eq!(nonce::end(max - 1, 1), Some(max));
         assert_eq!(nonce::end(max - 1, 2), None);
+        assert_eq!(nonce::reservation_end(4, 6, 2), None);
+        assert_eq!(nonce::reservation_end(4, 6, 3), Some(7));
+        assert_eq!(nonce::reservation_end(max - 2, max - 1, 2), Some(max));
+        assert_eq!(nonce::reservation_end(max - 1, max, 2), None);
         assert_eq!(nonce::end(u64::MAX, 1), None);
         assert_eq!(nonce::end(0, 0), None);
         assert_eq!(nonce::budget(max - 1, max - 2, 50, 2, 1, 100), Some(1));

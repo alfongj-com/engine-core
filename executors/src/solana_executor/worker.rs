@@ -48,7 +48,8 @@ use crate::{
     },
 };
 
-const CONFIRMATION_RETRY_DELAY: Duration = Duration::from_millis(200);
+// Keep the existing whole-second schedule for lock contention.
+const LOCK_RETRY_DELAY: Duration = Duration::from_secs(1);
 const NETWORK_ERROR_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION: u32 = 500;
 const MAX_RECONCILIATION_CHECKS: u32 = 500;
@@ -329,7 +330,7 @@ impl DurableExecution for SolanaExecutorJobHandler {
                     .map_err(|e| {
                         let delay = match e {
                             LockError::AlreadyLocked | LockError::QueueLeaseLost => {
-                                CONFIRMATION_RETRY_DELAY
+                                LOCK_RETRY_DELAY
                             }
                             LockError::RedisError(_) => NETWORK_ERROR_RETRY_DELAY,
                         };
@@ -1063,8 +1064,9 @@ impl SolanaExecutorJobHandler {
             .await
             .map_err(|e| self.handle_redis_error(e, transaction_id))?
         {
-            return Err(SolanaExecutorError::LockLost
-                .nack(Some(CONFIRMATION_RETRY_DELAY), RequeuePosition::Last));
+            return Err(
+                SolanaExecutorError::LockLost.nack(Some(LOCK_RETRY_DELAY), RequeuePosition::Last)
+            );
         }
         self.dispatch_persisted(
             rpc_client,
@@ -1510,7 +1512,7 @@ impl SolanaExecutorJobHandler {
             Ok(false) => {
                 warn!(transaction_id = %transaction_id, "Lost lock");
                 Err(SolanaExecutorError::LockLost
-                    .nack(Some(CONFIRMATION_RETRY_DELAY), RequeuePosition::Last))
+                    .nack(Some(LOCK_RETRY_DELAY), RequeuePosition::Last))
             }
             Err(e) => Err(SolanaExecutorError::InternalError {
                 message: format!("Failed to check lock: {e}"),
@@ -1526,8 +1528,7 @@ impl SolanaExecutorJobHandler {
     ) -> JobError<SolanaExecutorError> {
         if error.to_string().contains("lock lost") {
             warn!(transaction_id = %transaction_id, "Lock lost during Redis operation");
-            SolanaExecutorError::LockLost
-                .nack(Some(CONFIRMATION_RETRY_DELAY), RequeuePosition::Last)
+            SolanaExecutorError::LockLost.nack(Some(LOCK_RETRY_DELAY), RequeuePosition::Last)
         } else {
             SolanaExecutorError::InternalError {
                 message: format!("Redis error: {error}"),

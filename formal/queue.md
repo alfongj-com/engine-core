@@ -22,6 +22,42 @@ step.
 There is **no lease-renewal operation in current twmq**. Expiry and reborrow
 create a fresh lease key; this model makes no claim about a future renewal API.
 
+## QueueDeadline
+
+For a single queue, a delayed negative acknowledgement (NACK) releases the
+current lease. A worker can borrow the job again only after the delay expires
+and it acquires a fresh lease. A delay grants no authority to broadcast.
+
+[QueueDeadline](tla/QueueDeadline.tla) checks the `due` decision abstracted by
+`QueueLease`. Each run starts with one committed delay. A second has eight
+ticks. A new reader observes pairs of ticks and a legacy reader observes
+whole seconds. They may alternate at any poll. Time advances through two
+seconds, including the longest modeled delay. Every start phase and every
+positive delay up to one second is included.
+
+* A short delay rounds up to a score quantum. A new reader rounds its clock
+  down. Either reader promotes on its first eligible poll, never before the
+  stored deadline. A pending cancellation wins even on that poll.
+* Five counterexamples cover rounding the score down, rounding the clock
+  up, mixing units, ignoring whole-second jobs and promoting before
+  cancellation. Witnesses reach a subsecond wake, a legacy reader processing
+  a fractional score and a new reader processing an integer score.
+
+The [Rust implementation](../twmq/src/deadline.rs) uses one millisecond
+per quantum and writes decimal Unix **seconds** to the existing Redis sorted
+set. [Kani](rust/src/lib.rs) checks that every delay strictly between zero
+and one second maps to the first whole millisecond at or after the sampled
+instant plus the delay. Other NACKs keep the existing sum of integer second
+parts, with a wider accumulator to prevent wrap. Initial pushes, hooks and
+multilane scheduling retain their existing clocks. Timestamp fields and the
+Redis lease TTL still use whole seconds.
+
+[Redis regressions](../twmq/src/lease_tests.rs) check mixed scores at the
+millisecond boundary, cancellation, integer metadata and stale completion.
+The proofs assume comparable clocks and exact ordering of millisecond scores.
+Redis's floating-point parsing, clock skew, stalls, poll frequency and
+end-to-end latency remain outside the proofs.
+
 ## Source correspondence
 
 | Model action | Implementation and atomic boundary |

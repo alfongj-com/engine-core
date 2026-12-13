@@ -1,6 +1,4 @@
-#[path = "dispatch.rs"]
-mod dispatch;
-
+use super::dispatch;
 use super::fee_reads::FeeReads;
 use alloy::providers::Provider;
 use engine_core::{chain::Chain, error::AlloyRpcErrorToEngineError};
@@ -160,8 +158,14 @@ impl<C: Chain> EoaExecutorWorker<C> {
     }
 
     // ========== SEND FLOW ==========
-    #[tracing::instrument(skip_all, fields(worker_id = self.store.worker_id))]
     pub async fn send_flow(&self) -> Result<u32, EoaExecutorWorkerError> {
+        self.send_with_window().await.map(|(sent, _)| sent)
+    }
+
+    /// Return the number sent and whether the fresh nonce budget was used
+    /// up. Uncertain dispatches never count as acknowledged progress.
+    #[tracing::instrument(skip_all, fields(worker_id = self.store.worker_id))]
+    pub(super) async fn send_with_window(&self) -> Result<(u32, bool), EoaExecutorWorkerError> {
         // 1. Get EOA health (initializes if needed) and check if we should update balance
         let mut health = self.get_eoa_health().await?;
         let now = EoaExecutorStore::now();
@@ -199,7 +203,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
         }
 
-        let (mut total_sent, recycled_empty) = self.process_recycled_nonces_with_status().await?;
+        let (sent, recycled_empty) = self.process_recycled_nonces_with_status().await?;
 
         // 3. Only proceed to new nonces if we successfully used all recycled nonces
         let remaining_recycled = if recycled_empty {
@@ -208,20 +212,21 @@ impl<C: Chain> EoaExecutorWorker<C> {
             self.store.clean_and_get_recycled_nonces().await?.len()
         };
 
-        if remaining_recycled == 0 {
-            let inflight_budget = self.store.get_inflight_budget(self.max_inflight).await?;
-
-            if inflight_budget > 0 {
-                total_sent += self.process_new_transactions(inflight_budget).await?;
-            }
-        } else {
+        if remaining_recycled != 0 {
             tracing::warn!(
                 "Still have {} recycled nonces, not sending new transactions",
                 remaining_recycled
             );
+            return Ok((sent, false));
         }
 
-        Ok(total_sent)
+        let budget = self.store.get_inflight_budget(self.max_inflight).await?;
+        let fresh = if budget == 0 {
+            0
+        } else {
+            self.process_new_transactions(budget).await?
+        };
+        Ok((sent + fresh, u64::from(fresh) >= budget))
     }
 
     #[cfg(test)]

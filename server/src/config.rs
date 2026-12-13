@@ -116,7 +116,7 @@ pub struct QueueConfig {
     )]
     pub eoa_broadcast_concurrency: usize,
     pub solana_executor_workers: usize,
-    /// Whole seconds; TWMQ already rounds the prior 200ms delay to one second.
+    /// Whole seconds between Solana confirmation checks.
     #[serde(
         default = "default_solana_confirmation_poll_interval_seconds",
         deserialize_with = "deserialize_solana_confirmation_poll_interval_seconds"

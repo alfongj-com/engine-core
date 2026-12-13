@@ -3,8 +3,8 @@
 [TLA+ and TLC](https://docs.tlapl.us/using:tlc:start) explore finite protocol
 models under different schedules and failures. [Kani](https://model-checking.github.io/kani/)
 checks the Rust rules for stored phases, live history, journal decisions,
-group limits, signer routing,
-recovery credits, nonce ranges, dispatch limits, finality and fee arithmetic. The
+group limits, signer routing, recovery credits, nonce ranges, dispatch limits,
+queue deadlines, finality and fee arithmetic. The
 [journal history proof](pools.md#history-invariant) checks that successful
 decisions cannot erase prior events or reopen execution. The
 [journal matrix tests](pools.md#journal-transition-tests) apply the reference
@@ -30,6 +30,8 @@ local chains.
 | EVM dispatch | Bounded concurrent groups, ordered grants, owner changes and retention on failure | [EoaDispatch and layout proof](group-commit.md#eoadispatch) |
 | Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake model and Redis tests](group-commit.md#eoawake) |
 | Queue ownership | Stale leases cannot commit; aborted EXEC is not success; physical WATCH sessions cannot interfere; ID reuse preserves live data and cancellation | [Queue model and Redis regressions](queue.md) |
+| Delayed retries | Whole and fractional scores share a clock. Eligible polls respect cancellation and the deadline. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
+| EVM batch reservations | Ownership, pending membership and nonce availability are checked together. Retries preserve existing reservations. | [EoaClaim and 384 Redis inputs](eoa.md#eoaclaim) |
 | EVM recovery | One intent per active nonce; crash retains attempts; absent receipts cannot cause a second execution; reverted receipt is failure | [EVM model](eoa.md) |
 | EVM allocator cleanup | Old retained receipts cannot rewind allocation below observed consumed count; outstanding reservations stay below the next nonce | [Allocator model](nonce-allocator.md) |
 | Solana recovery | Persist before send; retries keep signed identity; expiry/absence preserves evidence; fenced cleanup; exact journal-wire restoration with cumulative recovery grants | [Solana worker model](solana.md), [retained-attempt model](retained-solana.md) |

@@ -12,8 +12,8 @@ Init ==
     /\ nextNonce = 0 /\ borrowed = {} /\ retained = {}
     /\ consumed = 0 /\ observed = 0 /\ everReserved = {}
 
-\* Preparation/reservation abstracts the WATCH/EXEC owner and pending-membership
-\* checks already covered by EoaRecovery. It never reuses a journal replay key.
+\* Preparation/reservation abstracts the atomic owner and pending-membership
+\* checks in EoaClaim and EoaRecovery. It never reuses a journal replay key.
 Reserve ==
     /\ nextNonce < NonceCount /\ nextNonce \notin everReserved
     /\ borrowed' = borrowed \cup {nextNonce}

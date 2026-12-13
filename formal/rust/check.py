@@ -15,6 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.68.0"
 NONCE = Path("executors/src/eoa/nonce.rs")
+DEADLINE = Path("twmq/src/deadline.rs")
 DISPATCH = Path("executors/src/eoa/worker/dispatch.rs")
 FEES = Path("executors/src/eoa/worker/fee_math.rs")
 PROOFS = Path("formal/rust/src/lib.rs")
@@ -22,16 +23,20 @@ POLICY = Path("core/src/recovery/policy.rs")
 ROUTING = Path("core/src/pools/routing.rs")
 EVM_FINALITY = Path("core/src/finality/decision.rs")
 SOLANA_FINALITY = Path("executors/src/solana_executor/finality.rs")
-INPUTS = [EVM_FINALITY, SOLANA_FINALITY, NONCE, DISPATCH, FEES, POLICY, ROUTING, PROOFS, Path("formal/rust/src/state_table.rs"),
+INPUTS = [EVM_FINALITY, SOLANA_FINALITY, NONCE, DISPATCH, DEADLINE, FEES, POLICY, ROUTING, PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
     "depth_qualifies_only_covered_heights",
     "checkpoint_cas_is_monotone_and_fences_conflicts",
     "solana_settlement_requires_consistent_finalized_evidence",
     "nonce_ranges_and_the_next_cursor_stay_exact",
+    "prepared_nonce_span_has_no_gaps",
     "fresh_nonce_budget_respects_every_bound",
     "cleanup_preserves_the_consumed_prefix_and_outstanding_floor",
     "dispatch_groups_respect_both_limits",
+    "queue_cadence_distinguishes_full_windows_from_recovery",
+    "short_nack_uses_first_safe_millisecond",
+    "coarse_nack_keeps_legacy_score",
     "stored_phase_and_decisions_match_reference_rows",
     "startup_accepts_only_consistent_live_history",
     "journal_decisions_match_exhaustive_table",
@@ -146,12 +151,26 @@ def main():
              "solana_settlement_requires_consistent_finalized_evidence", "Solana terminal evidence"),
             ("inexact_nonce_cursor", NONCE, "next <= MAX_CURSOR", "next <= MAX_CURSOR + 1",
              "nonce_ranges_and_the_next_cursor_stay_exact", "exact nonce range"),
+            ("accept_nonce_gap", NONCE, "next - 1 == last", "next - 1 <= last",
+             "prepared_nonce_span_has_no_gaps", "prepared nonce span"),
             ("ignore_retained_budget", NONCE, "slots.min(headroom)", "slots",
              "fresh_nonce_budget_respects_every_bound", "fresh nonce budget"),
             ("reuse_consumed_nonce", NONCE, "consumed <= nonce && nonce <", "nonce <",
              "cleanup_preserves_the_consumed_prefix_and_outstanding_floor", "recycled nonce bounds"),
+            ("early_short_nack", DEADLINE, "fraction.div_ceil(1_000_000)", "fraction / 1_000_000",
+             "short_nack_uses_first_safe_millisecond", "first safe millisecond"),
+            ("delay_changes_units", DEADLINE, "+ u128::from(delay.as_secs())) * 1_000",
+             "+ u128::from(delay.as_secs())) * 1",
+             "coarse_nack_keeps_legacy_score", "legacy delay clock"),
             ("oversubscribe_dispatch", DISPATCH, "concurrency / groups", "concurrency.div_ceil(groups)",
              "dispatch_groups_respect_both_limits", "dispatch concurrency"),
+            ("retire_with_signed_work", DISPATCH, "self.unsigned || self.submitted || self.recovering",
+             "self.unsigned || self.recovering",
+             "queue_cadence_distinguishes_full_windows_from_recovery", "only retire empty wallets"),
+            ("accelerate_recovery", DISPATCH, "self.submitted && !self.recovering", "self.submitted",
+             "queue_cadence_distinguishes_full_windows_from_recovery", "only poll a blocked window early"),
+            ("spin_without_progress", DISPATCH, "self.unsigned && self.progressed", "self.unsigned",
+             "queue_cadence_distinguishes_full_windows_from_recovery", "progress required for immediate"),
             ("removed_cap", FEES, "bumped.min(cap.unwrap_or(u128::MAX))", "bumped",
              "all_multipliers_respect_caps_and_priority", "new_fee <= fee_cap.unwrap_or(u128::MAX)"),
             ("wrapping_multiply", FEES, ".saturating_mul(multiplier)", ".wrapping_mul(multiplier)",

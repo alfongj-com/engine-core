@@ -1,4 +1,5 @@
 use crate::metrics::{self as timings, Phase, QueueType, Timer};
+mod deadline;
 mod diagnostics;
 pub mod error;
 pub mod hooks;
@@ -153,7 +154,9 @@ static CANCEL_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
         r#"
-        local now = tonumber(ARGV[1])
+        -- Job metadata remains integer seconds. Only the delayed set
+        -- compares the full decimal score, in the same units as older jobs.
+        local now = math.floor(tonumber(ARGV[1]))
         local pop_id = ARGV[2]
         local batch_size = tonumber(ARGV[3])
         local lease_seconds = tonumber(ARGV[4])
@@ -247,7 +250,7 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         end
 
         -- Step 3: Move expired delayed jobs to pending
-        local delayed_jobs = redis.call('ZRANGEBYSCORE', delayed_zset_name, 0, now)
+        local delayed_jobs = redis.call('ZRANGEBYSCORE', delayed_zset_name, 0, ARGV[1])
         for _, job_id in ipairs(delayed_jobs) do
             local job_meta_hash_name = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':meta'
             local reentry_position = redis.call('HGET', job_meta_hash_name, 'reentry_position') or 'last'
@@ -937,6 +940,15 @@ impl<H: DurableExecution> Queue<H> {
         self: &Arc<Self>,
         batch_size: usize,
     ) -> RedisResult<Vec<BorrowedJob<H::JobData>>> {
+        let sampled = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        self.pop_batch_at(batch_size, sampled).await
+    }
+
+    async fn pop_batch_at(
+        self: &Arc<Self>,
+        batch_size: usize,
+        sampled: Duration,
+    ) -> RedisResult<Vec<BorrowedJob<H::JobData>>> {
         if batch_size > 0 && self.options.lease_duration.as_secs() == 0 {
             return Err(redis::RedisError::from((
                 redis::ErrorKind::InvalidClientConfig,
@@ -949,11 +961,7 @@ impl<H: DurableExecution> Queue<H> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pop_id = nanoid::nanoid!();
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
+        let now = sampled.as_secs();
         let keys = self.keys();
         let results_from_lua: (
             Vec<(String, String, String, String, String, String)>,
@@ -971,7 +979,7 @@ impl<H: DurableExecution> Queue<H> {
                 .key(&keys.pending_cancellation_set)
                 .key(&keys.failed_list)
                 .key(&keys.success_list)
-                .arg(now)
+                .arg(deadline::score(sampled.as_millis()))
                 .arg(&pop_id)
                 .arg(batch_size)
                 .arg(self.options.lease_duration.as_secs())
@@ -1242,10 +1250,8 @@ impl<H: DurableExecution> Queue<H> {
         position: RequeuePosition,
         pipeline: &mut Pipeline,
     ) -> Result<(), TwmqError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let sampled = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let now = sampled.as_secs();
         let keys = self.keys();
 
         // Delete the lease key to consume it
@@ -1272,7 +1278,7 @@ impl<H: DurableExecution> Queue<H> {
 
         // Add to proper queue based on delay and position
         if let Some(delay_duration) = delay {
-            let delay_until = now + delay_to_queue_seconds(delay_duration);
+            let delay_until = deadline::score(deadline::nack_millis(sampled, delay_duration));
 
             pipeline
                 .hset(meta_key, "reentry_position", position.as_str())

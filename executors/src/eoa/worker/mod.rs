@@ -28,6 +28,7 @@ use crate::metrics::{
 use crate::webhook::WebhookJobHandler;
 
 pub mod confirm;
+mod dispatch;
 pub mod error;
 mod fee_reads;
 mod send;
@@ -84,32 +85,29 @@ pub struct EoaExecutorWorkerResult {
 }
 
 impl EoaExecutorWorkerResult {
-    pub fn is_work_remaining(&self) -> bool {
-        self.pending_transactions > 0
-            || self.borrowed_transactions > 0
-            || self.recycled_nonces > 0
-            || self.submitted_transactions > 0
+    fn cycle(&self) -> dispatch::Cycle {
+        dispatch::Cycle {
+            unsigned: self.pending_transactions > 0,
+            submitted: self.submitted_transactions > 0,
+            recovering: self.borrowed_transactions > 0 || self.recycled_nonces > 0,
+            progressed: self.sent_transactions > 0 || self.recovered_transactions > 0,
+        }
     }
 
-    fn into_job_result(self, delegation: Option<bool>) -> JobResult<Self, EoaExecutorWorkerError> {
-        if !self.is_work_remaining() {
+    pub fn is_work_remaining(&self) -> bool {
+        self.cycle().remaining()
+    }
+
+    fn into_job_result(
+        self,
+        delegation: Option<bool>,
+        full: bool,
+    ) -> JobResult<Self, EoaExecutorWorkerError> {
+        let cycle = self.cycle();
+        if !cycle.remaining() {
             return Ok(self);
         }
-
-        // Yield the queue slot after each bounded send cycle, but do not put
-        // useful unsigned backlog behind TWMQ's one-second minimum delay.
-        // Unknown dispatches do not increment these progress counters. Keep
-        // ordinary polling delays unless non-delegation was positively read.
-        let delay = match delegation {
-            Some(true) => Some(Duration::from_secs(2)),
-            Some(false)
-                if self.pending_transactions > 0
-                    && (self.sent_transactions > 0 || self.recovered_transactions > 0) =>
-            {
-                None
-            }
-            _ => Some(Duration::from_millis(200)),
-        };
+        let delay = cycle.delay(delegation, full);
         Err(EoaExecutorWorkerError::WorkRemaining { result: self })
             .map_err_nack(delay, RequeuePosition::Last)
     }
@@ -126,7 +124,7 @@ impl EoaExecutorWorkerResult {
 /// 5. **Lock Release** - Explicit release in finally pattern as per spec
 ///
 /// ## Key Features:
-/// - **Atomic Operations**: All state transitions use Redis WATCH/MULTI/EXEC for durability
+/// - **Atomic operations**: Redis scripts and watched commits protect the projection
 /// - **Borrowed State**: Mid-send crash recovery with atomic pending->borrowed->submitted transitions
 /// - **Nonce Management**: Optimistic nonce tracking with recycled nonce priority
 /// - **Error Classification**: Spec-compliant deterministic vs. possibly-sent error handling
@@ -273,7 +271,7 @@ where
             }
 
             // Propagate workflow error after releasing lock
-            let result = workflow_result?;
+            let (result, full) = workflow_result?;
 
             record_eoa_cycle(data.chain_id, &result);
 
@@ -292,7 +290,7 @@ where
                 "EOA executor cycle completed"
             );
 
-            result.into_job_result(delegation)
+            result.into_job_result(delegation, full)
         };
         let result = engine_core::recovery::fairness::scope(
             engine_core::recovery::fairness::ChainScope::Evm(job.job.data.chain_id),
@@ -340,7 +338,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
     /// Execute the main EOA worker workflow
     async fn execute_main_workflow(
         &self,
-    ) -> JobResult<EoaExecutorWorkerResult, EoaExecutorWorkerError> {
+    ) -> JobResult<(EoaExecutorWorkerResult, bool), EoaExecutorWorkerError> {
         measure_eoa(
             self.chain_id,
             ExecutorOperation::CullPending,
@@ -382,12 +380,16 @@ impl<C: Chain> EoaExecutorWorker<C> {
         .map_err(|e| e.handle())?;
 
         // 3. SEND FLOW
-        let sent = measure_eoa(self.chain_id, ExecutorOperation::Send, self.send_flow())
-            .await
-            .inspect_err(|e| {
-                tracing::error!(error = ?e, "Error in send_flow");
-            })
-            .map_err(|e| e.handle())?;
+        let (sent, full) = measure_eoa(
+            self.chain_id,
+            ExecutorOperation::Send,
+            self.send_with_window(),
+        )
+        .await
+        .inspect_err(|e| {
+            tracing::error!(error = ?e, "Error in send_flow");
+        })
+        .map_err(|e| e.handle())?;
 
         // 4. CHECK FOR REMAINING WORK
         let counts = self
@@ -400,17 +402,20 @@ impl<C: Chain> EoaExecutorWorker<C> {
             })
             .map_err(|e| e.handle())?;
 
-        Ok(EoaExecutorWorkerResult {
-            recovered_transactions: recovered,
-            confirmed_transactions: confirmations_report.moved_to_success as u32,
-            failed_transactions: confirmations_report.moved_to_failed as u32,
-            sent_transactions: sent,
-            replaced_transactions: confirmations_report.moved_to_pending as u32,
-            submitted_transactions: counts.submitted_transactions as u32,
-            pending_transactions: counts.pending_transactions as u32,
-            borrowed_transactions: counts.borrowed_transactions as u32,
-            recycled_nonces: counts.recycled_nonces as u32,
-        })
+        Ok((
+            EoaExecutorWorkerResult {
+                recovered_transactions: recovered,
+                confirmed_transactions: confirmations_report.moved_to_success as u32,
+                failed_transactions: confirmations_report.moved_to_failed as u32,
+                sent_transactions: sent,
+                replaced_transactions: confirmations_report.moved_to_pending as u32,
+                submitted_transactions: counts.submitted_transactions as u32,
+                pending_transactions: counts.pending_transactions as u32,
+                borrowed_transactions: counts.borrowed_transactions as u32,
+                recycled_nonces: counts.recycled_nonces as u32,
+            },
+            full,
+        ))
     }
 
     // ========== STALE TRANSACTION CULLING ==========

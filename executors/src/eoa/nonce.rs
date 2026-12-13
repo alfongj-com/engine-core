@@ -8,6 +8,12 @@ pub(crate) fn end(first: u64, count: u64) -> Option<u64> {
     (count != 0 && next <= MAX_CURSOR).then_some(next)
 }
 
+/// Given distinct prepared nonces, their minimum, maximum and count
+/// determine whether they cover the whole interval in any input order.
+pub(crate) fn reservation_end(first: u64, last: u64, count: u64) -> Option<u64> {
+    end(first, count).filter(|&next| next - 1 == last)
+}
+
 /// Respect the per-wallet window, the retained-attempt ceiling and the
 /// remaining representable interval, including the final partial batch.
 pub(crate) fn budget(

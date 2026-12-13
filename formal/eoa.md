@@ -21,16 +21,49 @@ absence after an earlier positive read. Both success and revert are explored.
 
 | Model action | Implementation / real boundary regression |
 |---|---|
-| `Prepare`, `Reserve`, `Discard` | [`pending.rs`](../executors/src/eoa/store/pending.rs), `MovePendingToBorrowedWithIncrementedNonces`; store tests `duplicate_intent_cannot_reserve_two_incremented_nonces`, `removed_pending_request_cannot_be_borrowed_from_a_stale_read` |
+| `Prepare`, `Reserve`, `Discard` | [`pending.rs`](../executors/src/eoa/store/pending.rs), `AtomicEoaExecutorStore::claim` and the [batch claim checks](#eoaclaim) |
 | `Broadcast`, `Crash`, `Restart` | [`send.rs`](../executors/src/eoa/worker/send.rs), persist-before-send; [`error.rs`](../executors/src/eoa/worker/error.rs), all post-dispatch errors become `Uncertain` and preserve the borrowed signed attempt; actual crash harness [`local_eoa_recovery.py`](../scripts/local_eoa_recovery.py) |
 | `Bump` | [`confirm.rs`](../executors/src/eoa/worker/confirm.rs), `attempt_gas_bump_for_stalled_nonce` → [`transaction.rs`](../executors/src/eoa/worker/transaction.rs), `apply_gas_bump_to_typed_transaction`; numeric caps are separately checked by [Kani](fees.md) |
 | `ReadReceipt`, `MissingReceipt`, `ObserveNonce` | [`confirm.rs`](../executors/src/eoa/worker/confirm.rs), `fetch_confirmed_transaction_receipts`; [`receipt_tests.rs`](../executors/src/eoa/worker/receipt_tests.rs) exercises null, RPC error and wrong hash through HTTP |
 | `Confirm` | [`submitted.rs`](../executors/src/eoa/store/submitted.rs), `CleanSubmittedTransactions`; store regressions `reverted_receipt_fails_once_without_retrying_or_recycling_nonce`, `successful_receipt_still_confirms_once_and_retains_history` |
 
-Atomic reservation abstracts a successful WATCH/EXEC commit with validated key
-types and retained Redis writes. Queue ownership and WATCH connection isolation
+Atomic reservation abstracts a successful Redis script with validated key
+types and retained writes. Queue ownership and WATCH connection isolation
 are explored separately in [QueueLease](queue.md). This is a manually reviewed
 mapping, **not an automatically proved refinement of Rust or Redis**.
+
+## EoaClaim
+
+After preparation the worker checks its owner token, pending membership,
+absence of a previous borrowed record and the nonce source in one Redis
+script. New work on a different ID can arrive before or after this step
+without invalidating the batch. The fresh path compares the current cursor
+as a string and publishes the validated exclusive end. The recycled path
+checks each required nonce and score and consumes just those gaps. A lost
+reply cannot authorize dispatch. Recovery must first inspect the retained
+records and obtain journal authorization.
+
+[EoaClaim](tla/EoaClaim.tla) starts at the Redis turn with two distinct,
+already prepared requests. The 384 input combinations cover a current or
+stale owner, four pending masks, four masks of prior borrowed records, and
+either three possible cursor states or nine combinations of valid, absent
+and mis-scored gaps. An unrelated arrival can interleave with either claim
+or the loss of the first reply. The model requires all-or-nothing movement,
+preservation of that arrival, exactly one grant for an eligible batch and
+no grant for an ineligible one. Eleven fault cases remove guards, lose work
+or misapply a reservation. Three witnesses exercise retries after reply loss.
+
+[Redis tests](../executors/src/eoa/store/tests.rs) exercise the same 384
+preconditions with another request already pending. They compare key dumps
+on rejection and retry, and check the signed records, remaining IDs and
+nonce source on success. Other tests cover reordered batches, duplicate
+IDs, duplicate nonces, removal after preparation and the last exact cursor.
+[Kani](nonce-allocator.md#production-arithmetic-and-legacy-gaps) checks the
+range decision assuming distinct inputs. The model assumes trusted script
+inputs, immutable requests and a healthy Redis primary with command access
+and sufficient memory. Redis cannot roll back a runtime error midway through
+a script. Queue loss, restart and durable replay are separate
+[recovery concerns](disaster-recovery.md).
 
 ## Counterexamples required by the runner
 
@@ -111,11 +144,9 @@ no automatic borrowed-wire retry slot: it requires explicit offline journal
 reconciliation. The model's conditional liveness must not be read as proving
 NOOP availability. Normal uncertain borrowed retries occur once per worker cycle,
 with a configurable broadcast-task ceiling (1–128, default 32) and at most 32
-receipt reads. Unknown-only/no-progress cycles retain the 200ms
-requeue delay, which TWMQ rounds to one second. A successful nondelegated cycle
-with acknowledged send or reconciled recovery progress and unsigned backlog
-instead rejoins the queue tail immediately. Mixed cycles can therefore retry
-unknown attempts sooner while other intents make progress. A recovery cycle still
+receipt reads. Unknown-only cycles retain their one-second deadline. A mixed
+cycle can retry unknown attempts sooner if it makes progress on other work.
+A recovery cycle still
 visits every borrowed attempt (potentially the configured 4,096 inflight window); high RTT or an outage can therefore delay
 receipt/send work and consume substantial RPC budget. The 256 new-reservation
 cap does not bound this recovery work. Retry lifetime, provider quotas and
@@ -123,23 +154,32 @@ elapsed-time guarantees are not modeled.
 
 ## Progress-driven scheduling follow-up
 
-[`into_job_result`](../executors/src/eoa/worker/mod.rs) removes the rounded delay
-only for a successful cycle with a positive nondelegation read, remaining unsigned
-work, and `sent_transactions > 0` or `recovered_transactions > 0`. Unknown send
-results do not increment those counters. Delegated accounts retain two seconds;
-unknown delegation, no progress, unknown-only and finality-only work retain the
-rounded one-second delay. Workflow errors keep their existing error-specific
-handling. A mixed progress/unknown cycle can run sooner; this is not an outage
-rate limiter.
+[`into_job_result`](../executors/src/eoa/worker/mod.rs) releases the queue
+lease after each bounded cycle. Every continuation goes to the tail.
+The [dispatch policy](../executors/src/eoa/worker/dispatch.rs) checks for a
+filled nonce window before it takes the usual progress path.
 
-The real Redis [scheduling regression](../executors/src/eoa/worker/scheduling_tests.rs)
-uses the production decision with actual TWMQ lease completion. It checks tail
-placement behind another job, immediate availability despite a one-hour polling
-timer, exact delayed scores for non-progress paths and release of the old lease.
-This changes how soon existing transitions are scheduled, not their identity,
-finality or durable authorization premises. The TLA+ model already permits those
-steps without wall-clock delays; no new invariant or throughput theorem follows.
-Its conditional fairness assumptions and the unmodeled RPC budget remain explicit.
+| Completed cycle, in priority order | Scheduling decision |
+| --- | --- |
+| No pending, submitted, borrowed or recycled work | Finish, with the atomic admission [wakeup check](group-commit.md#eoawake) |
+| Delegated | Two-second deadline |
+| Known nondelegated, pending and submitted, fresh budget exhausted and no borrowed or recycled work | Recheck in 300 ms |
+| Known nondelegated, pending and at least one acknowledged send or recovery | Immediate |
+| Other successful cycles, including unknown delegation | One-second deadline |
+
+The worker sees an exhausted budget if the available fresh count was zero
+or all available slots were used by acknowledged sends. The observation is
+a scheduling hint. It cannot authorize another transaction. A provisional
+nonce observation still needs the checked allocation rules and the claim.
+Workflow errors retain their own backoff. Unknown attempts never count as
+acknowledged progress.
+
+The [Rust proofs](rust/src/lib.rs) check all combinations of the decision
+inputs. The [queue clock model](queue.md#queuedeadline) covers the deadline
+comparison. A [Redis regression](../executors/src/eoa/worker/scheduling_tests.rs)
+checks the resulting scores, tail placement, immediate progress even with a
+one-hour queue timer and release of the old lease. These checks do not bound
+scheduler delays, RPC volume or chain throughput.
 
 ## Broadcast concurrency correspondence
 

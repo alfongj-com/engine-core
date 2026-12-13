@@ -14,13 +14,9 @@ use crate::{
         EoaExecutorStore,
         events::EoaExecutorEvent,
         store::{
-            BorrowedTransactionData, ConfirmedTransaction, EoaExecutorStoreKeys, EoaHealth,
-            PendingTransaction, SubmittedTransactionDehydrated, TransactionAttempt,
-            TransactionStoreError,
+            ConfirmedTransaction, EoaExecutorStoreKeys, EoaHealth, PendingTransaction,
+            SubmittedTransactionDehydrated, TransactionAttempt, TransactionStoreError,
             borrowed::{BorrowedProcessingReport, ProcessBorrowedTransactions, SubmissionResult},
-            pending::{
-                MovePendingToBorrowedWithIncrementedNonces, MovePendingToBorrowedWithRecycledNonces,
-            },
             submitted::{
                 CleanAndGetRecycledNonces, CleanSubmittedTransactions, CleanupReport,
                 SubmittedNoopTransaction,
@@ -157,49 +153,6 @@ impl AtomicEoaExecutorStore {
                 Ok(self.store)
             }
         }
-    }
-
-    /// Atomically move multiple pending transactions to borrowed state using incremented nonces
-    ///
-    /// The transactions must have sequential nonces starting from the current optimistic count.
-    /// This operation validates nonce ordering and atomically moves all transactions.
-    #[tracing::instrument(skip_all, fields(transactions_length = transactions.len()))]
-    pub async fn atomic_move_pending_to_borrowed_with_incremented_nonces(
-        &self,
-        transactions: &[BorrowedTransactionData],
-    ) -> Result<usize, TransactionStoreError> {
-        let (moved_count, new_optimistic_tx_count) = self
-            .execute_with_watch_and_retry(&MovePendingToBorrowedWithIncrementedNonces {
-                transactions,
-                keys: &self.keys,
-                eoa: self.eoa,
-                chain_id: self.chain_id,
-            })
-            .await?;
-
-        if let Some(new_optimistic_tx_count) = new_optimistic_tx_count {
-            tracing::info!(
-                new_optimistic_tx_count = new_optimistic_tx_count,
-                "Updated optimistic transaction count to {new_optimistic_tx_count}"
-            );
-        }
-
-        Ok(moved_count)
-    }
-
-    /// Atomically move multiple pending transactions to borrowed state using recycled nonces
-    ///
-    /// All nonces must exist in the recycled nonces set. This operation validates nonce
-    /// availability and atomically moves all transactions.
-    pub async fn atomic_move_pending_to_borrowed_with_recycled_nonces(
-        &self,
-        transactions: &[BorrowedTransactionData],
-    ) -> Result<usize, TransactionStoreError> {
-        self.execute_with_watch_and_retry(&MovePendingToBorrowedWithRecycledNonces {
-            transactions,
-            keys: &self.keys,
-        })
-        .await
     }
 
     async fn sleep_retry_backoff(&self, retry_count: u32, operation: &str) {

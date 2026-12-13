@@ -1840,5 +1840,149 @@
     "config": "JournalPeers_ranges.cfg",
     "expected": "invariant:NoRange",
     "kind": "witness"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline_roundDown.cfg",
+    "expected": "invariant:NotEarly",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline_roundUp.cfg",
+    "expected": "invariant:NotEarly",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline_scale.cfg",
+    "expected": "invariant:FirstEligiblePoll",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline_ignoreOld.cfg",
+    "expected": "invariant:FirstEligiblePoll",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline_promoteFirst.cfg",
+    "expected": "invariant:CancellationWins",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline_subsecond.cfg",
+    "expected": "invariant:NoSubsecondPromotion",
+    "kind": "witness"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline_legacyReader.cfg",
+    "expected": "invariant:NoLegacyReader",
+    "kind": "witness"
+  },
+  {
+    "module": "QueueDeadline",
+    "config": "QueueDeadline_legacyScore.cfg",
+    "expected": "invariant:NoLegacyScore",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_owner.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_pending.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_overwrite.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_cursor.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_hole.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_erase.cfg",
+    "expected": "invariant:PeerPreserved",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_unrelated.cfg",
+    "expected": "invariant:Available",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_replay.cfg",
+    "expected": "invariant:SingleGrant",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_partial.cfg",
+    "expected": "invariant:AllOrNothing",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_advance.cfg",
+    "expected": "invariant:AllOrNothing",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_reuse.cfg",
+    "expected": "invariant:AllOrNothing",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_freshRetry.cfg",
+    "expected": "invariant:NoFreshRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_holeRetry.cfg",
+    "expected": "invariant:NoHoleRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaClaim",
+    "config": "EoaClaim_staleRetry.cfg",
+    "expected": "invariant:NoStaleRetry",
+    "kind": "witness"
   }
 ]

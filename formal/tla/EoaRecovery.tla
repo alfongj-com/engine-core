@@ -28,7 +28,7 @@ Init ==
     /\ running = TRUE
 
 \* A stale read/signature can survive another reservation. Commit must validate
-\* both pending membership and the optimistic nonce inside WATCH/EXEC.
+\* both pending membership and the optimistic nonce in one Redis turn.
 Prepare(w, i) ==
     /\ running /\ prepared[w] = None
     /\ state[i] = "pending" /\ nextNonce < NonceCount
