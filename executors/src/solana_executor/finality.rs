@@ -41,3 +41,19 @@ pub(super) fn receipt_matches<E: PartialEq>(
             status_error == error && error.as_ref() == result.as_ref().err()
         })
 }
+
+/// A scheduling hint for a visible, confirmed operation. It can delay an
+/// early poll, never grant a broadcast or establish execution or finality.
+pub(super) fn confirmed_delay(
+    base: std::time::Duration,
+    confirmations: Option<usize>,
+) -> std::time::Duration {
+    let Some(count) = confirmations else {
+        return base;
+    };
+    // Estimate remaining time with 32 confirmations and 400 ms per
+    // confirmation, rounded down to seconds. These are tuning constants.
+    // Cap the hint in case the provider is stale or finalizes much earlier.
+    let hint = ((32usize.saturating_sub(count) * 2) / 5).min(10);
+    base.max(std::time::Duration::from_secs(hint as u64))
+}

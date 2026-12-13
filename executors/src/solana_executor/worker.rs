@@ -1116,13 +1116,13 @@ impl SolanaExecutorJobHandler {
             return Ok(None);
         };
         use super::finality::{Status, receipt_matches, status as classify};
+        use solana_transaction_status::TransactionConfirmationStatus;
         let commitment = CommitmentConfig::finalized();
         match classify(
             status.slot,
             statuses.context.slot,
             status.satisfies_commitment(commitment),
-            status.confirmation_status
-                == Some(solana_transaction_status::TransactionConfirmationStatus::Finalized),
+            status.confirmation_status == Some(TransactionConfirmationStatus::Finalized),
             &status.err,
             &status.status,
         ) {
@@ -1133,10 +1133,21 @@ impl SolanaExecutorJobHandler {
                 .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last));
             }
             Status::Pending => {
+                let confirmations = if status.confirmation_status
+                    == Some(TransactionConfirmationStatus::Confirmed)
+                {
+                    status.confirmations
+                } else {
+                    None
+                };
+                let delay = super::finality::confirmed_delay(
+                    self.confirmation_poll_interval,
+                    confirmations,
+                );
                 return Ok(Some(Err(SolanaExecutorError::NotYetConfirmed {
                     signature: attempt.signature.to_string(),
                 }
-                .nack(Some(self.confirmation_poll_interval), RequeuePosition::Last))));
+                .nack(Some(delay), RequeuePosition::Last))));
             }
             Status::ReadReceipt => {}
         }

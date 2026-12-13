@@ -411,7 +411,7 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "fba4f81e9449d55338c6d131d74fa2d247aaa1db6793aed92042392ee79f1105",
+      "sha256": "6ab5789c0274fc1d8c4c068a9e80ca970b92fab377cbd875c0ce07821b8228e1",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -449,7 +449,7 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "061e9ecbb95d2af1fb96b3c21c5d0e41506176846fa33df3afff2dfc02749034",
+      "sha256": "29fc907fa7aa2622f4b5f164baaa35f8d6cbbdd329a68125043eb81659d78d2e",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -540,11 +540,12 @@
     },
     {
       "path": "server/src/config.rs",
-      "sha256": "a119ce67a1b23b61b8bf2e2aef508ed98657d41b4fda100713ae6def75f4226f",
+      "sha256": "79fb1536c42ac305c79b3aaf908deee7e0d8e05c631c11317ec32cf9eb5f0ac6",
       "models": [
         "DisasterRecovery",
         "Finality",
-        "QueueDeadline"
+        "QueueDeadline",
+        "SolanaRecovery"
       ]
     },
     {
@@ -1357,7 +1358,7 @@
     },
     {
       "path": "executors/src/solana_executor/finality.rs",
-      "sha256": "f6208ac525426a19b2b39d13ee8cfb5849b0a2ae6c86ea8b56be1154a2161403",
+      "sha256": "78274f21cbbc49f78c664c6be7f5db5a902a73660ba6910133920d5cd163dbd7",
       "models": [
         "SolanaRecovery",
         "Finality"
@@ -1592,7 +1593,7 @@
         "server/src/http/server_tests.rs",
         "server/tests/api_safety.rs"
       ],
-      "reason": "Whole-second Solana polling configuration 1..5 defaults to the prior effective one-second queue delay. Only accepted-send/provisional-status/throttled observation scheduling changes; wire/signature, finalized evidence and lifetime send/read counters retain their transitions. The test exercises processed, absent/rebroadcast-identical, and finalized history. SolanaRecovery abstracts scheduling without clock bounds and does not prove rate pacing or eventual progress. Public health is separately limited to four independent fence tasks that retain their slots after client cancellation/HTTP timeout, returning healthy only after successful current fencing. Health concurrency and timeout behavior remain implementation tests outside the state models; admission/signing fences are unchanged. Production configuration and queue-manager wiring are reviewed source obligations, not formally proved serialization.",
+      "reason": "The 1..5 second base Solana polling interval defaults to one second. Provisional confirmed observations with a count use a bounded scheduling hint of at most ten seconds, checked by Kani. Only accepted-send/provisional-status/throttled observation scheduling changes; wire/signature, finalized evidence and lifetime send/read counters retain their transitions. The tests exercise processed, confirmed, absent/rebroadcast-identical, and finalized history. SolanaRecovery abstracts scheduling without clock bounds and does not prove rate pacing or eventual progress. Public health is separately limited to four independent fence tasks that retain their slots after client cancellation/HTTP timeout, returning healthy only after successful current fencing. Health concurrency and timeout behavior remain implementation tests outside the state models; admission/signing fences are unchanged. Production configuration and queue-manager wiring are reviewed source obligations, not formally proved serialization.",
       "test_compile_repair": "The new Solana regression uses let-Ok-else instead of unwrap because its existing JobError intentionally lacks Debug; only failure diagnostics changed, no runtime transition."
     },
     "gap_recovery_followup": {

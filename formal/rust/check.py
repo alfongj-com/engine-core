@@ -30,6 +30,7 @@ INPUTS = [USEROP_EVENT, EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUN
           PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
+    "confirmed_polls_respect_bounds_and_configuration",
     "userop_event_requires_exact_abi",
     "depth_qualifies_only_covered_heights",
     "checkpoint_cas_is_monotone_and_fences_conflicts",
@@ -161,6 +162,12 @@ def main():
              "checkpoint_cas_is_monotone_and_fences_conflicts", "checkpoint halt isolation"),
             ("ignore_fork", EVM_FINALITY, "&& !prior.same_hash", "&& false",
              "checkpoint_cas_is_monotone_and_fences_conflicts", "checkpoint decision"),
+            ("unbounded_hint", SOLANA_FINALITY, ".min(10)", ".min(12)",
+             "confirmed_polls_respect_bounds_and_configuration", "confirmed poll schedule"),
+            ("ignore_interval", SOLANA_FINALITY, "base.max(", "base.min(",
+             "confirmed_polls_respect_bounds_and_configuration", "confirmed poll schedule"),
+            ("overestimate_progress", SOLANA_FINALITY, "32usize.saturating_sub(count)", "31usize.saturating_sub(count)",
+             "confirmed_polls_respect_bounds_and_configuration", "confirmed poll schedule"),
             ("provisional_receipt", SOLANA_FINALITY, "rooted && finalized", "rooted || finalized",
              "solana_settlement_requires_consistent_finalized_evidence", "provisional status"),
             ("inconsistent_receipt", SOLANA_FINALITY, "&& error.as_ref() == result.as_ref().err()", "",

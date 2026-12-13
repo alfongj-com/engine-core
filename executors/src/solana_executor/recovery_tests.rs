@@ -1955,6 +1955,52 @@ async fn wrong_cluster_or_unavailable_genesis_never_signs_or_sends() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn confirmed_progress_only_delays_the_next_status_read() {
+    let mut f = Fixture::new().await;
+    f.handler.confirmation_poll_interval = Duration::from_secs(2);
+    let lock = f.seed().await;
+    let counts = [Some(0), Some(17), Some(27), Some(32), None];
+    let mut calls: Vec<_> = counts
+        .iter()
+        .map(|count| {
+            let mut confirmed = finalized();
+            confirmed["confirmationStatus"] = json!("confirmed");
+            confirmed["confirmations"] = json!(count);
+            status(confirmed)
+        })
+        .collect();
+    calls.extend([status(finalized()), details(&f.attempt)]);
+    let (rpc, seen, server) = rpc(calls).await;
+    for (n, seconds) in [10, 6, 2, 2, 2].into_iter().enumerate() {
+        let result = f
+            .handler
+            .execute_transaction(&rpc, &f.data, &lock, n as u32 + 1)
+            .await;
+        assert!(
+            matches!(result, Err(JobError::Nack {
+            error: SolanaExecutorError::NotYetConfirmed { .. }, delay: Some(delay), ..
+        }) if delay == Duration::from_secs(seconds)),
+            "poll {n}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), n + 1);
+        let stored = f.stored(&lock).await;
+        assert_eq!(stored.reconciliation_checks, n as u32 + 1);
+        assert_eq!(stored.broadcast_attempts, 0);
+        assert_eq!(stored.signature, f.attempt.signature);
+        assert_eq!(stored.signed_transaction, f.attempt.signed_transaction);
+    }
+    let Ok(last) = f.handler.execute_transaction(&rpc, &f.data, &lock, 6).await else {
+        panic!("matching finalized receipt did not complete the original attempt");
+    };
+    assert_eq!(last.signature, f.attempt.signature.to_string());
+    finish(server).await;
+    assert_eq!(seen.lock().unwrap().len(), 7);
+    lock.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn configured_confirmation_polling_preserves_wire_and_requires_finalized_receipt() {
     let mut f = Fixture::new().await;
     f.handler.confirmation_poll_interval = Duration::from_secs(2);

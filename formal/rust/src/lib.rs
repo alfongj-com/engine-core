@@ -331,6 +331,37 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn confirmed_polls_respect_bounds_and_configuration() {
+        use std::time::Duration;
+        let seconds: u64 = kani::any();
+        let nanos: u32 = kani::any();
+        let count: Option<usize> = kani::any();
+        kani::assume(nanos < 1_000_000_000);
+        let base = Duration::new(seconds, nanos);
+        let actual = solana_finality::confirmed_delay(base, count);
+        let estimate_ms = match count {
+            Some(n) if n < 32 => 400 * (32 - n as u64),
+            _ => 0,
+        };
+        let hint = if estimate_ms > 10_000 {
+            10
+        } else {
+            estimate_ms / 1000
+        };
+        let expected = if hint > seconds {
+            Duration::from_secs(hint)
+        } else {
+            base
+        };
+        assert!(actual == expected, "confirmed poll schedule");
+        assert!(actual >= base, "ordinary polling floor");
+        assert!(
+            actual == base || actual <= Duration::from_secs(10),
+            "confirmed poll cap"
+        );
+    }
+
+    #[kani::proof]
     fn solana_settlement_requires_consistent_finalized_evidence() {
         use solana_finality::{receipt_matches, status, Status::*};
         // Optional error codes abstract the equality classes of the SDK errors.
@@ -976,6 +1007,27 @@ mod tests {
                     "{phase:?} {action:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn early_confirmation_is_only_a_bounded_delay() {
+        use solana_finality::confirmed_delay;
+        use std::time::Duration;
+        for (count, expected) in [
+            (None, 1),
+            (Some(0), 10),
+            (Some(7), 10),
+            (Some(8), 9),
+            (Some(15), 6),
+            (Some(27), 2),
+            (Some(29), 1),
+            (Some(32), 1),
+            (Some(usize::MAX), 1),
+        ] {
+            let delay = confirmed_delay(Duration::from_secs(1), count);
+            assert_eq!(delay, Duration::from_secs(expected));
+            assert_eq!(confirmed_delay(Duration::MAX, count), Duration::MAX);
         }
     }
 

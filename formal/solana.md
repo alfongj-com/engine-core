@@ -25,6 +25,31 @@ Queue and storage leases are distinct. A worker can lose its queue lease while s
 
 Successful send acknowledgments and lost/error responses are collapsed into the same unknown execution state because all those paths require later reconciliation. The network may never execute a dispatched transaction, or may execute it later, including after Engine crashes. `Crash` removes volatile worker state while preserving Redis and chain state.
 
+## Scheduling a confirmed transaction
+
+The [worker](../executors/src/solana_executor/worker.rs) keeps the configured
+base interval after an accepted send and on a processed status. Only a
+provisional `confirmed` status with a count can delay the next check. The
+[scheduling rule](../executors/src/solana_executor/finality.rs) estimates the
+remaining time using a target of 32 confirmations and 400 ms per confirmation.
+It rounds down to whole seconds, caps the hint at ten and takes the larger
+of the hint and the configured interval. These numbers tune RPC demand.
+They have no role in deciding success, failure, expiry or finality.
+
+A stale report can delay a subsequent observation, including discovery that
+an earlier inclusion disappeared. An absent signature still takes the usual
+recovery path. Only finalized status and a matching receipt can settle.
+The accounting for one poll, the retained wire and the send budget stay
+the same. The model allows arbitrary gaps between observations.
+
+[Kani](rust/src/lib.rs) checks the production function for every optional
+count and valid base duration, including subsecond values and overflow
+boundaries. Negative controls change the cap, ignore the floor or shift
+the progress estimate. A [Redis and RPC test](../executors/src/solana_executor/recovery_tests.rs)
+checks five provisional reports followed by a finalized receipt. The
+scheduled delay is a request to the queue. Actual wake time and provider
+behavior remain outside the proof.
+
 ## Resolve a claim
 
 The worker checks the queue ID, then acquires the processing lock and

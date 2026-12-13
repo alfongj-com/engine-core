@@ -59,7 +59,7 @@ For instruction-built transactions, budget actual HTTP methods rather than logic
 
 This shorthand excludes startup checks, failed/repeated receipt reads and independent verification; measure those too. Serialized input uses `isBlockhashValid` instead of the initial `getLatestBlockhash` and preserves its own compute-budget instructions. See [batching and opt-out behavior](solana-status-batching.md) and [retained-attempt recovery limits](retained-solana-recovery.md).
 
-`queue.solana_confirmation_poll_interval_seconds` ranges from 1 to 5 (default 1). Queue/HTTP delays and absent-status retries affect the actual cadence. Settlement requires **finalized** status plus a matching receipt. The 500-check local reconciliation allowance resets after projection reconstruction; it is not a lifetime RPC-read quota. Expired unknown outcomes retain their identity and park.
+`queue.solana_confirmation_poll_interval_seconds` sets a base interval of 1 to 5 seconds (default 1). The first check and unconfirmed work use this interval. For confirmed signatures with progress information, [the scheduler](../../formal/solana.md#scheduling-a-confirmed-transaction) can defer a provisional recheck up to 10 seconds. Queue delays, RPC latency and absent-status retries also affect cadence. Settlement requires **finalized** status plus a matching receipt. The 500-check local reconciliation allowance resets after projection reconstruction; it is not a lifetime RPC-read quota. Expired unknown outcomes retain their identity and park.
 
 **Historical unbatched Solana planning scenarios:** these assume one status request per poll and a one-second interval. They are retained for comparison, not for sizing the current implementation.
 
