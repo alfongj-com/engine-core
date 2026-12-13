@@ -231,6 +231,10 @@ def arguments():
     parser.add_argument("--window", type=int, default=50, help="EVM in-flight window per signer")
     parser.add_argument("--block-seconds", type=int, default=1)
     parser.add_argument("--depth", type=int, default=2)
+    parser.add_argument("--broadcast-concurrency", type=int, default=32,
+                        help="EVM broadcasts per worker (1–128, default 32)")
+    parser.add_argument("--queue-poll-ms", type=int, default=100,
+                        help="idle queue polling interval (1–1000 ms, default 100)")
     parser.add_argument("--workers", type=int, default=100)
     parser.add_argument("--poll-seconds", type=int, default=1, help="Solana ordinary status interval")
     parser.add_argument("--solana-recipients", type=int, default=1,
@@ -243,6 +247,10 @@ def arguments():
     args = parser.parse_args()
     if not 1 <= args.solana_recipients <= 64 or (args.chain == "evm" and args.solana_recipients != 1):
         parser.error("Use 1–64 Solana recipients with --chain solana or both")
+    if not 1 <= args.queue_poll_ms <= 1000:
+        parser.error("Use a queue poll interval of 1–1000 ms")
+    if not 1 <= args.broadcast_concurrency <= 128 or (args.chain == "solana" and args.broadcast_concurrency != 32):
+        parser.error("Use 1–128 EVM broadcasts with --chain evm or both")
     limit = 1000 if args.chain == "both" else 2000
     if not (1 <= args.seconds <= 3600 and 1 <= args.drain_seconds <= 3600
             and 1 <= args.window <= 4096 and 1 <= args.workers <= 1000
@@ -262,10 +270,11 @@ def main():
     report = {"scope": "Disposable loopback validator and real signed transfers. No public capacity claim.",
               "created": datetime.now(timezone.utc).isoformat(), "engine_sha256": version,
               "durability": "SQLite FULL, fullfsync on, Redis AOF always", "workers": args.workers,
-              "drain_seconds": args.drain_seconds,
+              "queue_poll_ms": args.queue_poll_ms, "drain_seconds": args.drain_seconds,
               "chains": families, "chain_settings": {}, "trials": []}
     if "evm" in families:
-        report["chain_settings"].update(block_seconds=args.block_seconds, depth=args.depth, window=args.window)
+        report["chain_settings"].update(block_seconds=args.block_seconds, depth=args.depth, window=args.window,
+                                        broadcast_concurrency=args.broadcast_concurrency)
     if "solana" in families:
         report["chain_settings"].update(poll_seconds=args.poll_seconds, solana_recipients=args.solana_recipients,
                                         ledger_shred_limit=SOLANA_LEDGER_SHRED_LIMIT)
@@ -277,8 +286,11 @@ def main():
             with local_fixture(binaries, families, n, solana_bin_dir=args.solana_bin_dir,
                                window=args.window, workers=args.workers, block_seconds=args.block_seconds,
                                depth=args.depth, poll_seconds=args.poll_seconds,
+                               queue_poll_ms=args.queue_poll_ms, broadcast_concurrency=args.broadcast_concurrency,
                                solana_recipients=args.solana_recipients) as fixture:
                 results = trial(fixture, args, rate)
+            require(tuple(t["chain"] for t in results) == families,
+                    "Expected one trial per requested chain")
             report["trials"].extend(results)
             output.seek(0)
             json.dump(report, output, indent=2)

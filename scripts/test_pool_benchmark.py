@@ -11,7 +11,7 @@ from unittest import mock
 
 from local_redis_tests import child_ready
 from capacity_campaign import Offer, rate_assessment
-from pool_benchmark import JournalProgress, journal_counts, qualification_failures, trial
+from pool_benchmark import JournalProgress, arguments, journal_counts, main, qualification_failures, trial
 from pool_fixture import (SOL_AMOUNT, SOL_FUNDS, Fixture, check_sol_wire, expected_member,
                           preflight, settlement_rows)
 
@@ -27,6 +27,41 @@ def report():
 
 
 class PoolBenchmark(unittest.TestCase):
+    def test_benchmark_polls_and_broadcasts_use_server_defaults_and_reject_invalid_values(self):
+        argv = ["benchmark", "--chain", "evm", "--rate", "20", "--report", "unused.json"]
+        with mock.patch("sys.argv", argv):
+            options = arguments()
+            self.assertEqual((options.queue_poll_ms, options.broadcast_concurrency), (100, 32))
+        for option, value in [("--queue-poll-ms", "0"), ("--queue-poll-ms", "1001"),
+                              ("--broadcast-concurrency", "0"), ("--broadcast-concurrency", "129")]:
+            with self.subTest(option=option, value=value), mock.patch("sys.argv", argv + [option, value]), \
+                    mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                arguments()
+        with mock.patch("sys.argv", argv + ["--chain", "solana", "--broadcast-concurrency", "1"]), \
+                mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            arguments()
+
+    def test_trial_controls_match_the_fixture_and_result_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bins = Path(directory)
+            (bins / "thirdweb-engine").write_bytes(b"test")
+            report_file = bins / "report.json"
+            argv = ["benchmark", "--chain", "both", "--rate", "20", "--report", str(report_file),
+                    "--members", "1", "--queue-poll-ms", "20", "--broadcast-concurrency", "48"]
+            trials = [dict(chain=chain, scheduled=20, accepted=20, verified=True, qualification_failures=[],
+                           final={"terminal": 20}, end_to_end_seconds=1, admission_ms={"p99": 1})
+                      for chain in ("evm", "solana")]
+            with mock.patch("sys.argv", argv), mock.patch("sys.stdout", io.StringIO()), \
+                    mock.patch("pool_benchmark.preflight"), mock.patch("pool_benchmark.build_binaries", return_value=bins), \
+                    mock.patch("pool_benchmark.local_fixture") as fixture, \
+                    mock.patch("pool_benchmark.trial", return_value=trials):
+                main()
+            result = json.loads(report_file.read_text())
+            self.assertEqual(fixture.call_args.kwargs["queue_poll_ms"], 20)
+            self.assertEqual(fixture.call_args.kwargs["broadcast_concurrency"], 48)
+            self.assertEqual(result["queue_poll_ms"], 20)
+            self.assertEqual(result["chain_settings"]["broadcast_concurrency"], 48)
+
     def test_signed_memo_and_exact_transfer_are_bound_to_the_scheduled_id(self):
         from capacity_faults import b58encode
         from test_capacity_faults import solana_wire

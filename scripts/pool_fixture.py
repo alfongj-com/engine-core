@@ -101,12 +101,13 @@ class Client:
 class Fixture:
     def __init__(self, directory, binaries, families, members, *, solana_bin_dir=None,
                  window=50, workers=100, block_seconds=1, depth=2, poll_seconds=1, lease_seconds=600,
-                 solana_recipients=1):
+                 solana_recipients=1, queue_poll_ms=20, broadcast_concurrency=32):
         self.dir = Path(directory).resolve()
         self.bins = binaries
         self.families = tuple(families)
         self.members = members
         self.window, self.workers = window, workers
+        self.queue_poll_ms, self.broadcast_concurrency = queue_poll_ms, broadcast_concurrency
         self.block_seconds, self.depth = block_seconds, depth
         self.poll_seconds, self.lease_seconds = poll_seconds, lease_seconds
         self.solana_bin_dir = solana_bin_dir
@@ -175,11 +176,12 @@ class Fixture:
                         ENGINE_SIGNING_TOKEN=self.token, APP__REDIS__URL=f"redis://127.0.0.1:{self.redis_port}/",
                         APP__SERVER__HOST="127.0.0.1", APP__SERVER__PORT=str(self.http.number),
                         APP__RECOVERY__JOURNAL_PATH=str(self.journal), APP__QUEUE__EXECUTION_NAMESPACE=uuid.uuid4().hex,
-                        APP__QUEUE__LOCAL_CONCURRENCY=str(self.workers), APP__QUEUE__POLLING_INTERVAL_MS="20",
+                        APP__QUEUE__LOCAL_CONCURRENCY=str(self.workers), APP__QUEUE__POLLING_INTERVAL_MS=str(self.queue_poll_ms),
                         APP__QUEUE__LEASE_DURATION_SECONDS=str(self.lease_seconds), APP__QUEUE__EOA_MAX_INFLIGHT=str(self.window),
                         APP__QUEUE__SOLANA_CONFIRMATION_POLL_INTERVAL_SECONDS=str(self.poll_seconds))
         if "evm" in self.families:
-            self.env.update(APP__EVM_RPC__ENDPOINTS__31337__URL=f"http://127.0.0.1:{self.evm.number}",
+            self.env.update(APP__QUEUE__EOA_BROADCAST_CONCURRENCY=str(self.broadcast_concurrency),
+                            APP__EVM_RPC__ENDPOINTS__31337__URL=f"http://127.0.0.1:{self.evm.number}",
                             APP__EVM_RPC__ENDPOINTS__31337__FINALITY__MODE="depth",
                             APP__EVM_RPC__ENDPOINTS__31337__FINALITY__CONFIRMATIONS=str(self.depth))
         for network in ("LOCAL", "DEVNET", "MAINNET"):
