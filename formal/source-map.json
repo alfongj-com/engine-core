@@ -46,7 +46,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "e944a6e00e30fb4dc1ac04136f3cb611b0df13cc39598f26d91a7fc9f22d56d8",
+      "sha256": "31e1242265e707c6b2f700a1d9a19679dc908f2b963e7a42ab6a2a033cb44e2e",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -68,7 +68,8 @@
         "UserOpSend",
         "UserOpReceipt",
         "PoolRotation",
-        "PoolStatus"
+        "PoolStatus",
+        "WorkerGeneration"
       ]
     },
     {
@@ -624,20 +625,22 @@
     },
     {
       "path": "server/src/main.rs",
-      "sha256": "6f5aa2052ac62d8cd100834c723d9700796c9bffcec5e2e379e1f7294549bfc5",
+      "sha256": "465493c537acf74555f21d63bef76aafc04cc0842f0c2f86c995205aeeba5b07",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
         "PoolAssignment",
-        "PoolNetwork"
+        "PoolNetwork",
+        "WorkerGeneration"
       ]
     },
     {
       "path": "server/src/queue/manager.rs",
-      "sha256": "6854744b9cdd052809ec45db74b373df40b669b675cdab731d32dfa79d8e3305",
+      "sha256": "e19ae61bd8b70765d2748a7e533aec3c0535096ee408ef9f37a6b142f8a0f45b",
       "models": [
         "SolanaRecovery",
-        "Admission"
+        "Admission",
+        "WorkerGeneration"
       ]
     },
     {
@@ -699,12 +702,13 @@
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "b1d29118fa62233342a2305d693bfe68aafcd496ea1281eb613ecc07311cd1ff",
+      "sha256": "9997b0e4d31e770c6641c5d11fdb29a2a48444319a30581b828fa9b959b860c2",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
         "EoaWake",
-        "QueueDeadline"
+        "QueueDeadline",
+        "WorkerGeneration"
       ]
     },
     {
@@ -777,9 +781,10 @@
         "SolanaRetainedAttempt",
         "JournalGroup",
         "HealthSnapshot",
-        "PoolStatus"
+        "PoolStatus",
+        "WorkerGeneration"
       ],
-      "sha256": "3f65a3d626fc4f6e89614f1fb7116d8e9d29508e86608cf884fe2e8b009cb515"
+      "sha256": "cd881f4891c452e403933e1d22280e6f508e882d1325bda18bee516460bf9f51"
     },
     {
       "path": "core/src/recovery/projection_transport_tests.rs",
@@ -1234,7 +1239,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "95c97f95619f04dd272076ad823b54f2132b745e7e02f7d5aeb341725c85068f",
+      "sha256": "0d1eb4e28a58ef2b42d78781a01ae6de5a33f24ddb18200c9fc225a6672b3185",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1247,12 +1252,13 @@
         "JournalPeers",
         "PoolStatus",
         "ReceiptProbe",
-        "PoolRotation"
+        "PoolRotation",
+        "WorkerGeneration"
       ]
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "252dbf403864ff5f976c42d0cc2d11b54bbb6dde799b6771d2a75b181cb46207",
+      "sha256": "959fd40b16b2591b850b5efd28c0bd461d40b95fecd9431814047bd538ac7e07",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1356,9 +1362,10 @@
     },
     {
       "path": "twmq/src/queue.rs",
-      "sha256": "5a4e24ef42bfe36e584f4b5a74f3cdf1a9a18c086587ba3e494a03ebc25921cd",
+      "sha256": "64421d6b5d74bb46d3d235c8450a2542202cd202a561c9b1b5ea28831e1a19bc",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "WorkerGeneration"
       ]
     },
     {
@@ -1624,6 +1631,28 @@
       "sha256": "7c5790c4708d428f974b582a29743c9a4c5a1cc07ba6a69fafdf349471cc3228",
       "models": [
         "EoaDispatch"
+      ]
+    },
+    {
+      "path": "twmq/src/generation.rs",
+      "sha256": "023f1531d40f56f5e80bc0e720d155b5378a21db98192d84988ae29eec320f77",
+      "models": [
+        "WorkerGeneration"
+      ]
+    },
+    {
+      "path": "twmq/src/generation_tests.rs",
+      "sha256": "e79e805cc22fcb61bc5c9a7098d8b5882c3030cd090c60ebfb791e0dec0efc9f",
+      "models": [
+        "WorkerGeneration"
+      ]
+    },
+    {
+      "path": "core/src/recovery/worker_session.rs",
+      "sha256": "95153a6ba2a3c96d1ed1e919f69b11b03ba4e96d8640cf47e6735787be553785",
+      "models": [
+        "WorkerGeneration",
+        "DisasterRecoveryProjection"
       ]
     }
   ],

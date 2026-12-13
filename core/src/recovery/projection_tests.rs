@@ -61,7 +61,9 @@ async fn projection_crash_child() {
     )
     .await
     .unwrap();
-    if action == "group" {
+    if action == "worker_session" {
+        journal.worker_session().await.unwrap();
+    } else if action == "group" {
         journal
             .before_broadcast_batch(group::tests::crash_group())
             .await

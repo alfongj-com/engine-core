@@ -246,6 +246,144 @@
     "kind": "witness"
   },
   {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_reserved.cfg",
+    "expected": "invariant:OnlyChecked",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_published.cfg",
+    "expected": "invariant:OnlyChecked",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_ack.cfg",
+    "expected": "invariant:OnlyChecked",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_reuse.cfg",
+    "expected": "invariant:Unique",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_same.cfg",
+    "expected": "invariant:NoTheft",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_next.cfg",
+    "expected": "invariant:NoTheft",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_stale.cfg",
+    "expected": "invariant:CurrentHook",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_shared.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_wait.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_foreign.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_epoch.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_legacy.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_width.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_zero.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_digit.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_upper.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_type.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_persistent.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_prefix.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_empty.cfg",
+    "expected": "invariant:Exact",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_complete.cfg",
+    "expected": "invariant:NoRestart",
+    "kind": "witness"
+  },
+  {
+    "module": "WorkerGeneration",
+    "config": "WorkerGeneration_delayed.cfg",
+    "expected": "invariant:NoLate",
+    "kind": "witness"
+  },
+  {
     "module": "Finality",
     "config": "Finality.cfg",
     "expected": "pass",

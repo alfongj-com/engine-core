@@ -44,6 +44,7 @@ and local chains.
 | Journal groups | Serial staging, atomic range rollback, no early success, fresh health snapshots, durable contradictory terminal halt | [Model and crash cuts](group-commit.md) |
 | EVM dispatch | Bounded groups, exact acknowledgements, lease changes and 243 replayed outcomes | [EoaDispatch and Rust proofs](group-commit.md#eoadispatch) |
 | Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake model and Redis tests](group-commit.md#eoawake) |
+| Server restart | A new journal owner can reclaim an earlier execution lease. A stale pop cannot steal a newer lease. | [WorkerGeneration and 60 Redis decisions](queue.md#workergeneration) |
 | Queue ownership | Stale leases cannot commit. [Single-queue retries](queue.md#single-queue-retries) invalidate competing watches. Aborted EXEC, exclusive sessions, ID reuse and cancellation are checked. | [Queue model and Redis regressions](queue.md) |
 | Delayed retries | Whole and fractional scores share a clock. Eligible polls respect cancellation and the deadline. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
 | EVM request reads | Missing or inconsistent data leaves reservations in place. All 136 observed pairs run through real Redis. | [EoaHydration](eoa.md#eoahydration) |

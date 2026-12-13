@@ -2,6 +2,7 @@ use crate::metrics::{self as timings, Phase, QueueType, Timer};
 mod deadline;
 mod diagnostics;
 pub mod error;
+pub mod generation;
 pub mod hooks;
 pub mod job;
 pub mod metrics;
@@ -179,6 +180,32 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local timed_out_jobs = {}
         local cancelled_jobs = {}
 
+        -- Optional exclusive-owner tag stored in the existing lease value.
+        -- Only a strictly earlier startup from this deployment and recovery
+        -- epoch proves its owner has exited. Leave legacy, foreign, malformed
+        -- and persistent keys alone. A delayed pop from an old server can
+        -- never retire a newer owner's lease.
+        local stamp = ARGV[5] or '1'
+        local scope = string.sub(stamp, 1, -17)
+        local function expired(key)
+            if stamp == '1' then
+                return redis.call('EXISTS', key) == 0
+            end
+            local prior = redis.pcall('GET', key)
+            if not prior then return true end
+            if prior == stamp or type(prior) ~= 'string' or #prior ~= #stamp
+                or string.sub(prior, 1, -17) ~= scope or prior >= stamp then
+                return false
+            end
+            local serial = string.sub(prior, -16)
+            if serial == '0000000000000000' or not string.match(serial, '^[a-f0-9]+$')
+                or redis.call('PTTL', key) < 0 then
+                return false
+            end
+            redis.call('DEL', key)
+            return true
+        end
+
         -- Step 1: Clean up expired leases by checking lease keys stored in job meta
         local active_jobs = redis.call('HKEYS', active_hash_name)
 
@@ -191,10 +218,7 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             if current_lease_token then
                 -- Build the lease key and check if it exists (Redis auto-expires)
                 local lease_key = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':lease:' .. current_lease_token
-                local lease_exists = redis.call('EXISTS', lease_key)
-
-                -- If lease doesn't exist (expired), move job back to pending
-                if lease_exists == 0 then
+                if expired(lease_key) then
                     redis.call('HINCRBY', job_meta_hash_name, 'attempts', 1)
                     redis.call('HDEL', job_meta_hash_name, 'lease_token')
 
@@ -295,7 +319,7 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 
                 -- Create separate lease key with TTL
                 local lease_key = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':lease:' .. lease_token
-                redis.call('SET', lease_key, '1', 'EX', lease_seconds)
+                redis.call('SET', lease_key, stamp, 'EX', lease_seconds)
 
                 -- Store processed_at and lease token in job metadata
                 redis.call('HSET', job_meta_hash_name, 'processed_at', now, 'lease_token', lease_token)
@@ -519,6 +543,7 @@ where
     pub(crate) poll_count: std::sync::atomic::AtomicUsize,
     pub(crate) transaction_connections: transaction::TransactionConnections,
     pub(crate) keys: QueueKeys,
+    pub(crate) generation: Option<generation::LeaseGeneration>,
     pub handler: Arc<H>,
     pub options: QueueOptions,
     // concurrency: usize,
@@ -542,6 +567,7 @@ impl<H: DurableExecution> Queue<H> {
             poll_count: std::sync::atomic::AtomicUsize::new(0),
             transaction_connections: transaction::TransactionConnections::new(client),
             keys: QueueKeys::new(name),
+            generation: None,
             name: name.to_string(),
             // concurrency,
             options: options.unwrap_or_default(),
@@ -549,6 +575,11 @@ impl<H: DurableExecution> Queue<H> {
         };
 
         Ok(queue)
+    }
+
+    /// Install before sharing this queue or starting any workers.
+    pub fn set_lease_generation(&mut self, generation: generation::LeaseGeneration) {
+        self.generation = Some(generation);
     }
 
     pub fn arc(self) -> Arc<Self> {
@@ -984,6 +1015,7 @@ impl<H: DurableExecution> Queue<H> {
                 .arg(&pop_id)
                 .arg(batch_size)
                 .arg(self.options.lease_duration.as_secs())
+                .arg(self.generation.as_ref().map_or("1", |g| g.stamp.as_str()))
                 .invoke_async(&mut self.redis.clone()),
         )
         .await?;
@@ -992,7 +1024,10 @@ impl<H: DurableExecution> Queue<H> {
 
         // Log individual lease timeouts and cancellations
         for job_id in &timed_out_jobs {
-            tracing::warn!(job_id = job_id, "Job lease expired, moved back to pending");
+            tracing::warn!(
+                job_id = job_id,
+                "Expired or retired job lease, moved back to pending"
+            );
         }
         for job_id in &cancelled_jobs {
             tracing::info!(job_id = job_id, "Job cancelled by user request");

@@ -42,6 +42,11 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/PoolRotationObservations.tla", "formal/rotation-observations.json",
           "core/src/recovery/rotation_observations.rs", "core/src/pools/file.rs",
           "core/src/recovery/activity.rs",
+          "formal/tla/WorkerGeneration.tla", "formal/tla/WorkerGeneration.cfg",
+          "formal/WorkerGenerationObservations.tla", "formal/generation-observations.json",
+          "twmq/src/generation.rs", "twmq/src/generation_tests.rs", "twmq/src/lib.rs",
+          "twmq/src/queue.rs", "twmq/src/lease_tests.rs", "core/src/recovery/worker_session.rs",
+          "server/src/main.rs", "server/src/queue/manager.rs",
           "formal/tla/EoaDispatch.tla", "formal/tla/EoaDispatch.cfg",
           "formal/EoaDispatchObservations.tla", "formal/dispatch-observations.json",
           "executors/src/eoa/worker/dispatch_observations.rs", "executors/src/eoa/worker/dispatch.rs",
@@ -124,6 +129,26 @@ DEPTH_POLL_STATES = 98
 
 def check_depth(rows):
     return check_projection(rows, "DepthPoll", "depth-observations.json", 73)
+
+
+GENERATION_STATES = 374
+
+
+def check_generation(rows):
+    return check_projection(rows, "WorkerGeneration", "generation-observations.json", 60)
+
+
+def replay_generation(directory, binary):
+    rows = observe(directory, "WorkerGeneration", "WorkerGenerationObservations", GENERATION_STATES)
+    count = check_generation(rows)
+    os.environ["ENGINE_TLC_GENERATION"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "twmq", "--lib",
+         "generation::tests::projected_lease_decisions", "--", "--exact", "--ignored"]
+    ])
+    if (directory / "generation").read_text() != "60 7":
+        raise RuntimeError("Rust did not confirm every scheduling lease decision")
+    return count
 
 
 DISPATCH_STATES = 22_479
@@ -353,6 +378,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
+        leases = replay_generation(directory, binary)
+        print(f"{leases} lease decisions matched Redis across worker generations", flush=True)
         sent = replay_dispatch(directory, binary)
         print(f"{sent} EOA dispatch projections matched through HTTP and both stores", flush=True)
         hydrated = replay_hydration(directory, binary)
@@ -393,6 +420,8 @@ def main():
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
                   checkpoints=fences,
+                  generation={"model": "WorkerGeneration", "states": GENERATION_STATES,
+                              "observations": leases, "replaced": 7},
                   dispatch={"model": "EoaDispatch", "states": DISPATCH_STATES, "observations": sent,
                             "executions": 550, "probes": 2430, "sends": 1940},
                   hydration={"model": "EoaHydration", "states": HYDRATION_STATES,

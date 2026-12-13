@@ -22,6 +22,60 @@ step.
 There is **no lease-renewal operation in current twmq**. Expiry and reborrow
 create a fresh lease key; this model makes no claim about a future renewal API.
 
+## WorkerGeneration
+
+A worker can receive a 600-second queue lease just before Engine dies.
+Waiting the full ten minutes can cost a Solana transaction its blockhash
+validity window. The server can prove that a previous process stopped
+when it obtains the exclusive local journal lock. It uses that fact for
+the EOA and Solana execution queues.
+
+[Server startup](../server/src/main.rs) validates the journal and keys
+and binds the listener. Before sharing the queues with workers, it requests
+[one session](../core/src/recovery/worker_session.rs) under that lock.
+The journal advances a checkpoint through the ordinary
+[commit, publication and acknowledgement](../docs/design/recoverable-projection.md)
+sequence. A successful recheck releases the new generation to the queues.
+The queues also hold the exclusive lock. A second caller on the same
+journal gets the same generation. Repair of an interrupted startup
+consumes the checkpoint and the next process allocates a new one.
+
+The [lease value](../twmq/src/generation.rs) carries a version, deployment,
+recovery epoch and startup checkpoint. The queue still creates a separate
+randomized lease key per borrow. During [atomic pop](../twmq/src/lib.rs),
+a missing key takes the ordinary expiry path. For an existing key, the
+only new case is a well-formed expiring tag from the same deployment and
+epoch with a strictly earlier checkpoint. The script deletes that key
+and applies the existing timeout, cancellation and borrow rules in the
+same Redis turn. This invalidates prior completion watches. A delayed
+pop from an earlier process cannot release a newer lease. The fixed-width
+hex digits avoid conversion through a Lua number. Legacy lease values,
+unknown formats and untagged queues retain the usual expiry behavior.
+
+[WorkerGeneration](tla/WorkerGeneration.tla) explores three possible
+starts, interruptions before and after acknowledgement, delayed Redis
+commands and completion of one job. Faults test early release, reuse of
+a generation, stealing a lease, retaining a dead lease and stale hooks.
+Witnesses require a job to finish after replacement, including a late
+command from a previous process. Ordinary reborrows within a generation
+and queue cancellation are checked separately in QueueLease.
+
+The [observer](WorkerGenerationObservations.tla) covers 15 classes of
+lease evidence and four queue owners. The [Redis test](../twmq/src/generation_tests.rs)
+replays all 60 decisions, including adjacent numbers above 2^53, a carry
+between hex digits and values near the journal limit. Seven permit a
+claim. It checks metadata and actual lease keys. A second test races
+32 claims, then runs a late pop and a stale completion and checks the
+hook count.
+The journal tests kill a process at four publication cuts.
+
+This argument assumes exclusive file locking, intact monotonic journal
+history, an isolated Redis namespace, cooperative workers and fresh
+per-borrow tokens. Copying a journal to start another owner breaks the
+argument. Queue recovery cannot cancel a network send that already
+started. Existing signed-attempt, receipt and nonce checks still apply.
+There is no bound on time to restart, run a worker or reach finality.
+
 ## Single-queue retries
 
 On a retry, the worker runs the Rust hook once per completion call. The

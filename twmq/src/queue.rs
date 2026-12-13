@@ -208,6 +208,7 @@ impl<H: DurableExecution> QueueBuilder<H, HasRedis, HasName, HasHandler> {
             poll_count: std::sync::atomic::AtomicUsize::new(0),
             transaction_connections: crate::transaction::TransactionConnections::new(client),
             keys,
+            generation: None,
             name,
             options: self.options.unwrap_or_default(),
             handler: Arc::new(handler),

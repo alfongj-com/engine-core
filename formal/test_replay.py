@@ -11,6 +11,19 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_only_expired_or_known_earlier_lease_generations_allow_a_new_pop(self):
+        rows = json.loads((replay.HERE / "generation-observations.json").read_text())
+        self.assertEqual(60, replay.check_generation(rows + rows))
+        labels = {k for _, k, _ in rows}
+        self.assertEqual(15, len(labels))
+        self.assertEqual([[actor, label, int(label == "expired" or (actor > 0 and label == "old"))]
+                          for actor, label in product(range(4), sorted(labels))], rows)
+        with self.assertRaises(RuntimeError):
+            replay.check_generation(rows[:-1])
+        rows[rows.index([1, "same", 0])][-1] = 1
+        with self.assertRaises(RuntimeError):
+            replay.check_generation(rows)
+
     def test_dispatch_pairs_exhaust_all_five_independent_receipt_and_send_results(self):
         rows = json.loads((replay.HERE / "dispatch-observations.json").read_text())
         self.assertEqual(243, replay.check_dispatch(rows + rows))

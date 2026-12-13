@@ -27,6 +27,7 @@ pub use broadcast::Broadcast;
 mod group;
 mod health;
 mod policy;
+mod worker_session;
 use policy::{Action, Decision, Phase};
 mod terminal;
 mod userop_history;
@@ -230,6 +231,7 @@ pub struct RecoveryJournal {
     db: Arc<Mutex<Connection>>,
     db_slots: Arc<Semaphore>,
     _owner: Arc<File>,
+    session: tokio::sync::OnceCell<twmq::generation::LeaseGeneration>,
     redis: ConnectionManager,
     serial: AsyncMutex<()>,
     fairness: fairness::JournalFairness,
@@ -904,6 +906,7 @@ impl RecoveryJournal {
             db: Arc::new(Mutex::new(conn)),
             db_slots: Arc::new(Semaphore::new(DB_DISPATCH_LIMIT)),
             _owner: Arc::new(owner),
+            session: tokio::sync::OnceCell::new(),
             redis: redis_connection(redis_url).await?,
             serial: AsyncMutex::new(()),
             fairness: fairness::JournalFairness::new(),

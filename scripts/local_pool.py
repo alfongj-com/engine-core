@@ -549,7 +549,7 @@ def main():
     bins = build_binaries(args.bin_dir)
     print(f"Starting disposable {', '.join(families)} nodes and Redis on loopback.", flush=True)
     with local_fixture(bins, families, args.members, solana_bin_dir=args.solana_bin_dir,
-                       depth=5 if args.check_restart else 2, lease_seconds=12 if args.check_restart else 600) as f:
+                       depth=5 if args.check_restart else 2) as f:
         if args.serve:
             serve(f)
         else:

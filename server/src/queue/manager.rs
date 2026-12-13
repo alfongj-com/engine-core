@@ -330,6 +330,21 @@ impl QueueManager {
         })
     }
 
+    /// Bind only queues whose handlers reconcile signed attempts before
+    /// sending. Webhooks and external bundler operations retain normal TTLs.
+    pub fn bind_execution_leases(
+        &mut self,
+        session: twmq::generation::LeaseGeneration,
+    ) -> anyhow::Result<()> {
+        let evm = Arc::get_mut(&mut self.eoa_executor_queue)
+            .ok_or_else(|| anyhow::anyhow!("EOA worker queue already shared"))?;
+        let solana = Arc::get_mut(&mut self.solana_executor_queue)
+            .ok_or_else(|| anyhow::anyhow!("Solana worker queue already shared"))?;
+        evm.set_lease_generation(session.clone());
+        solana.set_lease_generation(session);
+        Ok(())
+    }
+
     /// Keep the legacy bundled EIP-7702 handles for diagnostics. Those jobs
     /// require operator reconciliation. Polling them can only requeue them.
     pub fn start_workers(&self, queue_config: &QueueConfig) -> ShutdownHandle {

@@ -184,7 +184,7 @@ async fn main() -> anyhow::Result<()> {
             .build(),
     );
 
-    let queue_manager = QueueManager::new(
+    let mut queue_manager = QueueManager::new(
         redis_client.clone(),
         &config.queue,
         &config.solana,
@@ -222,6 +222,10 @@ async fn main() -> anyhow::Result<()> {
     )?
     .build()?;
 
+    let address = format!("{}:{}", config.server.host, config.server.port);
+    let listener = tokio::net::TcpListener::bind(&address).await?;
+    queue_manager.bind_execution_leases(recovery.worker_session().await?)?;
+
     let execution_router = ExecutionRouter {
         namespace: config.queue.execution_namespace.clone(),
         redis: redis_client.get_connection_manager().await?,
@@ -233,9 +237,6 @@ async fn main() -> anyhow::Result<()> {
         transaction_registry: queue_manager.transaction_registry.clone(),
         chains: chains.clone(),
     };
-
-    let address = format!("{}:{}", config.server.host, config.server.port);
-    let listener = tokio::net::TcpListener::bind(&address).await?;
 
     let queue_manager = Arc::new(queue_manager);
     let mut server = EngineServer::new(EngineServerState {

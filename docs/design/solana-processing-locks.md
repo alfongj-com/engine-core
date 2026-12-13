@@ -74,6 +74,13 @@ workers gracefully before upgrading where possible; a crash of an old worker
 can still impose the old TTL. Never delete ambiguous locks to force progress or
 sign a replacement for an expired transaction with an unknown outcome.
 
+After a server restart, [worker generations](../../formal/queue.md#workergeneration)
+allow the first new queue poll to retire a tagged lease from the same
+deployment and recovery epoch. That invalidates the old queue token.
+The processing lock can then be reclaimed by the usual ownership check.
+Legacy queue leases still have to expire. An old worker that lost its
+lease in a running process receives no special authority.
+
 The queue sets the lease TTL on pop and does not renew it. Keep
 `queue.lease_duration_seconds` above the worker's 90-second processing deadline
 with time for journal writes and fenced completion; the server default is 600
