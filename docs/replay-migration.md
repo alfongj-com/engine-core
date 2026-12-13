@@ -18,7 +18,12 @@ Previously reported outcomes do not retroactively gain a finalized guarantee.
 
 New ERC-4337 jobs persist their UserOperation nonce before enqueue. New EIP-7702 jobs persist their wrapped-call UID in the existing `nonce` field. Workers reuse those values across retries. This prevents a lost broadcast response from creating a second operation with fresh replay protection. Different fees or signatures may still produce different UserOperation hashes, so nonce identity is the application safeguard, not a promise of identical raw bytes.
 
-Jobs lacking either identifier stop before contacting a signer or bundler. They are reported as a worker failure with a reconciliation message. **This does not mean the transaction failed on-chain.** The old worker may have already submitted it.
+Jobs lacking either identifier stop before contacting a signer or bundler.
+When the ERC-4337 worker detects a missing nonce, it parks the job for
+reconciliation and checks again in one hour. A permanent worker failure
+would remove the transaction from the registry. An EIP-7702 job missing
+its UID reports a worker error. **Neither outcome proves an on-chain
+failure.** An older worker may already have submitted the transaction.
 
 EOA receipt polling also preserves unresolved submissions when a receipt is missing, fails to load, or has the wrong hash. A known receipt for another submitted intent at the same nonce is required before automatic replacement. The nonce must also be below the canonical `latest` transaction count; a preconfirmation at nonce zero while `latest` is zero cannot prove replacement. An external replacement that cannot be identified stays unresolved and requires operator reconciliation.
 
@@ -46,7 +51,7 @@ Expiry is not a guaranteed reuse deadline: surviving queue evidence continues to
 
 ## Verification
 
-`server/tests/api_safety.rs` exercises actual HTTP admission and Redis persistence: duplicate requests keep the same stored nonce/UID, and legacy payloads fail before RPC access. `eip7702-core/src/transaction.rs` verifies that independently rebuilt owner and session-key calls have identical signed payload hashes under a persisted UID. `executors/src/eoa/worker/receipt_tests.rs` covers receipt RPC failures, missing/wrong-hash replies, and same-nonce replacement evidence against Redis.
+`server/tests/api_safety.rs` exercises actual HTTP admission and Redis persistence: duplicate requests keep the same stored nonce/UID, and a missing ERC-4337 nonce parks the job before RPC access. `eip7702-core/src/transaction.rs` verifies that independently rebuilt owner and session-key calls have identical signed payload hashes under a persisted UID. `executors/src/eoa/worker/receipt_tests.rs` covers receipt RPC failures, missing/wrong-hash replies, and same-nonce replacement evidence against Redis.
 
 `server/src/solana_admission_tests.rs` covers concurrent admission, completed queue pruning, cancellation, migration guards and aborted terminal commits against Redis. The local validator recovery test also retries completed requests after pruning their queue history and verifies no additional sends or on-chain effects.
 

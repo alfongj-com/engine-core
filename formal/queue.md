@@ -139,25 +139,59 @@ The proofs assume comparable clocks and exact ordering of millisecond scores.
 Redis's floating-point parsing, clock skew, stalls, poll frequency and
 end-to-end latency remain outside the proofs.
 
+## Admission, reset and deferred cancellation
+
+A producer's lease protects the commands in its completion pipeline.
+The [hook](../twmq/src/hooks.rs) now also respects **the destination's**
+deduplication policy. It uses the same [admission script](../twmq/src/enqueue.rs)
+as a direct or lane push. Inside `EXEC` it uses `EVAL` so script-cache eviction
+cannot cause a `NOSCRIPT` miss. A duplicate does nothing, even if the caller
+supplies different data, a different lane or a new delay. The return value of
+the Rust push methods still echoes the submission. Use `get_job` to read
+the payload that won. This internal queue policy is distinct from the
+client-facing durable intent check.
+
+A cancelled borrow can still finish before the next poll. There are three
+possible outcomes.
+
+1. On a retry or timeout the old job is runnable again. The poll removes it
+   before another borrow, preserving older history under the same ID.
+2. If the owner already completed or permanently failed, the poll drops the
+   leftover request. It cannot rewrite a terminal result or run a second
+   cancellation hook for that completion.
+3. A new admission can win before the poll if deduplication has been
+   released. The push clears the old request, timestamps and retry position
+   in the same Lua call. Duplicates and retries preserve the original request.
+
+The [admin endpoint](../server/src/http/routes/admin/queue.rs) still refuses
+resets of recovery-protected transaction queues. Other bulk resets require
+an empty pending list, delayed set and active hash. A targeted release in
+the queue library checks the same three indexes for that ID. The check and
+removal execute together. A concurrent push either follows a release or
+prevents it.
+
 ## Source correspondence
 
 | Model action | Implementation and atomic boundary |
 | --- | --- |
-| `Push` | [Queue::push](../twmq/src/lib.rs#L653), [push_to_lane](../twmq/src/multilane.rs#L621): Lua dedup check, data/meta writes, index insertion. A duplicate admission stutters. |
-| `Poll` | [pop_batch_jobs](../twmq/src/lib.rs#L940): one Lua step for lease cleanup → cancellation → due delays → borrow. The model preserves this order without allowing an intervening action. [Multilane](../twmq/src/multilane.rs#L954) cleans the relevant lane before settling cancellation. |
+| `Push` | [Shared Lua admission](../twmq/src/enqueue.rs) checks the target ID before any write. A duplicate stutters. |
+| `ResetDedup` | [Administrative release](../twmq/src/enqueue.rs) requires no live work for this ID. The model projects a queue-wide reset onto one ID. |
+| `Poll` | [Single queue](../twmq/src/lib.rs) and [lane queue](../twmq/src/multilane.rs) reap leases, settle cancellations, promote due delays and borrow in one Lua turn. |
 | `Expire` | Redis TTL expiration removes the lease key and invalidates sessions watching it. No wall-clock duration is modeled. |
-| `Cancel` | [cancel_job](../twmq/src/lib.rs#L760), [Multilane cancellation](../twmq/src/multilane.rs#L773): immediate pending/delayed removal or an ID-keyed deferred cancellation. |
-| `Begin`, `Watch`, `Read` | [TransactionConnections](../twmq/src/transaction.rs#L20): exclusive checkout, then `WATCH lease_key`, then `EXISTS`. Missing lease triggers `UNWATCH` and clean return. |
-| `ExecCommit`, `ExecAbort` | [commit_if_leased](../twmq/src/transaction.rs#L75): `Some` commits the hook+queue pipeline; nil executes no commands and retries. Ack/fail/nack writes come from [completion](../twmq/src/lib.rs#L1302). |
+| `Cancel` | [cancel_job](../twmq/src/lib.rs), [Multilane cancellation](../twmq/src/multilane.rs): immediate pending/delayed removal or an ID-keyed deferred cancellation. |
+| `Begin`, `Watch`, `Read` | [TransactionConnections](../twmq/src/transaction.rs): exclusive checkout, then `WATCH lease_key`, then `EXISTS`. Missing lease triggers `UNWATCH` and clean return. |
+| `ExecCommit`, `ExecAbort` | [commit_if_leased](../twmq/src/transaction.rs): `Some` commits the hook+queue pipeline; nil executes no commands and retries. Ack/fail/nack writes come from [completion](../twmq/src/lib.rs). |
 | `DirectRetry` | [commit_retry](../twmq/src/requeue.rs) checks and consumes the lease and routes the job in one script. |
 | `DropConnection` | The checked-out connection is dropped on error/cancelled future instead of returning abandoned `WATCH` state to the pool. |
-| `Prune` | [success](../twmq/src/lib.rs#L1233) and [failure](../twmq/src/lib.rs#L1290) Lua pruning: trim the selected terminal list, then delete records only if the ID is absent from live indexes and both retained terminal lists. Final record deletion also clears deferred cancellation. |
+| `Prune` | [Single queue](../twmq/src/lib.rs) and [lane queue](../twmq/src/multilane.rs) trim one terminal list and remove records only if no live or retained reference remains. Final deletion clears deferred cancellation. |
 
-The model's `generation` and logical lease issuance numbers are **ghost state**
-for checking histories. Redis stores no generation number for cancellation or
-terminal-list entries. `Poll` uses the actual corrected guard: a success-list ID
-wins over deferred cancellation only when no recovered pending or delayed work
-exists. It does not assume that the list entry belongs to the current admission.
+The model uses ghost admission numbers in `generation`, `cancelOwner`
+and terminal histories. Redis stores a cancellation set keyed by ID. The
+only cancellation information used by a transition guard is membership
+in that set. Housekeeping runs once per lane visit in each pop, even
+when two polls have the same timestamp. A successful producer hook maps
+to a push on the target. The
+model checks the two queue projections separately and abstracts the payload.
 
 ## Shutdown correspondence
 
@@ -208,10 +242,13 @@ bound follows from this per-job diagnostic cap.
 - `RetainedHistoryIntegrity`: shared data and metadata remain while either
   terminal list retains a reference to the ID. This does not promise a separate
   payload/result snapshot for each historical admission.
-- `CancellationNoReborrow`: after deferred cancellation settles without a
-  success of the current admission, recovered pending work cannot remain
-  runnable. Delayed cancellation is checked by the corresponding real Redis
-  regression as well as the model's live-index transitions.
+- `CancellationNoReborrow` requires settlement of a deferred request
+  to suppress borrowing and delayed reentry in the same poll.
+- `CancellationScoped` requires outstanding requests to reference a retained
+  record in their own admission.
+- `CancellationOnce` forbids a deferred request from creating a second terminal
+  outcome after the job stopped being runnable. This property covers the
+  Redis state transition. Hook delivery has separate failure boundaries.
 
 `successes`/`failures` contain ghost admission generations, separate from live
 indexes. Thus two physical terminal-list entries with the same job ID remain
@@ -229,9 +266,9 @@ lease, and call budgets. This does not suppress invariant checking.
 
 | Config (`formal/tla/`) | Expected result |
 | --- | --- |
-| `QueueLease.cfg` | All ten safety/type invariants pass; one admission, concurrent callers. |
+| `QueueLease.cfg` | All twelve type and safety checks pass for one admission with concurrent callers. |
 | `QueueLease_reuse.cfg` | Pass; two admissions, one caller/session, cancellation and pruning. |
-| `QueueLease_combined.cfg` | Pass; reuse, cancellation and pruning with concurrent callers/sessions. |
+| `QueueLease_combined.cfg` | Pass with reuse, cancellation, pruning, guarded resets and concurrent callers. |
 | `QueueLease_permanent.cfg` | Pass; dedup persists until pruning, then ID reuse is permitted. |
 | `QueueLease_retry_race.cfg` | Witness a direct retry invalidating a competing watch. |
 | `QueueLease_retry_delay.cfg` | Witness delayed reentry through the direct path. |
@@ -246,11 +283,17 @@ lease, and call budgets. This does not suppress invariant checking.
 | `QueueLease_delayed_prune_bug.cfg` | `LiveRecordIntegrity` fails: pruning ignores delayed membership. |
 | `QueueLease_historical_cancel_bug.cfg` | `CancellationNoReborrow` fails: old success → reuse → cancel new active job → expiry → historical success defeats cancellation. |
 | `QueueLease_retained_history_bug.cfg` | `RetainedHistoryIntegrity` fails: a pruned terminal reference deletes shared records still referenced by retained history. |
-| `QueueLease_orphan_cancel_bug.cfg` | `RetainedHistoryIntegrity` fails: active cancellation → successful completion → final prune leaves cancellation behind → housekeeping recreates failed history without job data. |
+| `QueueLease_orphan_cancel_bug.cfg` | `CancellationScoped` catches a final prune that discards data but keeps its cancellation. |
+| `QueueLease_admin.cfg` | Permanent deduplication with guarded manual release passes. |
+| `QueueLease_reset_reuse.cfg` | A witness reaches a second active admission after manual release with pruning disabled. |
+| `QueueLease_inherited_cancel.cfg` | `CancellationScoped` catches a request surviving the transition to another admission. |
+| `QueueLease_hook_duplicate.cfg` | `ExclusiveLiveIndex` catches a producer overwriting an active destination. |
+| `QueueLease_late_cancel.cfg` | `CancellationOnce` catches a poll treating a completed failure as newly cancelled. |
+| `QueueLease_live_reset.cfg` | `LiveRecordIntegrity` catches administrative removal of a live ID. |
 
-Each mutant changes one implementation assumption. The last four were discovered
-while constructing this model and reproduced against real Redis before fixing
-the Rust-embedded Lua. The Multilane `false ~= nil` pruning leak is **test-only**:
+Each mutant changes one implementation assumption. The corresponding
+Redis regressions check both queue implementations where applicable.
+The Multilane `false ~= nil` pruning leak is **test-only** because
 this model checks retention safety, not eventual storage reclamation.
 
 Run with the repository's pinned TLC runner, or directly from `formal/tla`:
@@ -274,7 +317,7 @@ a syntax error, timeout, or arbitrary nonzero exit is not an expected failure.
    without replaying a partially executed pipeline. Its separate regression is
    [completion_error_does_not_replay_partially_executed_commands](../twmq/src/lease_tests.rs#L412).
 2. **Storage continuity.** No eviction, flushed keys, restore to older data,
-   failed persistence, replication rollback, or administrative dedup removal.
+   failed persistence, replication rollback, or out-of-band key edits.
    Expiry of the lease itself is included. Safety under Redis data loss is not
    established by this model or the process-crash tests.
 3. **Unique lease identities.** Normal borrowing creates a fresh key. Random-ID
@@ -290,11 +333,11 @@ a syntax error, timeout, or arbitrary nonzero exit is not an expected failure.
    removal at a time; allowing interleavings between removals overapproximates
    its atomicity for these safety checks. Numeric retention limits and eventual
    reclamation are covered by Redis tests, not a model liveness property.
-5. **Cancellation scope.** Cancellation is keyed by job ID, not admission
-   generation. A deferred request can overlap fresh admission under the same ID;
-   no generation-specific cancellation guarantee is claimed. A live owner may
-   finish successfully before cancellation settles. Cancellation hooks execute
-   after the Lua transition and are not verified as atomic or exactly once.
+5. **Cancellation scope.** A deferred request already recorded in Redis
+   belongs to that admission. An API cancellation received after reuse still
+   refers to the current ID. A live owner may finish before the next poll.
+   Cancellation hooks run after Lua. Their delivery, timing and behavior
+   across another reuse or a crash are outside the safety claim.
 6. **Effects and retries.** The committed hook pipeline is represented by one
    audit event. Arbitrary handler code, direct side effects inside hooks, outgoing
    HTTP/blockchain effects, lost replies, serializer behavior, and queue-error
@@ -304,8 +347,16 @@ a syntax error, timeout, or arbitrary nonzero exit is not an expected failure.
 
 ## Implementation evidence
 
-Twelve new deterministic Redis regressions failed before the fixes and passed
-afterwards, covering success **and** failed terminal history, delayed reuse,
+[Single-queue tests](../twmq/src/lease_tests.rs) race 32 producer
+completions with direct admission, expire a producer lease and check
+both deduplication modes. They exercise each malformed destination key,
+targeted and bulk release, and reset races. [Lane tests](../twmq/src/multilane_lease_tests.rs)
+cover a malformed lane index and an ID moving to another lane after a
+cancelled borrow. [HTTP coverage](../server/tests/api_safety.rs) checks
+that even an authenticated reset fails with live jobs and succeeds on
+the drained test queue.
+
+Earlier deterministic Redis regressions cover success **and** failed terminal history, delayed reuse,
 actual eligible record deletion, active ownership, expired-lease recovery,
 delayed nacks, cancellation, and late acknowledgements:
 

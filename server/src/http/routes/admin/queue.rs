@@ -29,6 +29,7 @@ pub struct EmptyIdempotencySetResponse {
     path = "/admin/queue/{queue_name}/empty-idempotency-set",
     tag = "Admin",
     responses(
+        (status = 400, description = "Queue has live work or transaction recovery protection is active"),
         (status = 200, description = "Successfully emptied idempotency set", body = SuccessResponse<EmptyIdempotencySetResponse>, content_type = "application/json"),
     ),
     params(
@@ -38,8 +39,8 @@ pub struct EmptyIdempotencySetResponse {
 )]
 /// Empty Queue Idempotency Set
 ///
-/// Empty the idempotency set for a specific queue. This removes all job IDs from the deduplication set,
-/// allowing duplicate jobs to be submitted again.
+/// Release terminal IDs on a drained queue. Pending, delayed or active jobs
+/// block the reset. Recovery-protected transaction queues cannot be reset.
 #[debug_handler]
 pub async fn empty_queue_idempotency_set(
     _auth: DiagnosticAuthExtractor,
@@ -123,6 +124,11 @@ pub async fn empty_queue_idempotency_set(
                 })),
             ))
         }
+        Err(e @ twmq::error::TwmqError::LiveJobs) => Err(ApiEngineError(
+            engine_core::error::EngineError::ValidationError {
+                message: e.to_string(),
+            },
+        )),
         Err(e) => {
             tracing::error!(
                 queue_name = queue_name,

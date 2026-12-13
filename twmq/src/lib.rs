@@ -1,6 +1,7 @@
 use crate::metrics::{self as timings, Phase, QueueType, Timer};
 mod deadline;
 mod diagnostics;
+mod enqueue;
 pub mod error;
 pub mod generation;
 pub mod hooks;
@@ -20,8 +21,8 @@ use error::TwmqError;
 use hooks::TransactionContext;
 pub use job::BorrowedJob;
 use job::{
-    DelayOptions, Job, JobError, JobErrorRecord, JobErrorType, JobOptions, JobResult, JobStatus,
-    PushableJob, RequeuePosition,
+    Job, JobError, JobErrorRecord, JobErrorType, JobOptions, JobResult, JobStatus, PushableJob,
+    RequeuePosition,
 };
 pub use multilane::{MultilanePushableJob, MultilaneQueue};
 use queue::QueueOptions;
@@ -35,53 +36,6 @@ use tokio::time::sleep;
 pub use queue::IdempotencyMode;
 pub use redis;
 use tracing::Instrument;
-
-static PUSH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
-        r#"
-        local job_id = ARGV[1]
-        local job_data = ARGV[2]
-        local now = ARGV[3]
-        local delay = ARGV[4]
-        local reentry_position = ARGV[5]  -- "first" or "last"
-
-        local queue_id = KEYS[1]
-        local delayed_zset_name = KEYS[2]
-        local pending_list_name = KEYS[3]
-
-        local job_data_hash_name = KEYS[4]
-        local job_meta_hash_name = KEYS[5]
-
-        local dedupe_set_name = KEYS[6]
-
-        -- Check if job already exists in any queue
-        if redis.call('SISMEMBER', dedupe_set_name, job_id) == 1 then
-            -- Job with this ID already exists, skip
-            return { 0, job_id }
-        end
-
-        -- Store job data
-        redis.call('HSET', job_data_hash_name, job_id, job_data)
-
-        -- Add to deduplication set
-        redis.call('SADD', dedupe_set_name, job_id)
-
-        -- Store job metadata and add to appropriate queue based on delay
-        local delay_num = tonumber(delay)
-        if delay_num > 0 then
-            local process_at = now + delay_num
-            redis.call('HSET', job_meta_hash_name, 'created_at', now, 'attempts', 0, 'reentry_position', reentry_position)
-            redis.call('ZADD', delayed_zset_name, process_at, job_id)
-        else
-            redis.call('HSET', job_meta_hash_name, 'created_at', now, 'attempts', 0)
-            -- Non-delayed job always goes to end of pending
-            redis.call('RPUSH', pending_list_name, job_id)
-        end
-
-        return { 1, job_id }
-        "#,
-    )
-});
 
 // Runs *inside* the lease-watched EXEC. Redis scripts do not roll back on
 // type errors. Fail before consuming the lease if any target is malformed.
@@ -174,7 +128,6 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local job_data_hash_name = KEYS[5]
         local pending_cancellation_set = KEYS[6]
         local failed_list_name = KEYS[7]
-        local success_list_name = KEYS[8]
 
         local result_jobs = {}
         local timed_out_jobs = {}
@@ -246,23 +199,17 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             if redis.call('HEXISTS', active_hash_name, job_id) == 1 then
                 -- Still processing, keep in cancellation set
             else
-                -- Job finished processing, check outcome.
-                -- Terminal lists retain older entries when an ID is reused.
-                -- Runnable work belongs to the current generation and must
-                -- be cancelled even if an earlier generation succeeded.
                 local is_delayed = redis.call('ZSCORE', delayed_zset_name, job_id) ~= false
                 local is_pending = redis.call('LPOS', pending_list_name, job_id) ~= false
-                if not is_pending and not is_delayed and redis.call('LPOS', success_list_name, job_id) then
-                    -- Job succeeded, just remove from cancellation set
-                else
-                    -- Remove recovered/retried work before this batch borrows jobs.
+                -- Only retry or timeout recovery leaves runnable work.
+                -- A terminal owner already ran its success or failure hook.
+                if is_pending or is_delayed then
                     if is_pending then
                         redis.call('LREM', pending_list_name, 0, job_id)
                     end
                     if is_delayed then
                         redis.call('ZREM', delayed_zset_name, job_id)
                     end
-                    redis.call('LREM', failed_list_name, 0, job_id)
                     redis.call('LPUSH', failed_list_name, job_id)
                     -- Add cancellation timestamp
                     local job_meta_hash_name = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':meta'
@@ -685,47 +632,11 @@ impl<H: DurableExecution> Queue<H> {
         &self,
         job_options: JobOptions<H::JobData>,
     ) -> Result<Job<H::JobData>, TwmqError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        let job = Job {
-            id: job_options.id.clone(),
-            data: job_options.data,
-            attempts: 0,
-            created_at: now,
-            processed_at: None,
-            finished_at: None,
-        };
-
-        let job_data = serde_json::to_string(&job.data)?;
-
-        let delay = job_options.delay.unwrap_or(DelayOptions {
-            delay: Duration::ZERO,
-            position: RequeuePosition::Last,
-        });
-
-        let delay_secs = delay_to_queue_seconds(delay.delay);
-
+        let meta = self.job_meta_hash_name(&job_options.id);
         let keys = self.keys();
-        let _result: (i32, String) = PUSH_SCRIPT
-            .key(&self.name)
-            .key(&keys.delayed_zset)
-            .key(&keys.pending_list)
-            .key(&keys.job_data_hash)
-            .key(self.job_meta_hash_name(&job.id))
-            .key(&keys.dedupe_set)
-            .arg(&job_options.id)
-            .arg(&job_data)
-            .arg(now)
-            .arg(delay_secs)
-            .arg(delay.position.as_str())
-            .invoke_async(&mut self.redis.clone())
-            .await?;
-
-        // Return job_id whether new or existing
-        Ok(job)
+        enqueue::Prepared::new(job_options)?
+            .push(keys.push_keys(&meta), None, &mut self.redis.clone())
+            .await
     }
 
     pub async fn get_job(&self, job_id: &str) -> Result<Option<Job<H::JobData>>, TwmqError> {
@@ -1010,7 +921,6 @@ impl<H: DurableExecution> Queue<H> {
                 .key(&keys.job_data_hash)
                 .key(&keys.pending_cancellation_set)
                 .key(&keys.failed_list)
-                .key(&keys.success_list)
                 .arg(deadline::score(sampled.as_millis()))
                 .arg(&pop_id)
                 .arg(batch_size)
@@ -1475,19 +1385,16 @@ impl<H: DurableExecution> Queue<H> {
         Ok(())
     }
 
+    /// Release this ID only if it is no longer pending, delayed or active.
     pub async fn remove_from_dedupe_set(&self, job_id: &str) -> Result<(), TwmqError> {
-        let keys = self.keys();
-        self.redis
-            .clone()
-            .srem::<&str, &str, ()>(&keys.dedupe_set, job_id)
-            .await?;
-        Ok(())
+        self.keys()
+            .reset_dedup(Some(job_id), &mut self.redis.clone())
+            .await
     }
 
+    /// Clear terminal deduplication entries only on a drained queue.
     pub async fn empty_dedupe_set(&self) -> Result<(), TwmqError> {
-        let keys = self.keys();
-        self.redis.clone().del::<&str, ()>(&keys.dedupe_set).await?;
-        Ok(())
+        self.keys().reset_dedup(None, &mut self.redis.clone()).await
     }
 }
 

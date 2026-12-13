@@ -590,9 +590,10 @@
     },
     {
       "path": "server/src/http/routes/admin/queue.rs",
-      "sha256": "35e9ec4bd381d4225e3fbb80d6fa76614b16e6cab2b6c52160b35112dce88678",
+      "sha256": "30a12e61f26d9723995629b6d240f29bcff05073022255bd1ce974173ef80c79",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "QueueLease"
       ]
     },
     {
@@ -669,13 +670,14 @@
     },
     {
       "path": "server/tests/api_safety.rs",
-      "sha256": "a472479a379fedbb78a8cd99c8e91333461e11fe510aef12c5c5933c40fc143e",
+      "sha256": "218963f2a9fc42796ff17459c786fb0bdbe99a7b5ef6648f61bedf78acb75ce7",
       "models": [
         "Admission",
         "DisasterRecovery",
         "SolanaRecovery",
         "IntentCancellation",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "QueueLease"
       ]
     },
     {
@@ -694,7 +696,7 @@
     },
     {
       "path": "twmq/src/lease_tests.rs",
-      "sha256": "c6044d51afcbd79823873643021315130616f89170b72ae1b021cd4118a9e0b8",
+      "sha256": "46e8637149645ce6fc2b08c8a770743b70ed96f2c1113cd93f5392a3eb4bf35d",
       "models": [
         "QueueLease",
         "EoaWake",
@@ -703,7 +705,7 @@
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "9997b0e4d31e770c6641c5d11fdb29a2a48444319a30581b828fa9b959b860c2",
+      "sha256": "2c458d29dc20026c8ec86098309cc0988df699741d80776bb4b44f4d7155ef4d",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
@@ -714,7 +716,7 @@
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "7c927a492da98b644ea66af57d62178d7095b79b00399ec4dfdba501d4f2e369",
+      "sha256": "6f9fe656ed9df604b562ee6fb648f7271b8bef817ee6cbea4dc3a8463fee4c96",
       "models": [
         "QueueLease",
         "SolanaProcessingLease"
@@ -729,7 +731,7 @@
     },
     {
       "path": "twmq/src/multilane_lease_tests.rs",
-      "sha256": "5df0c17fa09ce903b4afd7652a1d48bbac1a7cb2e1c959e2b2082b6695363ed3",
+      "sha256": "89bc033adb8492578f21e80db99306b2a3fc971c40874f364d1aa293ead21d6a",
       "models": [
         "QueueLease"
       ]
@@ -1352,14 +1354,14 @@
     },
     {
       "path": "twmq/src/error.rs",
-      "sha256": "6709d52c08a3de142e729300640ea9942f4199f0ea39f513c1abb70adde72170",
+      "sha256": "08f17f0dd6130342df74b80cbc8e3b262c1acce69978d354d120cb52f46b4e6c",
       "models": [
         "QueueLease"
       ]
     },
     {
       "path": "twmq/src/hooks.rs",
-      "sha256": "a90a0cc2cbc7a61b4746a5424ee3fa4ba2591665ee781cab388d8fe2d893534a",
+      "sha256": "026d40cd0e3e5960100f11958cebbde75ce52cc50a89c3a1ebd1f1baa44489ca",
       "models": [
         "QueueLease"
       ]
@@ -1671,6 +1673,13 @@
     {
       "path": "twmq/tests/redis/multilane_batch_pop.rs",
       "sha256": "085001a38507e9a7b074e6f165785b2b2029907faff2725b341004614431fa94",
+      "models": [
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "twmq/src/enqueue.rs",
+      "sha256": "97f0a27c1e6c6686b73db348802abafea8da6629058b24af01f28c18199e541d",
       "models": [
         "QueueLease"
       ]

@@ -12,22 +12,23 @@ CONSTANTS Callers, Sessions, MaxLeases, MaxGenerations, MaxCalls,
           ActiveIdempotency, EnableCancel, EnablePrune,
           FaultNoWatch, FaultSharedSession, FaultNilIsSuccess,
           FaultReuseLease, FaultPruneLive, FaultDelayedGuard, FaultPruneRetained,
-          FaultKeepCancellation, RetryFault,
+          FaultKeepCancellation, RetryFault, EnableReset, AdmissionFault,
           FaultHistoricalSuccess
 
 VARIABLES generation, issued, tokenGeneration, leaseLive, activeToken,
           pending, delayed, active, data, meta, dedup,
-          successes, failures, cancel, starts,
+          successes, failures, cancelOwner, starts,
           pc, callToken, callKind, connection,
-          owners, watched, dirty, commits, falseCommit, cancelReborrow
+          owners, watched, dirty, commits, falseCommit, cancelReborrow, lateCancel
 
 vars == <<generation, issued, tokenGeneration, leaseLive, activeToken,
           pending, delayed, active, data, meta, dedup,
-          successes, failures, cancel, starts,
+          successes, failures, cancelOwner, starts,
           pc, callToken, callKind, connection,
-          owners, watched, dirty, commits, falseCommit, cancelReborrow>>
+          owners, watched, dirty, commits, falseCommit, cancelReborrow, lateCancel>>
 Tokens == 1..MaxLeases
 Generations == 1..MaxGenerations
+cancel == cancelOwner # 0
 Kinds == {"ack", "fail", "nack", "delay"}
 Busy == {"watch", "read", "exec"}
 NoSession == "no-session"
@@ -47,7 +48,7 @@ Init ==
     /\ tokenGeneration = [t \in Tokens |-> 0] /\ activeToken = 0
     /\ pending = FALSE /\ delayed = FALSE /\ active = FALSE
     /\ data = FALSE /\ meta = FALSE /\ dedup = FALSE
-    /\ successes = {} /\ failures = {} /\ cancel = FALSE /\ starts = 0
+    /\ successes = {} /\ failures = {} /\ cancelOwner = 0 /\ starts = 0
     /\ pc = [c \in Callers |-> "idle"]
     /\ callToken = [c \in Callers |-> 0]
     /\ callKind = [c \in Callers |-> "ack"]
@@ -55,19 +56,32 @@ Init ==
     /\ owners = [s \in Sessions |-> {}]
     /\ watched = [s \in Sessions |-> {}]
     /\ dirty = [s \in Sessions |-> FALSE]
-    /\ commits = <<>> /\ falseCommit = FALSE /\ cancelReborrow = FALSE
+    /\ commits = <<>> /\ falseCommit = FALSE /\ cancelReborrow = FALSE /\ lateCancel = FALSE
 
-(* Lua push: dedup check plus data/meta and pending/delayed insertion. Old
-   terminal list entries remain when Active idempotency permits ID reuse. *)
+(* The same Lua push admits direct, lane and hook work. Project a committed
+   hook from another queue to a Push of this target ID. Old terminal list
+   entries remain on ID reuse. A fresh push clears an old cancellation.
+   A duplicate stutters. The hook fault overwrites an active target. *)
 Push(delay) ==
-    /\ ~dedup /\ generation < MaxGenerations
+    /\ (~dedup \/ (AdmissionFault = "hook" /\ active))
+    /\ generation < MaxGenerations
+    /\ cancelOwner' = IF AdmissionFault = "inherit" THEN cancelOwner ELSE 0
     /\ generation' = generation + 1
     /\ data' = TRUE /\ meta' = TRUE /\ dedup' = TRUE
     /\ pending' = (pending \/ ~delay) /\ delayed' = (delayed \/ delay)
     /\ UNCHANGED <<issued, tokenGeneration, leaseLive, activeToken, active,
-                   successes, failures, cancel, starts, pc, callToken,
+                   successes, failures, starts, pc, callToken,
                    callKind, connection, owners, watched, dirty, commits,
-                   falseCommit, cancelReborrow>>
+                   falseCommit, cancelReborrow, lateCancel>>
+
+(* Per-ID projection. Bulk reset requires every job in the queue to be idle. *)
+ResetDedup ==
+    /\ EnableReset /\ dedup /\ (~Live \/ AdmissionFault = "reset")
+    /\ dedup' = FALSE
+    /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
+                   pending, delayed, active, data, meta, successes, failures,
+                   cancelOwner, starts, pc, callToken, callKind, connection,
+                   owners, watched, dirty, commits, falseCommit, cancelReborrow, lateCancel>>
 
 (* TTL expiry is visible to WATCH even before pop's cleanup sees the job. *)
 Expire(t) ==
@@ -76,8 +90,8 @@ Expire(t) ==
     /\ dirty' = [s \in Sessions |-> dirty[s] \/ t \in watched[s]]
     /\ UNCHANGED <<generation, issued, tokenGeneration, activeToken, pending,
                    delayed, active, data, meta, dedup, successes, failures,
-                   cancel, starts, pc, callToken, callKind, connection,
-                   owners, watched, commits, falseCommit, cancelReborrow>>
+                   cancelOwner, starts, pc, callToken, callKind, connection,
+                   owners, watched, commits, falseCommit, cancelReborrow, lateCancel>>
 
 (* One-ID projection of the single pop Lua script, in source order:
    reap -> pending cancellation -> due delay -> optional borrow. No action
@@ -88,10 +102,11 @@ Poll(borrow, due) ==
         a == active /\ ~expired
         p == pending \/ expired
         settle == cancel /\ ~a
-        won == IF FaultHistoricalSuccess
-               THEN successes # {}
-               ELSE successes # {} /\ ~(p \/ delayed)
-        kill == settle /\ ~won
+        runnable == p \/ delayed
+        kill == /\ settle
+                /\ IF FaultHistoricalSuccess THEN successes = {}
+                   ELSE IF AdmissionFault = "late" THEN runnable \/ successes = {}
+                   ELSE runnable
         p2 == (p /\ ~kill) \/ (delayed /\ due /\ ~kill)
         d2 == delayed /\ ~due /\ ~kill
         take == borrow /\ p2 /\ data
@@ -107,9 +122,9 @@ Poll(borrow, due) ==
        /\ tokenGeneration' = IF take THEN [tokenGeneration EXCEPT ![t] = generation]
                               ELSE tokenGeneration
        /\ failures' = IF kill THEN failures \cup {generation} ELSE failures
-       /\ cancel' = (cancel /\ ~settle)
-       /\ cancelReborrow' = (cancelReborrow \/
-             (settle /\ p2 /\ generation \notin successes))
+       /\ cancelOwner' = IF settle THEN 0 ELSE cancelOwner
+       /\ cancelReborrow' = (cancelReborrow \/ (settle /\ (p2 \/ d2)))
+       /\ lateCancel' = (lateCancel \/ (kill /\ ~runnable))
        /\ dirty' = IF take THEN [s \in Sessions |-> dirty[s] \/ LeaseKey(t) \in watched[s]]
                     ELSE dirty
        /\ UNCHANGED <<generation, data, meta, dedup, successes, starts,
@@ -122,11 +137,11 @@ Cancel ==
     /\ EnableCancel /\ Live
     /\ pending' = FALSE /\ delayed' = FALSE
     /\ failures' = IF pending \/ delayed THEN failures \cup {generation} ELSE failures
-    /\ cancel' = (cancel \/ active)
+    /\ cancelOwner' = IF active THEN generation ELSE cancelOwner
     /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
                    active, data, meta, dedup, successes, starts, pc, callToken,
                    callKind, connection, owners, watched, dirty, commits,
-                   falseCommit, cancelReborrow>>
+                   falseCommit, cancelReborrow, lateCancel>>
 
 (* Completion can hold an arbitrarily old borrowed job, or duplicate a call
    for the same token. Exclusive connection checkout is modeled separately
@@ -142,8 +157,8 @@ Begin(c,t,k,s) ==
     /\ owners' = [owners EXCEPT ![s] = @ \cup {c}]
     /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
                    pending, delayed, active, data, meta, dedup, successes,
-                   failures, cancel, watched, dirty, commits,
-                   falseCommit, cancelReborrow>>
+                   failures, cancelOwner, watched, dirty, commits,
+                   falseCommit, cancelReborrow, lateCancel>>
 
 Watch(c) ==
     LET s == connection[c] IN
@@ -153,8 +168,8 @@ Watch(c) ==
     /\ pc' = [pc EXCEPT ![c] = "read"]
     /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
                    pending, delayed, active, data, meta, dedup, successes,
-                   failures, cancel, starts, callToken, callKind, connection,
-                   owners, dirty, commits, falseCommit, cancelReborrow>>
+                   failures, cancelOwner, starts, callToken, callKind, connection,
+                   owners, dirty, commits, falseCommit, cancelReborrow, lateCancel>>
 
 Read(c) ==
     LET s == connection[c] IN
@@ -168,8 +183,8 @@ Read(c) ==
             /\ dirty' = [dirty EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
                    pending, delayed, active, data, meta, dedup, successes,
-                   failures, cancel, starts, callToken, callKind, connection,
-                   commits, falseCommit, cancelReborrow>>
+                   failures, cancelOwner, starts, callToken, callKind, connection,
+                   commits, falseCommit, cancelReborrow, lateCancel>>
 
 (* A nil EXEC executes no command. Correct code retries WATCH/EXISTS; old
    unit-valued decoding could treat it as committed and run post-completion. *)
@@ -183,8 +198,8 @@ ExecAbort(c) ==
     /\ falseCommit' = (falseCommit \/ FaultNilIsSuccess)
     /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
                    pending, delayed, active, data, meta, dedup, successes,
-                   failures, cancel, starts, callToken, callKind, connection,
-                   commits, cancelReborrow>>
+                   failures, cancelOwner, starts, callToken, callKind, connection,
+                   commits, cancelReborrow, lateCancel>>
 
 (* Only Redis WATCH decides whether EXEC runs. Valid(t) is recorded in a
    ghost audit event, NOT used as a guard: a missing fence has real bad paths. *)
@@ -206,9 +221,9 @@ ExecCommit(c) ==
        /\ owners' = DropOwner(c,s)
        /\ watched' = ClearWatch(s)
        /\ dirty' = Invalidate(LeaseKey(t),s)
-       /\ UNCHANGED <<generation, issued, tokenGeneration, data, meta, cancel,
+       /\ UNCHANGED <<generation, issued, tokenGeneration, data, meta, cancelOwner,
                       starts, callToken, callKind, connection, falseCommit,
-                      cancelReborrow>>
+                      cancelReborrow, lateCancel>>
 
 (* A hook-free retry can run with no WATCH session. The lease key,
    active membership and caller token are checked inside one Redis
@@ -231,8 +246,8 @@ DirectRetry(c,t,k) ==
     /\ dirty' = IF RetryFault = "watch" THEN dirty
                 ELSE Invalidate(LeaseKey(t), NoSession)
     /\ UNCHANGED <<generation, issued, tokenGeneration, data, meta, dedup,
-                   successes, failures, cancel, pc, owners, watched, falseCommit,
-                   cancelReborrow>>
+                   successes, failures, cancelOwner, pc, owners, watched, falseCommit,
+                   cancelReborrow, lateCancel>>
 
 (* Cancelled completion future/transport failure: its exclusive physical
    connection is dropped, not returned with WATCH state. No RPC effect model. *)
@@ -246,8 +261,8 @@ DropConnection(c) ==
                 THEN [dirty EXCEPT ![s] = FALSE] ELSE dirty
     /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
                    pending, delayed, active, data, meta, dedup, successes,
-                   failures, cancel, starts, callToken, callKind, connection,
-                   commits, falseCommit, cancelReborrow>>
+                   failures, cancelOwner, starts, callToken, callKind, connection,
+                   commits, falseCommit, cancelReborrow, lateCancel>>
 
 (* Historical sets contain ghost admission generations, so two physical list
    entries with the same ID are distinct elements here. Runtime checks only
@@ -266,16 +281,16 @@ Prune(g) ==
        /\ data' = (data /\ protected)
        /\ meta' = (meta /\ protected)
        /\ dedup' = (dedup /\ protected)
-       /\ cancel' = (cancel /\ (protected \/ FaultKeepCancellation))
+       /\ cancelOwner' = IF protected \/ FaultKeepCancellation THEN cancelOwner ELSE 0
        /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
                       pending, delayed, active, starts, pc, callToken,
                       callKind, connection, owners, watched, dirty, commits,
-                      falseCommit, cancelReborrow>>
+                      falseCommit, cancelReborrow, lateCancel>>
 
 Next == \/ \E delay \in BOOLEAN : Push(delay)
         \/ \E t \in Tokens : Expire(t)
         \/ \E b,d \in BOOLEAN : Poll(b,d)
-        \/ Cancel
+        \/ Cancel \/ ResetDedup
         \/ \E c \in Callers, t \in Tokens, k \in Kinds, s \in Sessions : Begin(c,t,k,s)
         \/ \E c \in Callers : Watch(c) \/ Read(c) \/ ExecAbort(c) \/ ExecCommit(c) \/ DropConnection(c)
         \/ \E c \in Callers, t \in Tokens, k \in {"nack","delay"} : DirectRetry(c,t,k)
@@ -285,7 +300,8 @@ Spec == Init /\ [][Next]_vars
 TypeOK == /\ generation \in 0..MaxGenerations /\ issued \subseteq Tokens
           /\ leaseLive \subseteq Tokens /\ activeToken \in 0..MaxLeases
           /\ tokenGeneration \in [Tokens -> 0..MaxGenerations]
-          /\ <<pending,delayed,active,data,meta,dedup,cancel,falseCommit,cancelReborrow>> \in [1..9 -> BOOLEAN]
+          /\ cancelOwner \in 0..generation
+          /\ <<pending,delayed,active,data,meta,dedup,falseCommit,cancelReborrow,lateCancel>> \in [1..9 -> BOOLEAN]
           /\ successes \subseteq Generations /\ failures \subseteq Generations
           /\ starts \in 0..MaxCalls
           /\ pc \in [Callers -> (Busy \cup {"idle"})]
@@ -306,6 +322,12 @@ RetainedHistoryIntegrity == successes \cup failures # {} => data /\ meta
 ExclusiveLiveIndex == Cardinality({x \in {"p","d","a"} :
                           (x="p" /\ pending) \/ (x="d" /\ delayed) \/ (x="a" /\ active)}) <= 1
 CancellationNoReborrow == ~cancelReborrow
+CancellationScoped == cancel => cancelOwner = generation /\ data /\ meta
+CancellationOnce == ~lateCancel
+
+(* The witness disables pruning and active-only dedup. A second generation
+   after failure therefore requires a deliberate administrative release. *)
+NoResetReuse == ~(generation = 2 /\ 1 \in failures /\ active)
 
 Direct(c) == connection[c] = NoSession /\ callToken[c] # 0
 NoDirectDelay == ~(delayed /\ \E c \in Callers : Direct(c) /\ callKind[c] = "delay")

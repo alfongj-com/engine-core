@@ -715,7 +715,6 @@ async fn repeated_first_and_last_retries_keep_their_position_with_competing_jobs
                     .zadd(q.lane_delayed_zset_name("lane"), "retry", 0)
                     .await
                     .unwrap();
-                let _: usize = conn.zadd(q.lanes_zset_name(), "lane", 0).await.unwrap();
             }
             let mut pair = q.pop_batch_jobs(2).await.unwrap();
             assert_eq!(pair.len(), 2);
@@ -730,4 +729,143 @@ async fn repeated_first_and_last_retries_keep_their_position_with_competing_jobs
         assert_eq!(q.count(JobStatus::Success, None).await.unwrap(), 9);
         cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn deferred_cancellation_cannot_follow_an_id_to_another_lane() {
+    for success in [true, false] {
+        let q = queue().await;
+        q.push_to_lane("old", JobOptions::new(1).with_id("same"))
+            .await
+            .unwrap();
+        let (_, old) = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        q.cancel_job("same").await.unwrap();
+        q.push_to_lane("other", JobOptions::new(2).with_id("same"))
+            .await
+            .unwrap();
+        let mut conn = q.redis.clone();
+        assert!(
+            conn.sismember::<_, _, bool>(q.pending_cancellation_set_name(), "same")
+                .await
+                .unwrap()
+        );
+        let result = if success {
+            Ok(1)
+        } else {
+            Err(JobError::Fail(crate::lease_tests::TestError))
+        };
+        q.complete_job(&old, result).await.unwrap();
+
+        let delayed = JobOptions::new(3)
+            .with_id("same")
+            .with_delay(crate::job::DelayOptions {
+                delay: Duration::from_secs(600),
+                position: RequeuePosition::Last,
+            });
+        q.push_to_lane("other", delayed).await.unwrap();
+        assert!(q.pop_batch_jobs(1).await.unwrap().is_empty());
+        assert_eq!(
+            q.count(JobStatus::Delayed, None).await.unwrap(),
+            1,
+            "old cancellation swallowed new work"
+        );
+        let pending = q.get_job("same").await.unwrap().unwrap();
+        assert_eq!(
+            (
+                pending.data,
+                pending.attempts,
+                pending.processed_at,
+                pending.finished_at
+            ),
+            (3, 0, None, None)
+        );
+        let _: usize = conn
+            .zadd(q.lane_delayed_zset_name("other"), "same", 0)
+            .await
+            .unwrap();
+        let (lane, current) = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        assert_eq!(lane, "other");
+        assert_eq!(*current.data(), 3);
+        q.complete_job(&current, Ok(3)).await.unwrap();
+        cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn cancel_sweep_cannot_replace_other_lane_failures() {
+    use crate::lease_tests::TestError;
+    for retry in [false, true] {
+        let q = queue().await;
+        let mut conn = q.redis.clone();
+        q.push_to_lane("first", JobOptions::new(1).with_id("same"))
+            .await
+            .unwrap();
+        let (_, old) = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        q.complete_job(&old, Err(JobError::Fail(TestError)))
+            .await
+            .unwrap();
+        q.push_to_lane("next", JobOptions::new(2).with_id("same"))
+            .await
+            .unwrap();
+        let (_, job) = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        q.cancel_job("same").await.unwrap();
+        let error = if retry {
+            JobError::Nack {
+                error: TestError,
+                delay: None,
+                position: RequeuePosition::Last,
+            }
+        } else {
+            JobError::Fail(TestError)
+        };
+        q.complete_job(&job, Err(error)).await.unwrap();
+        let meta = q.job_meta_hash_name("same");
+        if !retry {
+            let _: usize = conn.hset(&meta, "finished_at", 1).await.unwrap();
+        }
+        assert!(q.pop_batch_jobs(1).await.unwrap().is_empty());
+        if !retry {
+            assert_eq!(
+                conn.hget::<_, _, u64>(&meta, "finished_at").await.unwrap(),
+                1
+            );
+        }
+        assert_eq!(q.count(JobStatus::Failed, None).await.unwrap(), 2);
+        assert!(
+            !conn
+                .sismember::<_, _, bool>(q.pending_cancellation_set_name(), "same")
+                .await
+                .unwrap()
+        );
+        cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn malformed_lane_index_cannot_reserve_an_id() {
+    let q = queue().await;
+    let mut conn = q.redis.clone();
+    let _: () = conn.set(q.lanes_zset_name(), "bad").await.unwrap();
+    assert!(
+        q.push_to_lane("a", JobOptions::new(1).with_id("next"))
+            .await
+            .is_err()
+    );
+    let _: usize = conn.del(q.lanes_zset_name()).await.unwrap();
+    assert!(q.get_job("next").await.unwrap().is_none());
+    assert!(
+        !conn
+            .sismember::<_, _, bool>(q.dedupe_set_name(), "next")
+            .await
+            .unwrap()
+    );
+    q.push_to_lane("b", JobOptions::new(2).with_id("next"))
+        .await
+        .unwrap();
+    let (lane, job) = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    assert_eq!((lane.as_str(), *job.data()), ("b", 2));
+    cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
 }

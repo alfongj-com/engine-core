@@ -17,7 +17,7 @@ use engine_core::{
 };
 use engine_executors::{
     eoa::authorization_cache::EoaAuthorizationCache,
-    external_bundler::send::ExternalBundlerSendJobData,
+    external_bundler::send::{ExternalBundlerSendError, ExternalBundlerSendJobData},
     solana_executor::rpc_cache::{SolanaRpcCache, SolanaRpcUrls},
 };
 use serde_json::json;
@@ -28,7 +28,7 @@ use thirdweb_engine::{
 };
 use twmq::{
     DurableExecution,
-    job::{BorrowedJob, JobError, JobStatus},
+    job::{BorrowedJob, JobError, JobStatus, RequeuePosition},
     redis::AsyncCommands,
 };
 
@@ -426,8 +426,14 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
         "test-lease".into(),
     );
     assert!(
-        matches!(queue.handler.process(&legacy).await, Err(JobError::Fail(_))),
-        "legacy jobs without replay identity must stop before reaching the unavailable RPC"
+        matches!(queue.handler.process(&legacy).await,
+            Err(JobError::Nack {
+                error: ExternalBundlerSendError::InternalError { ref message },
+                delay: Some(delay),
+                position: RequeuePosition::Last,
+            }) if message.contains("Missing persisted UserOperation nonce")
+                  && delay == Duration::from_secs(3600)),
+        "missing replay identity must park the job before RPC without implying an on-chain failure"
     );
     for path in [
         "/v1/admin/queue/external_bundler_send/empty-idempotency-set",
@@ -498,18 +504,30 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
     );
     // No journal is installed in this authorization fixture. The HTTP path
     // must retain tracking; clean up the generic queue fixture explicitly.
-    queue.cancel_job("protected-job").await.unwrap();
-    registry.remove_transaction("protected-job").await.unwrap();
-    assert!(
-        http.post(format!(
-            "{base_url}/v1/admin/queue/external_bundler_send/empty-idempotency-set"
-        ))
+    let reset_url =
+        format!("{base_url}/v1/admin/queue/external_bundler_send/empty-idempotency-set");
+    let busy = http
+        .post(&reset_url)
         .header("x-diagnostic-access-password", "test-admin-password")
         .send()
         .await
-        .unwrap()
-        .status()
-        .is_success()
+        .unwrap();
+    assert_eq!(busy.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        conn.sismember::<_, _, bool>(&dedupe, "protected-job")
+            .await
+            .unwrap()
+    );
+    queue.cancel_job("protected-job").await.unwrap();
+    registry.remove_transaction("protected-job").await.unwrap();
+    assert!(
+        http.post(&reset_url)
+            .header("x-diagnostic-access-password", "test-admin-password")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
     );
     assert!(
         !conn

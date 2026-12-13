@@ -961,3 +961,378 @@ async fn expired_drain_owner_cannot_requeue_a_successors_work() {
     assert_eq!(queue.count(JobStatus::Success).await.unwrap(), 0);
     cleanup(&mut conn, &format!("twmq:{name}")).await;
 }
+
+struct Producer(Arc<Queue<Handler>>);
+
+impl DurableExecution for Producer {
+    type JobData = u64;
+    type Output = u64;
+    type ErrorData = TestError;
+
+    async fn process(&self, job: &BorrowedJob<u64>) -> JobResult<u64, TestError> {
+        Ok(*job.data())
+    }
+
+    async fn on_success(
+        &self,
+        source: &BorrowedJob<u64>,
+        _: SuccessHookData<'_, u64>,
+        tx: &mut TransactionContext<'_>,
+    ) {
+        let mut next = self.0.clone().job(*source.data()).with_id("destination");
+        if source.data().is_multiple_of(2) {
+            next = next.with_delay(crate::job::DelayOptions {
+                delay: Duration::from_secs(600),
+                position: RequeuePosition::First,
+            });
+        }
+        tx.queue_job(next).unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn hook_and_direct_admission_share_one_immutable_target_job() {
+    for mode in [IdempotencyMode::Permanent, IdempotencyMode::Active] {
+        let mut target = queue().await;
+        Arc::get_mut(&mut target).unwrap().options.idempotency_mode = mode.clone();
+        let name = format!("producer:{}", nanoid::nanoid!());
+        let producer = Arc::new(
+            Queue::new(&redis_url(), &name, None, Producer(target.clone()))
+                .await
+                .unwrap(),
+        );
+        for i in 1..=35 {
+            producer.push(JobOptions::new(i)).await.unwrap();
+        }
+        let mut jobs = producer.pop_batch_jobs(35).await.unwrap();
+        assert_eq!(jobs.len(), 35);
+        let after = jobs.pop().unwrap();
+        let during = jobs.pop().unwrap();
+        let stale = jobs.pop().unwrap();
+
+        // A rejected producer lease must not have a target effect.
+        let mut conn = producer.redis.clone();
+        let _: () = conn
+            .del(producer.lease_key_name(stale.id(), &stale.lease_token))
+            .await
+            .unwrap();
+        producer.complete_job(&stale, Ok(0)).await.unwrap();
+        assert!(target.get_job("destination").await.unwrap().is_none());
+
+        // Competing delayed and immediate hooks, plus a direct submission.
+        let (direct, hooks) = tokio::join!(
+            target.push(JobOptions::new(0).with_id("destination")),
+            futures::future::join_all(
+                jobs.iter()
+                    .map(|job| producer.complete_job(job, Ok(*job.data())))
+            )
+        );
+        direct.unwrap();
+        for r in hooks {
+            r.unwrap();
+        }
+        assert_eq!(
+            producer.count(JobStatus::Success).await.unwrap(),
+            jobs.len()
+        );
+        let winner = target.get_job("destination").await.unwrap().unwrap().data;
+        let pending = target.count(JobStatus::Pending).await.unwrap();
+        let delayed = target.count(JobStatus::Delayed).await.unwrap();
+        assert_eq!(pending + delayed, 1);
+        assert_eq!(delayed == 1, winner != 0 && winner.is_multiple_of(2));
+        if delayed == 1 {
+            let _: usize = conn
+                .zadd(target.delayed_zset_name(), "destination", 0)
+                .await
+                .unwrap();
+        }
+
+        let borrowed = target.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        assert_eq!(*borrowed.data(), winner);
+        producer
+            .complete_job(&during, Ok(*during.data()))
+            .await
+            .unwrap();
+        let still = target.get_job("destination").await.unwrap().unwrap();
+        assert_eq!((still.data, still.attempts), (winner, 1));
+        assert_eq!(target.count(JobStatus::Pending).await.unwrap(), 0);
+        assert_eq!(target.count(JobStatus::Delayed).await.unwrap(), 0);
+        assert_eq!(target.count(JobStatus::Active).await.unwrap(), 1);
+        target.complete_job(&borrowed, Ok(winner)).await.unwrap();
+
+        // A terminal target is reusable only under active deduplication.
+        producer
+            .complete_job(&after, Ok(*after.data()))
+            .await
+            .unwrap();
+        let next = target.get_job("destination").await.unwrap().unwrap();
+        if mode == IdempotencyMode::Active {
+            assert_eq!(next.data, *after.data());
+            assert_eq!(
+                (next.processed_at, next.finished_at, next.attempts),
+                (None, None, 0)
+            );
+            assert_eq!(target.count(JobStatus::Pending).await.unwrap(), 1);
+        } else {
+            assert_eq!(next.data, winner);
+            assert!(next.finished_at.is_some());
+            assert!(target.pop_batch_jobs(1).await.unwrap().is_empty());
+        }
+        cleanup(&mut conn, &format!("twmq:{name}")).await;
+        cleanup(&mut conn, &format!("twmq:{}", target.name())).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn deferred_cancellation_cannot_follow_an_id_to_its_next_use() {
+    for success in [true, false] {
+        let q = queue().await;
+        q.push(JobOptions::new(1).with_id("same")).await.unwrap();
+        let old = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        q.cancel_job("same").await.unwrap();
+        // A duplicate against the live job may not clear its cancellation.
+        q.push(JobOptions::new(2).with_id("same")).await.unwrap();
+        let mut conn = q.redis.clone();
+        assert!(
+            conn.sismember::<_, _, bool>(q.pending_cancellation_set_name(), "same")
+                .await
+                .unwrap()
+        );
+        assert_eq!(q.get_job("same").await.unwrap().unwrap().data, 1);
+        let result = if success {
+            Ok(1)
+        } else {
+            Err(JobError::Fail(TestError))
+        };
+        q.complete_job(&old, result).await.unwrap();
+
+        // A new admission can win the race against the cancellation sweep.
+        q.push(JobOptions::new(3).with_id("same")).await.unwrap();
+        let next = q.pop_batch_jobs(1).await.unwrap();
+        assert_eq!(next.len(), 1, "old cancellation swallowed new work");
+        let current = &next[0];
+        assert_eq!((*current.data(), current.attempts()), (3, 1));
+        assert!(
+            q.get_job("same")
+                .await
+                .unwrap()
+                .unwrap()
+                .finished_at
+                .is_none()
+        );
+        q.complete_job(current, Ok(3)).await.unwrap();
+        cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn cancel_sweep_cannot_replace_terminal_failures() {
+    for retry in [false, true] {
+        let q = queue().await;
+        let mut conn = q.redis.clone();
+        // Leave a prior generation's failed entry under the same ID.
+        q.push(JobOptions::new(1).with_id("same")).await.unwrap();
+        let old = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        q.complete_job(&old, Err(JobError::Fail(TestError)))
+            .await
+            .unwrap();
+        q.push(JobOptions::new(2).with_id("same")).await.unwrap();
+        let job = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        q.cancel_job("same").await.unwrap();
+        let error = if retry {
+            JobError::Nack {
+                error: TestError,
+                delay: None,
+                position: RequeuePosition::Last,
+            }
+        } else {
+            JobError::Fail(TestError)
+        };
+        q.complete_job(&job, Err(error)).await.unwrap();
+        let meta = q.job_meta_hash_name("same");
+        if !retry {
+            // Distinguish the terminal handler's write from a second one.
+            let _: usize = conn.hset(&meta, "finished_at", 1).await.unwrap();
+        }
+        assert!(q.pop_batch_jobs(1).await.unwrap().is_empty());
+        if !retry {
+            assert_eq!(
+                conn.hget::<_, _, u64>(&meta, "finished_at").await.unwrap(),
+                1
+            );
+        }
+        assert_eq!(q.count(JobStatus::Failed).await.unwrap(), 2);
+        assert!(
+            !conn
+                .sismember::<_, _, bool>(q.pending_cancellation_set_name(), "same")
+                .await
+                .unwrap()
+        );
+        cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn dedup_reset_cannot_weaken_a_live_admission() {
+    let mut q = queue().await;
+    Arc::get_mut(&mut q).unwrap().options.idempotency_mode = IdempotencyMode::Permanent;
+    let mut conn = q.redis.clone();
+    let id = "live";
+    q.push(JobOptions::new(1).with_id(id)).await.unwrap();
+
+    async fn protected(q: &Arc<Queue<Handler>>, id: &str) {
+        assert!(q.remove_from_dedupe_set(id).await.is_err());
+        assert!(q.empty_dedupe_set().await.is_err());
+        q.push(JobOptions::new(99).with_id(id)).await.unwrap();
+        assert_eq!(q.get_job(id).await.unwrap().unwrap().data, 1);
+        assert_eq!(
+            q.count(JobStatus::Pending).await.unwrap()
+                + q.count(JobStatus::Delayed).await.unwrap()
+                + q.count(JobStatus::Active).await.unwrap(),
+            1
+        );
+    }
+
+    protected(&q, id).await;
+    let job = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    protected(&q, id).await;
+    q.complete_job(
+        &job,
+        Err(JobError::Nack {
+            error: TestError,
+            delay: Some(Duration::from_secs(600)),
+            position: RequeuePosition::First,
+        }),
+    )
+    .await
+    .unwrap();
+    protected(&q, id).await;
+    let _: usize = conn.zadd(q.delayed_zset_name(), id, 0).await.unwrap();
+    let job = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    q.complete_job(&job, Ok(1)).await.unwrap();
+
+    // A targeted release of terminal history need not stop other work.
+    q.push(JobOptions::new(2).with_id("other")).await.unwrap();
+    assert!(q.empty_dedupe_set().await.is_err());
+    assert!(
+        conn.sismember::<_, _, bool>(q.dedupe_set_name(), id)
+            .await
+            .unwrap()
+    );
+    q.remove_from_dedupe_set(id).await.unwrap();
+    q.push(JobOptions::new(3).with_id(id)).await.unwrap();
+    assert_eq!(q.count(JobStatus::Pending).await.unwrap(), 2);
+    for job in q.pop_batch_jobs(2).await.unwrap() {
+        q.complete_job(&job, Ok(*job.data())).await.unwrap();
+    }
+    q.empty_dedupe_set().await.unwrap();
+    assert_eq!(
+        conn.scard::<_, usize>(q.dedupe_set_name()).await.unwrap(),
+        0
+    );
+    cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn dedup_reset_and_first_push_have_a_serial_outcome() {
+    let q = queue().await;
+    let mut conn = q.redis.clone();
+    for i in 0..32u64 {
+        let id = i.to_string();
+        let (first, _) = tokio::join!(q.push(JobOptions::new(i).with_id(&id)), async {
+            if i % 2 == 0 {
+                q.remove_from_dedupe_set(&id).await
+            } else {
+                q.empty_dedupe_set().await
+            }
+        });
+        first.unwrap();
+        q.push(JobOptions::new(100).with_id(&id)).await.unwrap();
+        let mut jobs = q.pop_batch_jobs(2).await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        let job = jobs.pop().unwrap();
+        assert_eq!(*job.data(), i);
+        q.complete_job(&job, Ok(i)).await.unwrap();
+    }
+    cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn malformed_enqueue_keys_leave_no_partial_admission() {
+    let q = queue().await;
+    let mut conn = q.redis.clone();
+    let meta = q.job_meta_hash_name("new");
+    let keys = [
+        q.pending_cancellation_set_name(),
+        q.delayed_zset_name(),
+        q.pending_list_name(),
+        q.job_data_hash_name(),
+        meta.clone(),
+        q.dedupe_set_name(),
+    ];
+    for corrupt in &keys {
+        let _: () = conn.set(corrupt, "bad-key").await.unwrap();
+        assert!(
+            q.push(JobOptions::new(42).with_id("new")).await.is_err(),
+            "{corrupt}"
+        );
+        assert_eq!(conn.get::<_, String>(corrupt).await.unwrap(), "bad-key");
+        let _: usize = conn.del(corrupt).await.unwrap();
+        assert_eq!(
+            conn.exists::<_, usize>(&keys[..]).await.unwrap(),
+            0,
+            "{corrupt}"
+        );
+    }
+
+    // Even an out-of-band loss of dedup must not overwrite a borrowed job.
+    q.push(JobOptions::new(1).with_id("new")).await.unwrap();
+    let job = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    let _: usize = conn.del(q.dedupe_set_name()).await.unwrap();
+    assert!(q.push(JobOptions::new(2).with_id("new")).await.is_err());
+    assert_eq!(q.get_job("new").await.unwrap().unwrap().data, 1);
+    assert_eq!(q.count(JobStatus::Pending).await.unwrap(), 0);
+    assert_eq!(
+        conn.hget::<_, _, String>(&meta, "lease_token")
+            .await
+            .unwrap(),
+        job.lease_token
+    );
+    cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn delayed_hook_keeps_its_original_payload_and_deadline() {
+    let q = queue().await;
+    let mut conn = q.redis.clone();
+    let mut commands = redis::pipe();
+    commands.atomic();
+    let mut tx = TransactionContext::borrowed(&mut commands, "source");
+    let job = q
+        .clone()
+        .job(1)
+        .with_id("next")
+        .with_delay(crate::job::DelayOptions {
+            delay: Duration::from_secs(600),
+            position: RequeuePosition::First,
+        });
+    tx.queue_job(job)
+        .unwrap()
+        .queue_job(q.clone().job(2).with_id("next"))
+        .unwrap();
+    commands.query_async::<()>(&mut conn).await.unwrap();
+    let next = q.get_job("next").await.unwrap().unwrap();
+    assert_eq!((next.data, next.attempts), (1, 0));
+    let deadline: u64 = conn.zscore(q.delayed_zset_name(), "next").await.unwrap();
+    assert_eq!(deadline, next.created_at + 600);
+    assert_eq!(q.count(JobStatus::Pending).await.unwrap(), 0);
+    assert!(q.pop_batch_jobs(1).await.unwrap().is_empty());
+    cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
+}

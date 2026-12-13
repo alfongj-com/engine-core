@@ -21,56 +21,6 @@ use crate::{
     shutdown::WorkerHandle,
 };
 
-static MULTILANE_PUSH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
-        r#"
-        local queue_id = ARGV[1]
-        local lane_id = ARGV[2]
-        local job_id = ARGV[3]
-        local job_data = ARGV[4]
-        local now = ARGV[5]
-        local delay = ARGV[6]
-        local reentry_position = ARGV[7]  -- "first" or "last"
-
-        local lanes_zset_name = KEYS[1]
-        local lane_delayed_zset_name = KEYS[2]
-        local lane_pending_list_name = KEYS[3]
-        local job_data_hash_name = KEYS[4]
-        local job_meta_hash_name = KEYS[5]
-        local dedupe_set_name = KEYS[6]
-
-        -- Check if job already exists in any queue
-        if redis.call('SISMEMBER', dedupe_set_name, job_id) == 1 then
-            -- Job with this ID already exists, skip
-            return { 0, job_id }
-        end
-
-        -- Store job data
-        redis.call('HSET', job_data_hash_name, job_id, job_data)
-
-        -- Add to deduplication set
-        redis.call('SADD', dedupe_set_name, job_id)
-
-        -- Add lane to lanes zset if not exists (score 0 means never processed)
-        redis.call('ZADD', lanes_zset_name, 'NX', 0, lane_id)
-
-        -- Store job metadata and add to appropriate queue based on delay
-        local delay_num = tonumber(delay)
-        if delay_num > 0 then
-            local process_at = now + delay_num
-            redis.call('HSET', job_meta_hash_name, 'created_at', now, 'attempts', 0, 'lane_id', lane_id, 'reentry_position', reentry_position)
-            redis.call('ZADD', lane_delayed_zset_name, process_at, job_id)
-        else
-            redis.call('HSET', job_meta_hash_name, 'created_at', now, 'attempts', 0, 'lane_id', lane_id)
-            -- Non-delayed job always goes to end of pending
-            redis.call('RPUSH', lane_pending_list_name, job_id)
-        end
-
-        return { 1, job_id }
-        "#,
-    )
-});
-
 static MULTILANE_COUNT_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
         r#"
@@ -169,7 +119,6 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local job_data_hash_name = KEYS[2]
         local pending_cancellation_set = KEYS[3]
         local failed_list_name = KEYS[4]
-        local success_list_name = KEYS[5]
 
         local result_jobs = {}
         local timed_out_jobs = {}
@@ -279,23 +228,19 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
                 if redis.call('HEXISTS', lane_active_hash, job_id) == 1 then
                     -- Still processing, keep in cancellation set
                 else
-                    -- Job finished processing, check outcome
                     local lane_pending_list = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':pending'
                     local lane_delayed_zset = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':delayed'
                     local is_delayed = redis.call('ZSCORE', lane_delayed_zset, job_id) ~= false
                     local is_pending = redis.call('LPOS', lane_pending_list, job_id) ~= false
-                    -- Historical success entries must not defeat cancellation
-                    -- of a reused ID that is now recovered or delayed.
-                    if not is_pending and not is_delayed and redis.call('LPOS', success_list_name, job_id) then
-                        -- Current work already completed; leave history intact.
-                    else
+                    -- Only retry or timeout recovery leaves runnable work.
+                    -- A terminal owner already ran its success or failure hook.
+                    if is_pending or is_delayed then
                         if is_pending then
                             redis.call('LREM', lane_pending_list, 0, job_id)
                         end
                         if is_delayed then
                             redis.call('ZREM', lane_delayed_zset, job_id)
                         end
-                        redis.call('LREM', failed_list_name, 0, job_id)
                         redis.call('LPUSH', failed_list_name, job_id)
                         redis.call('HSET', job_meta_hash, 'finished_at', now)
                         table.insert(cancelled_jobs, {lane_id, job_id})
@@ -321,11 +266,8 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         if batch_size == 0 then
             for i = 1, total_lanes do
                 local lane_id = lanes_with_scores[i * 2 - 1]
-                local last_score = tonumber(lanes_with_scores[i * 2])
-                if last_score ~= now then
-                    cleanup_lane_leases(lane_id)
-                    process_delayed_jobs(lane_id)
-                end
+                cleanup_lane_leases(lane_id)
+                process_delayed_jobs(lane_id)
             end
             return {result_jobs, cancelled_jobs, timed_out_jobs}
         end
@@ -343,14 +285,13 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 
         while jobs_popped < batch_size and remaining_lanes > 0 do
             local lane_id = lanes_with_scores[curr * 2 - 1]
-            local last_score = tonumber(lanes_with_scores[curr * 2])
-
-            -- Only cleanup if not visited this batch (score != now)
-            if last_score ~= now then
+            -- Two polls can share an integer timestamp. Only a visit
+            -- inside this script may suppress the lane's housekeeping.
+            if lanes_with_scores[curr * 2] then
                 cleanup_lane_leases(lane_id)
                 process_delayed_jobs(lane_id)
                 redis.call('ZADD', lanes_zset_name, now, lane_id)
-                lanes_with_scores[curr * 2] = tostring(now)
+                lanes_with_scores[curr * 2] = false
             end
 
             -- Try to pop a job from this lane
@@ -625,47 +566,22 @@ impl<H: DurableExecution> MultilaneQueue<H> {
         lane_id: &str,
         job_options: JobOptions<H::JobData>,
     ) -> Result<Job<H::JobData>, TwmqError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        let job = Job {
-            id: job_options.id.clone(),
-            data: job_options.data,
-            attempts: 0,
-            created_at: now,
-            processed_at: None,
-            finished_at: None,
-        };
-
-        let job_data = serde_json::to_string(&job.data)?;
-
-        let delay = job_options.delay.unwrap_or(DelayOptions {
-            delay: Duration::ZERO,
-            position: RequeuePosition::Last,
-        });
-
-        let delay_secs = delay_to_queue_seconds(delay.delay);
-
-        let _result: (i32, String) = MULTILANE_PUSH_SCRIPT
-            .key(&self.keys.lanes_zset)
-            .key(self.lane_delayed_zset_name(lane_id))
-            .key(self.lane_pending_list_name(lane_id))
-            .key(&self.keys.job_data_hash)
-            .key(self.job_meta_hash_name(&job.id))
-            .key(&self.keys.dedupe_set)
-            .arg(&self.queue_id)
-            .arg(lane_id)
-            .arg(&job_options.id)
-            .arg(&job_data)
-            .arg(now)
-            .arg(delay_secs)
-            .arg(delay.position.as_str())
-            .invoke_async(&mut self.redis.clone())
-            .await?;
-
-        Ok(job)
+        let meta = self.job_meta_hash_name(&job_options.id);
+        let keys: [&str; 6] = [
+            &self.keys.pending_cancellation_set,
+            &self.lane_delayed_zset_name(lane_id),
+            &self.lane_pending_list_name(lane_id),
+            &self.keys.job_data_hash,
+            &meta,
+            &self.keys.dedupe_set,
+        ];
+        crate::enqueue::Prepared::new(job_options)?
+            .push(
+                keys,
+                Some((&self.keys.lanes_zset, lane_id)),
+                &mut self.redis.clone(),
+            )
+            .await
     }
 
     /// Get job by ID (works across all lanes)
@@ -985,7 +901,6 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                 .key(&self.keys.job_data_hash)
                 .key(&self.keys.pending_cancellation_set)
                 .key(&self.keys.failed_list)
-                .key(&self.keys.success_list)
                 .arg(&self.queue_id)
                 .arg(now)
                 .arg(batch_size)
