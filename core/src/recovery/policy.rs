@@ -170,3 +170,11 @@ pub(super) fn recovery_credit(
         at_ms: now,
     })
 }
+
+/// Keep the full request, most recent EVM attempt and terminal witness
+/// inside the remaining page budget, without summing untrusted lengths.
+pub(super) fn charge_status(left: u32, [request, attempt, witness]: [u32; 3]) -> Option<u32> {
+    left.checked_sub(request)?
+        .checked_sub(attempt)?
+        .checked_sub(witness)
+}

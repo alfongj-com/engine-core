@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import http from "node:http"
 import { once } from "node:events"
 import { test } from "node:test"
-import { submitPool } from "./submit-pool.mjs"
+import { readPoolPage, submitPool } from "./submit-pool.mjs"
 
 function row(id, chainId = 31337) {
   return typeof chainId === "number"
@@ -14,10 +14,14 @@ async function fixture(t, handle) {
   const server = http.createServer(async (req, res) => {
     let bytes = ""
     for await (const chunk of req) bytes += chunk
-    const { idempotencyKey: transactionId, chainId } = JSON.parse(bytes)
+    const { idempotencyKey: transactionId, chainId, transactionIds } = JSON.parse(bytes)
     const family = typeof chainId === "number" ? "evm" : "solana"
     assert.equal(req.method, "POST")
     assert.equal(req.headers["x-engine-signing-token"], "test-token")
+    if (transactionIds) {
+      assert.equal(req.url, "/v1/pools/demo/statuses")
+      return handle(res, bytes)
+    }
     assert.equal(req.url, `/v1/pools/demo/${family}`)
     const result = { transactionId, pool: "demo", signerAddress: "assigned",
       chainId: family === "evm" ? "evm:" + chainId : chainId }
@@ -106,4 +110,54 @@ test("bad configuration, duplicate IDs and unsafe integers fail before any I/O",
   }
   assert.deepEqual(await submitPool(config, []), [])
   assert.equal(calls, 0)
+})
+
+test("reads one complete snapshot, including repetitions and unknown IDs", async t => {
+  const source = ["missing", "sol", "evm", "sol"]
+  const config = await fixture(t, (res, body) => {
+    assert.deepEqual(JSON.parse(body).transactionIds, ["missing", "sol", "evm", "sol"])
+    const result = ["missing", "sol", "evm", "sol"].map(transactionId => transactionId === "missing" ? null :
+      { transactionId, pool: "demo", signerAddress: "pinned", state: "terminal", outcome: "success" })
+    res.writeHead(200).end(JSON.stringify({ result }))
+  })
+  const pending = readPoolPage(config, source)
+  source[0] = "changed"
+  const response = await pending
+  assert.deepEqual(response.map(row => row?.transactionId), [undefined, "sol", "evm", "sol"])
+  assert.deepEqual(response[1], response[3])
+})
+
+test("rejects incomplete, mixed, unsafe, or redirected pages and surfaces backpressure", async t => {
+  let calls = 0
+  const config = await fixture(t, (res, body) => {
+    calls++
+    const [transactionId] = JSON.parse(body).transactionIds
+    const row = { transactionId, pool: "demo", signerAddress: "pinned", state: "attempted" }
+    switch (transactionId) {
+      case "tooLarge": return res.writeHead(413).end("{}")
+      case "redirect": return res.writeHead(307, { Location: "/somewhere" }).end()
+      case "busy": return res.writeHead(429, { "Retry-After": "10" }).end("{}")
+      case "short": return res.writeHead(200).end('{"result":[null]}')
+      case "unsafe": row.nonce = 2 ** 53; break
+      case "early": row.outcome = "success"; break
+      case "incomplete": row.state = "terminal"; break
+      case "badState": row.state = "confirmed"; break
+      case "cross": row.pool = "wrong"; break
+      case "wrong": row.transactionId = "different"; break
+      case "reversed": return res.writeHead(200).end(JSON.stringify({ result: [null, row] }))
+      default: assert.fail("Unexpected page request")
+    }
+    res.writeHead(200).end(JSON.stringify({ result: [row, null] }))
+  })
+  for (const bad of [[], ["ok", "noop"], ["ok", "bad/id"], new Array(1), new Array(33).fill("ok")]) {
+    await assert.rejects(readPoolPage(config, bad))
+  }
+  assert.equal(calls, 0)
+  for (const bad of ["short", "unsafe", "early", "incomplete", "badState", "cross", "wrong", "reversed"]) {
+    await assert.rejects(readPoolPage(config, [bad, "missing"]))
+  }
+  await assert.rejects(readPoolPage(config, ["tooLarge"]), { status: 413 })
+  await assert.rejects(readPoolPage(config, ["redirect"]), { status: 307 })
+  await assert.rejects(readPoolPage(config, ["busy"]), { status: 429, retryAfter: "10" })
+  assert.equal(calls, 11)
 })

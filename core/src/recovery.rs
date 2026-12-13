@@ -49,7 +49,7 @@ mod maintenance;
 pub use maintenance::CompactionResult;
 #[path = "recovery/inventory.rs"]
 mod inventory;
-pub use inventory::{ExecutionSnapshot, RebuildRecord};
+pub use inventory::{ExecutionPage, ExecutionSnapshot, MAX_STATUS_IDS, RebuildRecord};
 #[path = "recovery/operations.rs"]
 mod operations;
 #[path = "recovery/preparation_failure.rs"]

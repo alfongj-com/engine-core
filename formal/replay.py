@@ -34,6 +34,9 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/tla/SolanaRecovery.tla", "formal/tla/SolanaRecoveryRounds.cfg",
           "formal/SolanaObservations.tla", "formal/solana-observations.json",
           "executors/src/solana_executor/observations.rs", "executors/src/solana_executor/recovery_tests.rs",
+          "formal/tla/PoolStatusPage.tla", "formal/tla/PoolStatusPage.cfg",
+          "formal/PoolStatusPageObservations.tla", "formal/page-observations.json",
+          "server/src/http/routes/pools/page_observations.rs", "core/src/recovery/policy.rs",
           "formal/tla/PoolStatus.tla", "formal/tla/PoolStatus.cfg", "formal/PoolStatusObservations.tla",
           "formal/pool-status-observations.json", "server/src/http/routes/pools/status_observations.rs",
           "server/src/http/routes/pools/status.rs", "server/src/http/routes/pools.rs",
@@ -323,6 +326,11 @@ def replay_rotation(directory, binary):
 
 
 POOL_STATUS_STATES = 3832
+PAGE_STATES = 6338
+
+
+def check_page_status(rows):
+    return check_projection(rows, "PoolStatusPage", "page-observations.json", 144)
 
 
 def check_pool_status(rows):
@@ -331,15 +339,16 @@ def check_pool_status(rows):
 
 def replay_pool_status(directory, binary):
     count = check_pool_status(observe(directory, "PoolStatus", "PoolStatusObservations", POOL_STATUS_STATES))
+    pages = check_page_status(observe(directory, "PoolStatusPage", "PoolStatusPageObservations", PAGE_STATES))
     os.environ["ENGINE_TLC_STATUS_RESULTS"] = str(directory)
     os.environ.pop("ENGINE_TEST_POOL_REPLIES", None)
     local_redis_tests.run(binary, [
         ["cargo", "test", "--locked", "-p", "thirdweb-engine", "--lib",
          "http::routes::pools::status::observations::projected_replies", "--", "--exact", "--ignored"]
     ])
-    if (directory / "replies").read_text() != str(count):
+    if (directory / "replies").read_text() != f"{count} {pages}":
         raise RuntimeError("Rust did not confirm every public status reply")
-    return count
+    return count, pages
 
 
 def replay_polls(directory, binary):
@@ -505,8 +514,8 @@ def main():
         print(f"{hydrated} EOA request observations and all repaired reads matched Redis", flush=True)
         restarts = replay_rotation(directory, binary)
         print(f"{restarts} restart decisions matched for each family", flush=True)
-        replies = replay_pool_status(directory, binary)
-        print(f"{replies} public pool replies matched through HTTP, Redis and SQLite", flush=True)
+        replies, pages = replay_pool_status(directory, binary)
+        print(f"{replies} pool replies and {pages} pages matched through HTTP, Redis and SQLite", flush=True)
         fences = replay_checkpoints(directory, binary)
         print(f"{fences['edges']} checkpoint edges and {fences['pairs']} races matched", flush=True)
         polls, depth = replay_polls(directory, binary)
@@ -547,6 +556,7 @@ def main():
                              "observations": hydrated, "executions": 269},
                   rotation={"model": "PoolRotation", "states": ROTATION_STATES,
                             "observations": restarts, "executions": restarts * 2},
+                  pages={"model": "PoolStatusPage", "states": PAGE_STATES, "observations": pages},
                   pool_status={"model": "PoolStatus", "states": POOL_STATUS_STATES, "observations": replies},
                   solana={"model": "SolanaRecovery", "config": "SolanaRecoveryRounds",
                           "states": SOLANA_ROUND_STATES, "observations": rounds},

@@ -684,6 +684,18 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn page_cost_is_exact_or_splits() {
+        let left: u32 = kani::any();
+        let [request, attempt, witness]: [u32; 3] = kani::any();
+        let cost = request as u128 + attempt as u128 + witness as u128;
+        let actual = policy::charge_status(left, [request, attempt, witness]);
+        assert!(
+            actual.map(|v| v as u128) == (left as u128).checked_sub(cost),
+            "bounded status page"
+        );
+    }
+
+    #[kani::proof]
     fn journal_groups_never_overflow_their_limits() {
         let rows: usize = kani::any();
         let bytes: usize = kani::any();
@@ -1305,6 +1317,18 @@ mod tests {
         for invalid in [0, 129, usize::MAX] {
             assert_eq!(dispatch::layout(invalid), None);
         }
+    }
+
+    #[test]
+    fn split_only_when_the_complete_record_exceeds_the_remaining_bytes() {
+        let limit = 1_048_576;
+        for split in [[limit, 0, 0], [0, limit, 0], [0, 0, limit], [limit-2, 1, 1]] {
+            assert_eq!(policy::charge_status(limit, split), Some(0));
+            assert_eq!(policy::charge_status(limit-1, split), None);
+            assert_eq!(policy::charge_status(limit+1, split), Some(1));
+        }
+        assert_eq!(policy::charge_status(u32::MAX,[u32::MAX,1,0]),None);
+        assert_eq!(policy::charge_status(u32::MAX,[0,1,u32::MAX]),None);
     }
 
     #[test]

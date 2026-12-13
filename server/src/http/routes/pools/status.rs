@@ -82,7 +82,7 @@ pub(super) async fn load(
     public_status(pool, snapshot)
 }
 
-fn public_status(
+pub(super) fn public_status(
     pool: &str,
     snapshot: ExecutionSnapshot,
 ) -> Result<Option<PoolStatus>, EngineError> {

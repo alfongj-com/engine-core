@@ -17,7 +17,8 @@ EVM checkpoint transitions and 865 pairs of concurrent writes.
 [Rotation replay](pools.md#replay-signer-rotation) compares 225 restart
 decisions per family with the file loader and reopened journal.
 [HTTP replay](pools.md#replay-the-status-api) checks
-all 64 distinct public status replies, including quarantine and hidden IDs.
+all 64 distinct public status replies, including quarantine and hidden IDs,
+and [144 ordered pages](pools.md#poolstatuspage).
 [Receipt replay](finality.md#replay-finalized-receipts)
 feeds every distinct completed poll from the finalized and
 [depth](finality.md#replay-depth-receipts) EVM models through the production
@@ -36,7 +37,7 @@ and local chains.
 | Pool operator token | Restart revokes the old token and discards pending grants. Accepted work can progress under the new owner. | [PoolAuthority](pools.md#poolauthority) |
 | Pool assignment | One ID retains its request and signer across races, growth, crashes and retirement | [PoolAssignment and Rust routing](pools.md#poolassignment) |
 | Operator Solana receipt check | Signed scope, preserved budgets, terminal races and conflict halt | [ReceiptProbe](solana.md#operator-receipt-checks) |
-| Public transaction status | Consistent reads, pool scoping, acknowledged evidence and the winning receipt after replacement | [PoolStatus](pools.md#poolstatus) |
+| Public transaction status | Consistent reads, pool scoping, acknowledged evidence and the winning receipt after replacement | [PoolStatus](pools.md#poolstatus) and [PoolStatusPage](pools.md#poolstatuspage) |
 | Pool network | Explicit EVM endpoints, chain-ID checks, policy retention, startup, signed recovery and archived retries | [PoolNetwork](pools.md#poolnetwork) |
 | Execution authority | Full journal decision matrix, replay ownership across signers, unsigned rejection, exact dispatch, terminal attribution and conflict halt | [PooledExecution and production Rust](pools.md) |
 | Chain scheduling | One contender per chain, safe overflow and slot reuse, conditional progress through the global queue | [JournalLanes](group-commit.md#journallanes) |

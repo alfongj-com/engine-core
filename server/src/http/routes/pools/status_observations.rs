@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use twmq::redis::{AsyncCommands, Client};
 
+#[path = "page_observations.rs"]
+mod pages;
+
 const TOKEN: &str = "test-only-status-operator-never-used-externally";
 const HEADER: &str = "x-engine-signing-token";
 const ROWS: &str = include_str!(concat!(
@@ -43,6 +46,16 @@ impl Reply {
 
     /// Construct input from the captured row, never from the model's answer.
     async fn seed(&self, journal: &Arc<RecoveryJournal>, n: u8, members: &PoolAddresses) {
+        self.seed_sized(journal, n, members, [0; 3]).await;
+    }
+
+    async fn seed_sized(
+        &self,
+        journal: &Arc<RecoveryJournal>,
+        n: u8,
+        members: &PoolAddresses,
+        [padding, attempt_bytes, witness_bytes]: [usize; 3],
+    ) {
         if self.row == "missing" {
             return;
         }
@@ -53,22 +66,30 @@ impl Reply {
         let signature = Signature::from([n + 1; 64]).to_string();
         let credential = if evm {
             SigningCredential::EvmPool {
-                pool: "pay".into(),
+                pool: members.name.clone(),
                 address,
                 finality: FinalityPolicy::Depth { confirmations: 2 },
             }
         } else {
             assert_eq!(self.family, "solana");
             SigningCredential::SolanaPool {
-                pool: "pay".into(),
+                pool: members.name.clone(),
                 public_key: members.solana[0].parse().unwrap(),
             }
         };
-        let payload = json!({
+        let wire_data = if attempt_bytes == 0 {
+            "private".to_owned()
+        } else {
+            "x".repeat(attempt_bytes)
+        };
+        let mut payload = json!({
             "transactionId":id, "signingCredential":credential, "chainId":1, "from":address,
             "transaction":{"executionOptions":{"chainId":"solana:local"}},
             "webhookOptions":[{"secret":"private"}],"data":"private"
         });
+        if padding > 0 {
+            payload["padding"] = json!("x".repeat(padding));
+        }
         let fingerprint = recovery::admission_fingerprint(kind, &payload).unwrap();
         journal
             .reserve_admission(kind, &id, &fingerprint, payload.clone())
@@ -104,7 +125,7 @@ impl Reply {
                         &id,
                         &key,
                         json!({
-                            "transactionHash":hash(n,wire),"signedTransaction":"private"
+                            "transactionHash":hash(n,wire),"signedTransaction":wire_data
                         }),
                     )
                     .await
@@ -119,7 +140,7 @@ impl Reply {
                     &key,
                     json!({
                         "chainId":"solana:local","signature":signature,
-                        "attempt":{"signature":signature,"signed_transaction":"private"}
+                        "attempt":{"signature":signature,"signed_transaction":wire_data}
                     }),
                 )
                 .await
@@ -131,7 +152,7 @@ impl Reply {
             "replacement" => 2,
             _ => panic!("unknown row {}", self.row),
         };
-        let evidence = if evm {
+        let mut evidence = if evm {
             json!({"chainId":1,"outcome":self.receipt,"transactionHash":hash(n,won),
                 "finality":{"policy":{"mode":"depth","confirmations":2},"blockNumber":121,
                    "blockHash":B256::repeat_byte(10),"checkpointNumber":122,"checkpointHash":B256::repeat_byte(11)}})
@@ -139,6 +160,9 @@ impl Reply {
             json!({"chainId":"solana:local","outcome":self.receipt,"slot":123,
                     "signature":signature,"commitment":"finalized"})
         };
+        if witness_bytes > 0 {
+            evidence["padding"] = json!("x".repeat(witness_bytes));
+        }
         journal.record_terminal(kind, &id, evidence).await.unwrap();
     }
 
@@ -310,6 +334,10 @@ async fn projected_replies() {
         .route(
             "/v1/pools/{pool}/transactions/{id}",
             get(super::super::pool_status),
+        )
+        .route(
+            "/v1/pools/{pool}/statuses",
+            axum::routing::post(super::super::pool_statuses),
         );
     let valid = (HEADER, TOKEN);
     for (n, row) in cases() {
@@ -319,7 +347,15 @@ async fn projected_replies() {
             row.expected(n, &members),
             "{row:?}"
         );
-        let candidate = load(&journal, pool, &format!("invoice-{n}")).await.unwrap();
+        let id = format!("invoice-{n}");
+        let expected = row.expected(n, &members).1["result"].clone();
+        let body = json!({"transactionIds":[id,"not-in-journal",id]});
+        assert_eq!(
+            pages::post(&app, pool, &[valid], body).await,
+            (StatusCode::OK, json!({"result":[expected,null,expected]})),
+            "{row:?}"
+        );
+        let candidate = load(&journal, pool, &id).await.unwrap();
         if let Some(current) = candidate {
             let actual = current
                 .needs_check(&Signature::from([n + 1; 64]).to_string())
@@ -401,6 +437,7 @@ async fn projected_replies() {
             .0,
         StatusCode::BAD_REQUEST
     );
+    let pages = pages::pages(&app, &journal, &rows, &members, &other).await;
     // Even an authentic read of a settled intent must fail closed when the
     // authority no longer agrees with its published checkpoint.
     let mut redis = Client::open(url)
@@ -426,12 +463,21 @@ async fn projected_replies() {
         get_json(&app, route, &[valid]).await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+    let (code, body) = pages::post(
+        &app,
+        "pay",
+        &[valid],
+        json!({"transactionIds":[format!("invoice-{n}"),"missing"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.get("result").is_none());
     journal.close_and_drain().await;
     std::fs::remove_dir_all(directory).unwrap();
     if let Some(dir) = std::env::var_os("ENGINE_TLC_STATUS_RESULTS") {
         std::fs::write(
             std::path::PathBuf::from(dir).join("replies"),
-            rows.len().to_string(),
+            format!("{} {pages}", rows.len()),
         )
         .unwrap();
     }

@@ -69,6 +69,61 @@ pub struct ExecutionSnapshot {
     pub terminal: Option<Value>,
 }
 
+/// A page counts every requested position, including repeated IDs. A caller
+/// can split a large page or use the unpaged read for a large single ID.
+pub const MAX_STATUS_IDS: usize = 32;
+
+pub enum ExecutionPage {
+    Ready(Vec<Option<ExecutionSnapshot>>),
+    SplitRequired,
+}
+
+// Bound input to JSON deserialization at a single journal turn. Charge
+// only matching pool records. Use the same ordering as execution_snapshot.
+const SNAPSHOT_COST: &str = "
+    SELECT octet_length(a.payload),
+           CASE WHEN a.kind='eoa' AND a.replay_key IS NOT NULL THEN
+               (SELECT octet_length(payload) FROM attempts WHERE id=a.id ORDER BY sequence DESC LIMIT 1)
+               ELSE 0 END,
+           CASE WHEN a.state='terminal' THEN
+               (SELECT octet_length(evidence) FROM terminal_evidence WHERE id=a.id ORDER BY sequence LIMIT 1)
+               ELSE 0 END
+      FROM admissions AS a WHERE a.id=?1 AND
+          ((a.kind='eoa' AND json_extract(a.payload,'$.signingCredential.EvmPool.pool')=?2)
+           OR (a.kind='solana' AND json_extract(a.payload,'$.signingCredential.SolanaPool.pool')=?2))";
+
+fn read_execution(conn: &Connection, id: &str) -> Result<Option<ExecutionSnapshot>> {
+    let Some(admission) = lookup(conn, id)? else {
+        return Ok(None);
+    };
+    if !matches!(admission.kind.as_str(), "eoa" | "solana") {
+        return Ok(None);
+    }
+    let latest_evm_hash = if admission.kind == "eoa" && admission.replay_key.is_some() {
+        let hash: String = conn.prepare_cached(
+                    "SELECT json_extract(payload,'$.transactionHash') FROM attempts WHERE id=? ORDER BY sequence DESC LIMIT 1",
+                )?.query_row([id], |r| r.get(0))?;
+        Some(hash.parse().map_err(|_| RecoveryError::Storage)?)
+    } else {
+        None
+    };
+    let terminal = if admission.state == AdmissionState::Terminal {
+        let body: String = conn
+            .prepare_cached(
+                "SELECT evidence FROM terminal_evidence WHERE id=? ORDER BY sequence LIMIT 1",
+            )?
+            .query_row([id], |r| r.get(0))?;
+        Some(serde_json::from_str(&body).map_err(|_| RecoveryError::Storage)?)
+    } else {
+        None
+    };
+    Ok(Some(ExecutionSnapshot {
+        admission,
+        latest_evm_hash,
+        terminal,
+    }))
+}
+
 impl RecoveryJournal {
     /// Snapshot the record, latest authorized EVM hash and original terminal
     /// witness under one DB lock. Check continuity afterwards so an in-progress
@@ -78,27 +133,48 @@ impl RecoveryJournal {
         id: &str,
     ) -> Result<Option<ExecutionSnapshot>> {
         let id = id.to_owned();
-        let snapshot = self.db(move |conn| {
-            let Some(admission) = lookup(conn, &id)? else { return Ok(None); };
-            if !matches!(admission.kind.as_str(), "eoa" | "solana") {
-                return Ok(None);
-            }
-            let latest_evm_hash = if admission.kind == "eoa" && admission.replay_key.is_some() {
-                let hash: String = conn.prepare_cached(
-                    "SELECT json_extract(payload,'$.transactionHash') FROM attempts WHERE id=? ORDER BY sequence DESC LIMIT 1",
-                )?.query_row([&id], |r| r.get(0))?;
-                Some(hash.parse().map_err(|_| RecoveryError::Storage)?)
-            } else { None };
-            let terminal = if admission.state == AdmissionState::Terminal {
-                let body: String = conn.prepare_cached(
-                    "SELECT evidence FROM terminal_evidence WHERE id=? ORDER BY sequence LIMIT 1",
-                )?.query_row([&id], |r| r.get(0))?;
-                Some(serde_json::from_str(&body).map_err(|_| RecoveryError::Storage)?)
-            } else { None };
-            Ok(Some(ExecutionSnapshot { admission, latest_evm_hash, terminal }))
-        }).await?;
+        let snapshot = self.db(move |conn| read_execution(conn, &id)).await?;
         self.ensure_healthy().await?;
         Ok(snapshot)
+    }
+
+    /// Capture an ordered page under the owner's DB lock. Never give a
+    /// caller provisional data or expose a prefix if any read fails.
+    pub async fn pool_execution_page(
+        self: &Arc<Self>,
+        pool: String,
+        ids: Vec<String>,
+    ) -> Result<ExecutionPage> {
+        if !(1..=MAX_STATUS_IDS).contains(&ids.len()) {
+            return Err(RecoveryError::Invalid("Invalid status page length"));
+        }
+        let page = self
+            .db(move |conn| {
+                let mut cost = conn.prepare_cached(SNAPSHOT_COST)?;
+                let mut remaining = 1024 * 1024;
+                let mut snapshots = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let bytes = cost
+                        .query_row([&id, &pool], |r| {
+                            Ok([r.get::<_, u32>(0)?, r.get(1)?, r.get(2)?])
+                        })
+                        .optional()?;
+                    let Some(bytes) = bytes else {
+                        snapshots.push(None);
+                        continue;
+                    };
+                    let Some(left) = policy::charge_status(remaining, bytes) else {
+                        return Ok(ExecutionPage::SplitRequired);
+                    };
+                    remaining = left;
+                    let snapshot = read_execution(conn, &id)?.ok_or(RecoveryError::Storage)?;
+                    snapshots.push(Some(snapshot));
+                }
+                Ok(ExecutionPage::Ready(snapshots))
+            })
+            .await?;
+        self.ensure_healthy().await?;
+        Ok(page)
     }
 
     /// Before workers or offline rebuild, require every live pool member

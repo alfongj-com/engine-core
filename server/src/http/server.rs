@@ -79,6 +79,7 @@ impl EngineServer {
             .routes(routes!(crate::http::routes::pools::submit_evm))
             .routes(routes!(crate::http::routes::pools::submit_solana))
             .routes(routes!(crate::http::routes::pools::pool_status))
+            .routes(routes!(crate::http::routes::pools::pool_statuses))
             .routes(routes!(crate::http::routes::pools::reconcile_solana))
             .routes(routes!(crate::http::routes::contract_write::write_contract,))
             .routes(routes!(
@@ -210,14 +211,19 @@ fn is_mutation(request: &Request) -> bool {
     ) {
         return false;
     }
-    // These POST routes only read contract state or encode calldata. Keep the
-    // exception exact: signing, admission and administrative mutations still
-    // share the same pressure limit and independent recovery fence.
+    // The read-only status page checks continuity after its snapshot and
+    // takes a separate permit. Match the registered route, never a prefix.
+    let page = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str)
+        == Some("/v1/pools/{pool}/statuses");
     !(request.method() == Method::POST
-        && matches!(
-            request.uri().path(),
-            "/v1/read/contract" | "/v1/encode/contract"
-        ))
+        && (page
+            || matches!(
+                request.uri().path(),
+                "/v1/read/contract" | "/v1/encode/contract"
+            )))
 }
 
 async fn mutation_limit(

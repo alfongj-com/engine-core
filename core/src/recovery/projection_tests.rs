@@ -1195,7 +1195,13 @@ async fn status_waits_for_continuity_and_keeps_the_first_winning_evidence() {
         let f = Fixture::fresh();
         f.initialize().await;
         let j = f.open().await;
-        admit(&j, "eoa", "a", request("a")).await;
+        let mut input = request("a");
+        input["signingCredential"] = json!(crate::credentials::SigningCredential::EvmPool {
+            pool: "pay".into(),
+            address: alloy::primitives::Address::repeat_byte(0x11),
+            finality: crate::finality::FinalityPolicy::Finalized,
+        });
+        admit(&j, "eoa", "a", input).await;
         j.before_broadcast("eoa", "a", replay(), attempt())
             .await
             .unwrap();
@@ -1228,10 +1234,18 @@ async fn status_waits_for_continuity_and_keeps_the_first_winning_evidence() {
             let j = j.clone();
             async move { j.execution_snapshot("a").await }
         });
-        // Wait until the reader has captured its SQL snapshot and subscribed
+        let page = tokio::spawn({
+            let j = j.clone();
+            async move {
+                j.pool_execution_page("pay".into(), vec!["a".into(), "missing".into(), "a".into()])
+                    .await
+            }
+        });
+        // Wait until both readers have captured their SQL snapshots and subscribed
         // to a *subsequent* continuity check.
         tokio::time::timeout(Duration::from_secs(5), async {
-            while j.probes.lock().unwrap().receiver_count() == 0 {
+            while j.probes.lock().unwrap().receiver_count() < 2 {
+                assert!(!page.is_finished());
                 assert!(!reader.is_finished());
                 tokio::task::yield_now().await;
             }
@@ -1246,14 +1260,26 @@ async fn status_waits_for_continuity_and_keeps_the_first_winning_evidence() {
         resume.send(()).unwrap();
         let grant = writer.await.unwrap();
         let snapshot = reader.await.unwrap();
+        let page = page.await.unwrap();
         if healthy {
             assert!(grant.unwrap());
             let snapshot = snapshot.unwrap().unwrap();
             assert_eq!(snapshot.admission.state, AdmissionState::Terminal);
             assert_eq!(snapshot.latest_evm_hash, Some(latest));
             assert_eq!(snapshot.terminal, Some(evidence));
+            let ExecutionPage::Ready(rows) = page.unwrap() else {
+                panic!("unexpected page limit")
+            };
+            assert_eq!(rows.len(), 3);
+            assert!(rows[1].is_none());
+            for index in [0, 2] {
+                let row = rows[index].as_ref().unwrap();
+                assert_eq!(row.admission.state, AdmissionState::Terminal);
+                assert_eq!(row.latest_evm_hash, snapshot.latest_evm_hash);
+                assert_eq!(row.terminal, snapshot.terminal);
+            }
         } else {
-            assert!(grant.is_err() && snapshot.is_err());
+            assert!(grant.is_err() && snapshot.is_err() && page.is_err());
         }
         drop(j);
         f.cleanup(&[]).await;

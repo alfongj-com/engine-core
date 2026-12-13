@@ -430,3 +430,51 @@ async fn serving_task_is_joined_once_on_signal_or_unexpected_exit() {
         assert!(server.shutdown_tx.is_none());
     }
 }
+
+#[tokio::test]
+async fn only_the_registered_status_page_post_uses_the_page_limit() {
+    let handler = || any(|| async { StatusCode::OK });
+    let routes = Router::new().nest(
+        "/v1",
+        Router::new()
+            .route("/pools/{pool}/statuses", handler())
+            .route("/pools/{pool}/statuses/send", handler())
+            .route("/pools/{pool}/evm", handler())
+            .route("/pools/{pool}/solana", handler())
+            .route(
+                "/pools/{pool}/transactions/{id}/reconcile-solana",
+                handler(),
+            ),
+    );
+    let gate = Arc::new(AtomicUsize::new(0));
+    let busy = protect(routes, Arc::new(Semaphore::new(0)), gate.clone());
+    for (method, path, allowed) in [
+        (Method::POST, "/v1/pools/pay/statuses?q=1", true),
+        (Method::PUT, "/v1/pools/pay/statuses", false),
+        (Method::POST, "/v1/pools/pay/statuses/send", false),
+        (Method::POST, "/v1/pools/statuses/evm", false),
+        (Method::POST, "/v1/pools/pay/solana", false),
+        (
+            Method::POST,
+            "/v1/pools/pay/transactions/statuses/reconcile-solana",
+            false,
+        ),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        let expected = if allowed {
+            StatusCode::OK
+        } else {
+            StatusCode::TOO_MANY_REQUESTS
+        };
+        assert_eq!(
+            busy.clone().oneshot(req).await.unwrap().status(),
+            expected,
+            "{path}"
+        );
+    }
+    assert_eq!(gate.load(Ordering::SeqCst), 1);
+}

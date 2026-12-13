@@ -187,6 +187,23 @@ class PathTests(unittest.TestCase):
                 replay.check_fanout(rows)
             row[-1] = fault[-1]
 
+    def test_pages_require_order_repetitions_split_and_hidden_rows(self):
+        rows = json.loads((replay.HERE / "page-observations.json").read_text())
+        self.assertEqual(144, replay.check_page_status(rows + rows))
+        with self.assertRaises(RuntimeError):
+            replay.check_page_status(rows[1:])
+        for match, wrong in [
+                ([1, 2, 1, 2], [0, 6, 2]),  # reversed
+                ([2, 0, 1, 1], [0, 3, 0]),  # dropped repeat
+                ([1, 0, 2, 2], [0, 4, 4]),  # over budget
+                ([2, 2, 3, 4], [0, 7, 0])]:  # foreign pool
+            row = next(r for r in rows if r[:4] == match)
+            expected = row[4:]
+            row[4:] = wrong
+            with self.assertRaises(RuntimeError):
+                replay.check_page_status(rows)
+            row[4:] = expected
+
     def test_status_requires_visibility_and_original_receipt_winner(self):
         rows = json.loads((replay.HERE / "pool-status-observations.json").read_text())
         self.assertEqual(64, replay.check_pool_status(rows + rows))

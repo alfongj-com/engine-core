@@ -283,6 +283,70 @@ pub async fn pool_status(
     Ok(Json(SuccessResponse::new(status)).into_response())
 }
 
+static PAGE_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatusRequest {
+    /// Stable operation IDs. Repeated IDs occupy repeated result positions.
+    #[schema(min_items = 1, max_items = 32)]
+    transaction_ids: Vec<String>,
+}
+
+#[utoipa::path(post, path="/pools/{pool}/statuses", tag="Pools", operation_id="getPoolTransactions",
+    params(("pool"=String, Path), ("x-engine-signing-token"=String, Header)),
+    request_body=StatusRequest,
+    responses((status=200, description="One result per input position, null for unknown or out-of-scope IDs", body=SuccessResponse<Vec<Option<PoolStatus>>>),
+              (status=400, description="Invalid ID or page length"),
+              (status=413, description="Split the page or read individual IDs"),
+              (status=429, description="Too many concurrent status pages"),
+              (status=503, description="Evidence unavailable or inconsistent")))]
+/// Read up to 32 durable statuses in one snapshot. This never sends a
+/// transaction or asks a chain provider for a new observation.
+pub async fn pool_statuses(
+    _: PoolAuth,
+    Path(pool): Path<String>,
+    EngineJson(request): EngineJson<StatusRequest>,
+) -> Result<Response, ApiEngineError> {
+    use recovery::{ExecutionPage, MAX_STATUS_IDS};
+    let ids = request.transaction_ids;
+    if !(1..=MAX_STATUS_IDS).contains(&ids.len()) {
+        return Err(invalid("Provide between 1 and 32 transaction IDs").into());
+    }
+    for id in &ids {
+        validate_id(id)?;
+    }
+    // A cancelled HTTP future must not return capacity while the detached
+    // database read or its publication check is still running.
+    let slot = PAGE_READERS
+        .try_acquire()
+        .map_err(|_| EngineError::Overloaded {
+            message: "Too many concurrent status pages".into(),
+        })?;
+    let read = tokio::spawn(async move {
+        let _slot = slot;
+        let page = journal()?
+            .pool_execution_page(pool.clone(), ids)
+            .await
+            .map_err(crate::recovery::recovery_error)?;
+        let ExecutionPage::Ready(snapshots) = page else {
+            return Ok::<_,EngineError>((StatusCode::PAYLOAD_TOO_LARGE,
+                Json(serde_json::json!({"error":{"message":"Split this page or use individual status reads"}}))).into_response());
+        };
+        let rows = snapshots
+            .into_iter()
+            .map(|item| match item {
+                Some(snapshot) => status::public_status(&pool, snapshot),
+                None => Ok(None),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Json(SuccessResponse::new(rows)).into_response())
+    });
+    Ok(read.await.map_err(|_| EngineError::RecoveryRequired {
+        message: "Status page interrupted".into(),
+    })??)
+}
+
 fn unknown_transaction() -> Response {
     (
         StatusCode::NOT_FOUND,

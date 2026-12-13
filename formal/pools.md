@@ -15,6 +15,7 @@ assertions in temporary source trees.
 | Admit a live history on startup | [History check](../core/src/recovery/inventory.rs) | Across all 64-bit counts, unbound work has zero attempts, bound work has at least one, Solana has at most one and no live work has another replay key or terminal evidence. |
 | Authorize an action | [policy.rs](../core/src/recovery/policy.rs) | [The reference matrix](rust/src/state_table.rs) lists all 7 phases × 13 action variants including flag combinations. Check each result and independently exclude sending after unsigned failure, cancellation or quarantine. |
 | Bound group size | [fits](../core/src/recovery/policy.rs) | No wrapped sum, no caller above 64 rows, no group above 128 rows, and no multi-request group above 4 MiB. A single large legal item can run alone. |
+| Budget a status page | [charge_status](../core/src/recovery/policy.rs) | Subtract stored request, attempt and evidence lengths for each position. All 32-bit lengths and remaining budgets agree with a wider sum and split exactly on overflow. |
 | Spend a Solana recovery grant | [recovery_credit](../core/src/recovery/policy.rs) | Monotone consumption up to 20, no second credit inside two seconds, no replenishment on clock rollback and no grant for malformed counters or times. |
 | Allocate nonces | [nonce.rs](../executors/src/eoa/nonce.rs) | [Cursor bounds, remaining window and cleanup floor](nonce-allocator.md) against wider arithmetic. |
 | Allocate concurrent sends | [dispatch.rs](../executors/src/eoa/worker/dispatch.rs) | [Group sizes and concurrency](group-commit.md#eoadispatch) for every supported setting. |
@@ -398,6 +399,37 @@ report the same count. The test uses representative transaction hashes,
 signatures and receipt data. It covers readback after writes. Write races and
 publication are separate checks. It does not prove HTTP transport, provider
 truthfulness or cryptography.
+
+## PoolStatusPage
+
+[The two-position model](tla/PoolStatusPage.tla) checks one snapshot,
+one publication check and one all-or-nothing reply. Two visible IDs
+progress independently through admitted, attempted and terminal.
+Another ID belongs to a different pool and a fourth has no row. The
+model tries every ordered pair, including duplicates. A repeated large
+row exceeds the modeled budget. A hidden row has no public value or
+charge. A write can overtake the reply after capture. A pending write at
+the health check must be acknowledged before the check can succeed.
+
+Faults bypass the halt or pending fence, ignore the byte bound, expose a
+prefix after overflow, leak a foreign row, reverse the reply, drop a
+repetition or read the second position at a later time. Witnesses cover
+a late delivery, repetition, hidden rows and oversized requests.
+
+[The observer](PoolStatusPageObservations.tla) extracts all
+[144 ordered cases](page-observations.json) from 6,338 distinct states.
+[HTTP replay](../server/src/http/routes/pools/page_observations.rs)
+uses both families and staged payloads on either side of the budget.
+The original 64 single-ID cases also run as pages with an unknown ID
+and a repeated position. The publication regression checks both readers
+while an acknowledgement is pending and after losing the checkpoint.
+
+[Kani](rust/src/lib.rs) compares the production subtraction rule with
+a wider sum for all three row lengths and any remaining budget. The
+HTTP limit of 32 positions and the eight concurrent permits have
+executable boundary tests. The byte budget applies to the stored fields
+loaded for matching positions. It does not bound SQLite's internal work,
+the decoded Rust heap size or latency. Each request is independent.
 
 ## Check the boundary
 

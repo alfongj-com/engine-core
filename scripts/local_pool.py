@@ -229,6 +229,7 @@ def restart_with_more_keys(f, assignments, rebuild):
     f.start_engine()
     check_revocation(f, previous, "/v1/pools")
     check_revocation(f, previous, f"{PREFIX}/activity")
+    check_revocation(f, previous, f"{PREFIX}/statuses", {"transactionIds": list(assignments)[:32]})
     for family in f.families:
         identifier = f"{family}-0"
         check_revocation(f, previous, f"{PREFIX}/transactions/{identifier}")
@@ -280,6 +281,9 @@ def verify_halt(f):
     require(f.http.request("/health")[0] == 503, "Readiness reported success after continuity loss")
     require(f.http.request(f"{PREFIX}/activity", headers=f.auth)[0] == 503,
             "Broken continuity allowed an activity report")
+    request = {"transactionIds": [f"{family}-0" for family in f.families]}
+    code, body = f.http.request(f"{PREFIX}/statuses", request, f.auth)
+    require(code == 503 and "result" not in body, "Broken continuity exposed a status page")
     require(f.counts() == before, "A failed continuity check admitted work")
     with f.read() as db:
         require(db.execute("SELECT halted FROM control").fetchone() == (1,), "Expected durable halt")
@@ -442,6 +446,12 @@ def run(f, args):
         identifier = f"{family}-0"
         require(f.submit(family, identifier) == assignments[identifier], "Terminal retry moved the transaction")
     settled = verify_transfers(f, assignments, all_statuses=True)
+    # Check the full public JSON, order and repetitions, including IDs from
+    # both families when running the mixed demo.
+    ids = list(assignments)[:30] + ["missing", jobs[0][1]]
+    code, page = f.http.request(f"{PREFIX}/statuses", {"transactionIds": ids}, f.auth)
+    require(code == 200 and page == {"result": [f.status(key) if key in assignments else None for key in ids]},
+            "Page and individual status reads disagree")
     check_activity(f)
     if args.check_restart:
         # Pause fresh work, leaving every previous assignment readable.

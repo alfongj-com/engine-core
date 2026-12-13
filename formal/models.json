@@ -3178,5 +3178,83 @@
     "config": "ServiceDrain_ignore.cfg",
     "expected": "liveness",
     "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_pending.cfg",
+    "expected": "invariant:Checked",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_halt.cfg",
+    "expected": "invariant:Checked",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_budget.cfg",
+    "expected": "invariant:Size",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_prefix.cfg",
+    "expected": "invariant:Whole",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_scope.cfg",
+    "expected": "invariant:Ordered",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_reverse.cfg",
+    "expected": "invariant:Ordered",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_collapse.cfg",
+    "expected": "invariant:Ordered",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_torn.cfg",
+    "expected": "invariant:Ordered",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_overlap.cfg",
+    "expected": "invariant:NoOverlap",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_repeat.cfg",
+    "expected": "invariant:NoRepeat",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_hidden.cfg",
+    "expected": "invariant:NoHidden",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_split.cfg",
+    "expected": "invariant:NoSplit",
+    "kind": "witness"
   }
 ]
