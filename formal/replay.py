@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 import check
+import checkpoints
 from check import HERE, ROOT
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -23,6 +24,8 @@ import local_redis_tests
 PROJECTION_SHA256 = "358e2f4ec0142edc09b93bf0b57c9d9a2f052b3d02473b98ab0cd2b75f36c59f"
 INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/JournalEdges.tla", "formal/replay.py", "core/tests/journal_replay.rs",
+          "formal/tla/CheckpointRace.tla", "formal/tla/CheckpointRace.cfg",
+          "formal/CheckpointObservations.tla", "formal/checkpoints.py", "core/tests/checkpoint_replay.rs",
           "formal/tla/Finality.tla", "formal/tla/Finality.cfg", "formal/FinalityObservations.tla",
           "formal/finality-observations.json", "executors/src/finality_observations.rs",
           "executors/src/finality_tests.rs",
@@ -74,6 +77,23 @@ def observe(directory, model, observer, expected_states, config=None):
 def capture(directory):
     return {(json.dumps(origin), json.dumps(target)) for origin, target in
             observe(directory, "PooledExecution", "JournalEdges", 37_040)}
+
+
+def replay_checkpoints(directory, binary):
+    rows = observe(directory, "CheckpointRace", "CheckpointObservations", checkpoints.STATES)
+    table = checkpoints.graph(rows)
+    paths, pairs = checkpoints.cases(table)
+    (directory / "checkpoints.json").write_text(json.dumps((paths, pairs)))
+    os.environ["ENGINE_TLC_CHECKPOINTS"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "engine-core", "--test", "checkpoint_replay",
+         "--", "--ignored"]
+    ])
+    if (directory / "checkpoints-replayed").read_text() != f"{len(paths)} {len(pairs)}":
+        raise RuntimeError("Rust did not confirm every checkpoint trace and race")
+    return dict(model="CheckpointRace", states=checkpoints.STATES, views=len(table),
+                edges=len(paths), steps=sum(map(len, paths)), pairs=len(pairs),
+                projection_sha256=checkpoints.DIGEST)
 
 
 def check_projection(rows, name, file, count):
@@ -286,6 +306,8 @@ def main():
         print(f"{restarts} restart decisions matched for each family", flush=True)
         replies = replay_pool_status(directory, binary)
         print(f"{replies} public pool replies matched through HTTP, Redis and SQLite", flush=True)
+        fences = replay_checkpoints(directory, binary)
+        print(f"{fences['edges']} checkpoint edges and {fences['pairs']} races matched", flush=True)
         polls, depth = replay_polls(directory, binary)
         print(f"{polls} finalized and {depth} depth observations matched in both stores", flush=True)
         rounds = replay_rounds(directory, binary)
@@ -315,6 +337,7 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
+                  checkpoints=fences,
                   rotation={"model": "PoolRotation", "states": ROTATION_STATES,
                             "observations": restarts, "executions": restarts * 2},
                   pool_status={"model": "PoolStatus", "states": POOL_STATUS_STATES, "observations": replies},

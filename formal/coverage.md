@@ -11,7 +11,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 | Operator receipt checks cannot reopen execution or rewrite a result | [ReceiptProbe](solana.md#operator-receipt-checks), concurrent HTTP tests with a real journal and Redis | Correct configuration, cryptographic primitives and reliable provider evidence |
 | A public pool result uses a consistent acknowledged snapshot | [PoolStatus](pools.md#poolstatus), [64 HTTP replies](pools.md#replay-the-status-api), losing replacement, dropped readback and redaction tests | Trusted intact journal, independent reads can return out of order |
 | Pooled EVM work stays on the admitted policy and requires a current network check | [PoolNetwork](pools.md#poolnetwork), HTTP tests, wrong-chain restart and resumption | Trusted RPC identity during the check interval, migration for non-pool admissions |
-| Concurrent checkpoint progress stays monotone and halts fence terminal commits | [CheckpointRace and Rust proofs](finality.md#checkpointrace), real two-worker CAS race, restart and halt tests | Separate models of receipt qualification and publication, operator intervention after a halt |
+| Concurrent checkpoint progress stays monotone and halts fence terminal commits | [CheckpointRace and Rust proofs](finality.md#checkpointrace), [1,168 transitions and 865 races](finality.md#replay-checkpoint-races) across restarts | Separate models of receipt qualification and publication, operator intervention after a halt |
 | Solana cannot commit conflicting status and receipt reports | [Rust proof](finality.md#production-decisions), HTTP fixtures for wrong slot, missing metadata and conflicting success or error codes | Trust SDK parser, signature binding, commitment semantics and network evidence |
 | Blocking SQL work retains its dispatch permit and journal lock across cancellation | [SqlDispatch](group-commit.md#sqldispatch) and a real detached closure | Finite population, individual SQL closure, functioning scheduler and storage |
 | Concurrent fee and blockhash reads stay scoped | [SharedRead](shared-reads.md), cancellation tests and HTTP fanout | Actual transport, SDK behavior, provider honesty and rates |
@@ -80,7 +80,7 @@ recovery scheduler's liveness or a new TLC case.
 ## Next verification work
 
 1. Qualify actual chain/provider finality semantics, model policy migration
-   for legacy work, and extend finality replay to concurrent checkpoints.
+   for legacy work, and replay provider reads racing with checkpoint writes.
    Do not treat a provider's returned tag as a consensus proof.
 2. Exercise real power-loss/storage failures, specify authoritative-ledger backup
    and multi-host fencing, and improve safe projection repair. An older ledger

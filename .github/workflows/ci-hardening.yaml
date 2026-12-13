@@ -33,7 +33,8 @@ jobs:
   test:
     if: github.event_name != 'workflow_dispatch' || !inputs.capacity
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # Include real FULL commits and Redis AOF syncs for independent replay paths.
+    timeout-minutes: 60
     services:
       redis:
         image: redis:7.4.2-alpine
@@ -84,7 +85,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Replay every modeled pooled journal write against Rust, SQLite and Redis
+      - name: Replay journal writes, signer rotation and receipt races against Rust and storage
         run: |
           python3 formal/replay.py
           cp formal/results/replay.json /tmp/pooled-journal-replay.json

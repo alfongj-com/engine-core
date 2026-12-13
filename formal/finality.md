@@ -158,6 +158,45 @@ checkpoint, advancing through three heights and halting with an outstanding
 receipt. The model assumes independently qualified candidates. It does not
 implement an RPC client, a consensus proof or the multi-store commit protocol.
 
+## Replay checkpoint races
+
+Run `python3 formal/replay.py` with a local Redis binary. The
+[observer](CheckpointObservations.tla) collects transitions from the
+positive CheckpointRace configuration. The 3,884 states reduce to 364
+views. Each view retains the chain checkpoint, halt bit and both workers'
+checked priors, pending proofs or terminal evidence. Only history flags
+that never enable an action are omitted. All candidate values that match
+a step are retained, including those that produce the same retry or halt.
+
+The [runner](checkpoints.py) checks a digest of the labeled graph. It
+builds a path from the initial view for **every one of the 1,168 edges**.
+The [Rust test](../core/tests/checkpoint_replay.rs) initializes two EOA
+admissions and their attempts, then reaches each source through normal
+journal calls. It checks the API result, SQLite checkpoint, chain halt,
+replay keys, outcomes, evidence and acknowledged Redis marker after each
+step. A read, stale comparison, reuse or restart must leave the durable
+checkpoint counter unchanged.
+
+The test also starts two tasks at a barrier for every pair of writes
+from different actors in one view. Both replies and the recovered state
+must jointly match one allowed order. The runner treats a waiting write
+after a chain halt as blocked. A second explicit report of an existing
+halt is acknowledged and leaves the same halt in place. Independent
+changes can share a commit. A chain halt commits alone.
+
+| Concurrent calls | Pairs |
+|---|---:|
+| Checkpoint and explicit halt | 450 |
+| Two checkpoints | 150 |
+| Checkpoint and terminal write | 150 |
+| Explicit halt and terminal write | 100 |
+| Two terminal writes | 15 |
+
+Each of the 865 pairs gets a new journal, an isolated Redis namespace and
+a restart. The test samples one schedule per pair. It uses representative
+hashes and already qualified receipt evidence. It does not verify provider
+behavior, arbitrary schedules or a formal refinement between Rust and TLA+.
+
 ## Production decisions
 
 Kani imports [the EVM decisions](../core/src/finality/decision.rs) and

@@ -12,6 +12,8 @@ decisions to actual SQLite and Redis. [Model replay](pools.md#replay-the-journal
 also exercises every distinct durable change in the two-intent pool model
 through the Rust journal. [Concurrent replay](pools.md#race-two-writes) checks
 3,156 pairs of competing or duplicate writes across a journal restart.
+[Checkpoint replay](finality.md#replay-checkpoint-races) checks 1,168
+EVM checkpoint transitions and 865 pairs of concurrent writes.
 [Rotation replay](pools.md#replay-signer-rotation) compares 225 restart
 decisions per family with the file loader and reopened journal.
 [HTTP replay](pools.md#replay-the-status-api) checks
