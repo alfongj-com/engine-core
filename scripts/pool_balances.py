@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Read public addresses from engine-pool inspect and check each native balance.
+
+Set ENGINE_POOL_RPC_URL in the environment. No signing token or private key is
+required. Amounts are integer wei or lamports. Exit 0 if every balance reaches
+the minimum, 1 for a shortfall and 2 for an invalid input or incomplete check.
+"""
+import argparse
+import http.client
+import json
+import os
+import re
+import sys
+from contextlib import closing
+from urllib.parse import urlsplit
+
+# Match executors/src/solana_executor/rpc_cache.rs.
+GENESIS = {
+    "solana:mainnet": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "solana:devnet": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+}
+BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+MAX_RESPONSE = 8 * 1024 * 1024
+
+
+class Invalid(Exception):
+    """Safe to display. Never include input, URLs, credentials or RPC responses."""
+
+
+def require(condition, message):
+    if not condition:
+        raise Invalid(message)
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "Duplicate JSON field")
+    return result
+
+
+def solana_key(value):
+    if not isinstance(value, str) or not 32 <= len(value) <= 44:
+        return False
+    number = 0
+    for c in value:
+        digit = BASE58.find(c)
+        if digit < 0:
+            return False
+        number = number * 58 + digit
+    zeros = len(value) - len(value.lstrip("1"))
+    return zeros + (number.bit_length() + 7) // 8 == 32
+
+
+def members(raw, name, family):
+    error = "Pipe the public JSON array from engine-pool inspect to standard input"
+    require(len(raw) <= 1024 * 1024, error)
+    pools = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(pools, list) and 1 <= len(pools) <= 32, error)
+    names, evm, solana = set(), set(), set()
+    selected = []
+    for pool in pools:
+        require(isinstance(pool, dict) and set(pool) == {"name", "evm", "solana"}, error)
+        key = pool["name"]
+        require(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", key)
+                and key not in names, error)
+        names.add(key)
+        require(all(isinstance(pool[f], list) and len(pool[f]) <= 256 for f in ("evm", "solana"))
+                and (pool["evm"] or pool["solana"]), error)
+        for address in pool["evm"]:
+            require(isinstance(address, str) and re.fullmatch(r"0x[a-fA-F0-9]{40}", address)
+                    and address.lower() not in evm, error)
+            evm.add(address.lower())
+        for address in pool["solana"]:
+            require(solana_key(address) and address not in solana, error)
+            solana.add(address)
+        if key == name:
+            selected = pool[family]
+    require(selected, "No members for that pool and chain family")
+    return selected
+
+
+class Rpc:
+    """One direct connection. No redirects, environment proxies or implicit retries."""
+    def __init__(self, url, chain):
+        endpoint = urlsplit(url)
+        local = endpoint.hostname in LOOPBACK
+        require(endpoint.hostname and endpoint.username is None and not endpoint.fragment
+                and (endpoint.scheme == "https" or (local and endpoint.scheme == "http")),
+                "Set ENGINE_POOL_RPC_URL to an HTTPS or loopback HTTP endpoint")
+        require(chain != "solana:local" or local, "solana:local requires a loopback RPC endpoint")
+        transport = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
+        self.conn = transport(endpoint.hostname, endpoint.port, timeout=15)
+        self.path = (endpoint.path or "/") + ("?" + endpoint.query if endpoint.query else "")
+        self.serial = 0
+
+    def __call__(self, method, params):
+        self.serial += 1
+        body = {"jsonrpc": "2.0", "id": self.serial, "method": method, "params": params}
+        self.conn.request("POST", self.path, json.dumps(body), {"Content-Type": "application/json"})
+        with self.conn.getresponse() as response:
+            require(response.status == 200, "RPC transport failed")
+            raw = response.read(MAX_RESPONSE + 1)
+        require(len(raw) <= MAX_RESPONSE, "Oversized RPC response")
+        reply = json.loads(raw, object_pairs_hook=unique)
+        require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
+                and type(reply.get("id")) is int and reply["id"] == self.serial
+                and "error" not in reply and "result" in reply, "RPC error or mismatched reply")
+        return reply["result"]
+
+    def close(self):
+        self.conn.close()
+
+
+def quantity(text):
+    require(isinstance(text, str) and re.fullmatch(r"0x(0|[1-9a-fA-F][a-fA-F0-9]{0,63})", text),
+            "Invalid EVM quantity")
+    return int(text, 16)
+
+
+def evm_balances(rpc, chain, addresses):
+    def check_network():
+        require(f"evm:{quantity(rpc('eth_chainId', []))}" == chain, "EVM chain ID mismatch")
+
+    def header(tag):
+        block = rpc("eth_getBlockByNumber", [tag, False])
+        require(isinstance(block, dict) and isinstance(block.get("hash"), str)
+                and re.fullmatch(r"0x[a-fA-F0-9]{64}", block["hash"]), "Missing EVM block")
+        return quantity(block.get("number")), block["hash"]
+
+    check_network()
+    number, block_hash = header("latest")
+    tag = hex(number)
+    amounts = [quantity(rpc("eth_getBalance", [address, tag])) for address in addresses]
+    require(header(tag) == (number, block_hash), "EVM block changed during balance check")
+    check_network()
+    return amounts, {"blockNumber": str(number), "blockHash": block_hash}
+
+
+def u64(number):
+    require(type(number) is int and 0 <= number < 2**64, "Invalid Solana quantity")
+    return number
+
+
+def solana_balances(rpc, chain, addresses):
+    genesis = rpc("getGenesisHash", [])
+    require(solana_key(genesis) and (genesis == GENESIS[chain] if chain in GENESIS
+            else chain == "solana:local" and genesis not in GENESIS.values()), "Solana genesis mismatch")
+    amounts, slots = [], []
+    for start in range(0, len(addresses), 100):
+        keys = addresses[start:start + 100]
+        config = {"commitment": "finalized", "encoding": "base64", "dataSlice": {"offset": 0, "length": 0}}
+        if slots:
+            config["minContextSlot"] = slots[-1]
+        batch = rpc("getMultipleAccounts", [keys, config])
+        slot = u64(batch["context"]["slot"])
+        require(not slots or slot >= slots[-1], "Solana context moved backwards")
+        slots.append(slot)
+        entries = batch["value"]
+        require(isinstance(entries, list) and len(entries) == len(keys), "Incomplete Solana balances")
+        for account in entries:
+            if account is None:
+                amounts.append(0)
+                continue
+            require(account["owner"] == "1" * 32 and account["executable"] is False,
+                    "A payer is not a system account")
+            amounts.append(u64(account["lamports"]))
+    require(rpc("getGenesisHash", []) == genesis, "Solana genesis changed during balance check")
+    return amounts, {"genesisHash": genesis, "finalizedSlots": [str(slot) for slot in slots]}
+
+
+def check(args, raw, url):
+    evm = re.fullmatch(r"evm:([1-9][0-9]{0,19})", args.chain)
+    require((evm and int(evm[1]) < 2**64) or args.chain in (*GENESIS, "solana:local"),
+            "Use evm:<chain ID>, solana:local, solana:devnet or solana:mainnet")
+    require(re.fullmatch(r"[1-9][0-9]{0,77}", args.minimum)
+            and int(args.minimum) < 2**(256 if evm else 64), "Provide a positive minimum in wei or lamports")
+    addresses = members(raw, args.pool, "evm" if evm else "solana")
+    with closing(Rpc(url, args.chain)) as rpc:
+        amounts, context = (evm_balances if evm else solana_balances)(rpc, args.chain, addresses)
+    minimum = int(args.minimum)
+    return {"pool": args.pool, "chain": args.chain, "unit": "wei" if evm else "lamports",
+            "minimum": args.minimum, "belowMinimum": sum(amount < minimum for amount in amounts),
+            **context, "members": [{"address": address, "balance": str(amount),
+                                    "shortfall": str(max(0, minimum - amount))}
+                                   for address, amount in zip(addresses, amounts)]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--pool", required=True)
+    parser.add_argument("--chain", required=True, help="evm:<ID> or solana:local, solana:devnet, solana:mainnet")
+    parser.add_argument("--minimum", required=True, help="positive decimal wei or lamports per address")
+    try:
+        report = check(parser.parse_args(), sys.stdin.buffer.read(1024 * 1024 + 1),
+                       os.environ.get("ENGINE_POOL_RPC_URL", ""))
+    except Invalid as error:
+        print(error, file=sys.stderr)
+        return 2
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        print("Could not verify the complete roster. Check the input, network and RPC.", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2))
+    return int(report["belowMinimum"] > 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

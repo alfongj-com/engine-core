@@ -64,7 +64,10 @@ docker compose run --rm pool inspect --file /app/keys/payments.pool.json
 Both commands print the public addresses. Omit a chain family you don't
 use. The private file is plaintext inside the keys volume. Make an encrypted
 backup and verify that you can recover the same roster. Fund every member
-and grant it the permissions your operations need.
+and grant it the permissions your operations need. To [check every native
+balance](../docs/signer-pools.md#check-balances-before-sending-traffic),
+pipe `docker compose run --rm -T pool inspect --file /app/keys/payments.pool.json`
+into the checker on a host with access to the RPC.
 
 ## 3. Initialize once, then start
 
