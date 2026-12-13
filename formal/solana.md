@@ -210,6 +210,13 @@ worker parks without another lookup. A pool operator can request
 Witnesses reach [finality on the last expiry read](tla/SolanaRecovery_progress_expire.cfg)
 and [exhaustion with a valid blockhash](tla/SolanaRecovery_progress_park.cfg).
 
+In a local process test, a proxy held a real finalized Agave reply after
+the worker consumed its last round. Killing Engine at that point left
+the signature unresolved on restart. The [operator check](../docs/signer-pools.md#check-a-parked-solana-signature)
+then recovered the original receipt. The test seeded the counter at 499
+with Engine stopped. It exercised the interruption and recovery at the
+boundary, without running the first 499 rounds.
+
 ## Replay reconciliation rounds
 
 Run `python3 formal/replay.py` from the repository root. TLC checks the

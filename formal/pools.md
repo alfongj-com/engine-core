@@ -183,6 +183,35 @@ An archived ID is represented by a permanent preparation failure. The
 replay covers configuration checks only. See the [restart drill](../LOCAL_TESTING.md#restart-and-rebuild-checks)
 for process restarts with signed transfers.
 
+## PoolAuthority
+
+[PoolAuthority](tla/PoolAuthority.tla) separates three moments in a token
+rotation. The operator stages a replacement, the new server takes over, and
+the client updates its credentials. They need not happen together. One
+request may be waiting to reach a handler, executing under a grant or
+returning a reply as the owner changes.
+
+Only the current owner's single, matching token can reach the handler.
+A restart discards an in-process grant. A pin cannot authorize a request.
+Conversely, changing credentials cannot invalidate the admitted intent.
+The worker remains able to sign or settle without seeing either client token.
+These are safety and enablement properties. They give no time bound.
+
+The model checks reads, submissions and operator receipt checks against one
+ID under two distinct valid secrets. Witnesses exercise revocation, retry,
+recovery and receipt checks across rotation. A [boundary case](tla/PoolAuthority_lateReply.cfg)
+delivers an earlier response after rotation. Replacing credentials cannot
+recall information or a transaction already sent.
+
+[Startup](../server/src/main.rs) requires a configured signing token.
+Every [pool handler](../server/src/http/routes/pools.rs) takes the
+[authentication extractor](../server/src/http/extractors.rs). The
+[header enumeration and restart drill](#replay-the-status-api) test those
+bindings. The model assumes token equality, an immutable environment per
+process, an exclusive owner and the journal protocol. It does not establish
+per-tenant permissions, key confidentiality, HTTP parsing, cryptographic
+security or authorization for other signing backends.
+
 ## PoolNetwork
 
 [PoolNetwork.tla](tla/PoolNetwork.tla) follows one pooled EVM intent with
@@ -355,6 +384,13 @@ the 1,024 subsets of ten conflicting credential headers under eleven token
 cases. Only one combination should pass. This finite input check covers the
 listed headers and representative values. HTTP normalization by proxies and
 the cryptographic implementation remain trusted.
+
+The [mixed restart test](../LOCAL_TESTING.md#restart-and-rebuild-checks)
+also rotates the operator token while signed work is outstanding. It checks
+for the authentication error on all six pool routes with the old token,
+including an archived receipt with a valid signature. The new operator can
+still retrieve the original assignments. This is a process test of revocation
+at restart. It does not model cancellation of previously admitted work.
 
 Run `python3 formal/replay.py` to regenerate the projection in a temporary
 directory, compare it with the reviewed cases and require the Rust test to

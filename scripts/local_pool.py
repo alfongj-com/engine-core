@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
 import shlex
 import signal
 import socket
@@ -164,6 +165,12 @@ def check_activity(f, assignments=None):
                     "Activity differs from the surrounding journal snapshots")
 
 
+def check_revocation(f, token, path, body=None):
+    code, data = f.http.request(path, body, {TOKEN_HEADER: token})
+    require(code == 400 and "Invalid or unconfigured environment signing token" in data["error"]["message"],
+            f"Stale operator token did not fail authentication on {path}")
+
+
 def restart_with_more_keys(f, assignments, rebuild):
     """Kill with live assignments, enlarge the pool, then resubmit all original IDs."""
     def attempted():
@@ -211,9 +218,21 @@ def restart_with_more_keys(f, assignments, rebuild):
     check_resume = rebuild and active is not None
     if rebuild:
         rebuild_missing_queues(f, missing)
+    # A pin identifies the original intent and signer. It conveys no authority
+    # to a caller who has lost access since the first request.
+    previous = f.token
+    f.token = secrets.token_hex(32)
+    f.auth = {TOKEN_HEADER: f.token}
+    f.env["ENGINE_SIGNING_TOKEN"] = f.token
     if check_resume:
         check_worker_network(f)
     f.start_engine()
+    check_revocation(f, previous, "/v1/pools")
+    check_revocation(f, previous, f"{PREFIX}/activity")
+    for family in f.families:
+        identifier = f"{family}-0"
+        check_revocation(f, previous, f"{PREFIX}/transactions/{identifier}")
+        check_revocation(f, previous, f"{PREFIX}/{family}", f.body(family, identifier))
     check_activity(f, assignments)
     if check_resume:
         f.wait(lambda: f.settled(len(assignments)), "recovery without resubmission", 150)
@@ -227,11 +246,12 @@ def restart_with_more_keys(f, assignments, rebuild):
         print("Rejected an endpoint serving the wrong chain ID before admission.")
     for identifier, signer in assignments.items():
         require(f.submit(identifier.split("-")[0], identifier) == signer, "A retry changed signers")
+    return previous
 
 
-def check_no_secrets(f):
+def check_no_secrets(f, previous=None):
     """Scan the disposable journal, WAL, Redis AOF and application logs for fixture secrets."""
-    needles = [f.token.encode()]
+    needles = [token.encode() for token in (f.token, previous) if token]
     for file in f.dir.glob("*.pool.json"):
         for pool in json.loads(file.read_text())["pools"]:
             needles.extend(k.removeprefix("0x").encode() for k in pool["evm"])
@@ -416,8 +436,7 @@ def run(f, args):
         cross_chain = f.body("solana", "evm-0")
         require(f.http.request(f"{PREFIX}/solana", cross_chain, f.auth)[0] == 400,
                 "The same ID was allowed to move between chain families")
-    if args.check_restart:
-        restart_with_more_keys(f, assignments, args.check_rebuild)
+    previous = restart_with_more_keys(f, assignments, args.check_rebuild) if args.check_restart else None
     f.wait(lambda: f.settled(len(jobs)), "all transactions to settle", 150)
     for family in f.families:
         identifier = f"{family}-0"
@@ -466,6 +485,7 @@ def run(f, args):
             if family == "solana":
                 url = f"{PREFIX}/transactions/{identifier}/reconcile-solana"
                 request = {"signature": archived_result["signature"]}
+                check_revocation(f, previous, url, request)
                 require(f.http.request(url, request, f.auth) == (200, {"result": archived_result}),
                         "Operator check changed a retired payer's receipt")
         for path, body, admission, expected in archived:
@@ -473,13 +493,14 @@ def run(f, args):
                     "An archived outcome changed its assignment")
             require(f.status(body["idempotencyKey"]) == expected, "An archived outcome changed")
         require(f.counts() == before, "Archived retry created work")
+        print("Verified token rotation across live and archived operations.")
     for family, counts in settled.items():
         print(f"{family.upper()}  {sum(counts)} settled   transactions per signer  {counts}")
         print(json.dumps(f.status(f"{family}-0"), indent=2))
     print("Verified chain receipts, sender balances, idempotency and final outcomes.")
     if args.check_restart:
         verify_halt(f)
-    check_no_secrets(f)
+    check_no_secrets(f, previous)
 
 
 def demo_commands(f):

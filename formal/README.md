@@ -33,6 +33,7 @@ and local chains.
 | Concurrent RPC reads | Only overlapping calls share a result. Cancellation, late readers and errors stay scoped to their query. | [SharedRead](shared-reads.md) |
 | Solana status batches | Each poll retains its capacity and its response position through cancellation, errors and shutdown. | [StatusFanout](shared-reads.md#statusfanout) |
 | Signer rotation | Draining pauses new assignments while preserving live signers and archived results | [PoolRotation](pools.md#poolrotation) |
+| Pool operator token | Restart revokes the old token and discards pending grants. Accepted work can progress under the new owner. | [PoolAuthority](pools.md#poolauthority) |
 | Pool assignment | One ID retains its request and signer across races, growth, crashes and retirement | [PoolAssignment and Rust routing](pools.md#poolassignment) |
 | Operator Solana receipt check | Signed scope, preserved budgets, terminal races and conflict halt | [ReceiptProbe](solana.md#operator-receipt-checks) |
 | Public transaction status | Consistent reads, pool scoping, acknowledged evidence and the winning receipt after replacement | [PoolStatus](pools.md#poolstatus) |

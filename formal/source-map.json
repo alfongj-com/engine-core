@@ -631,7 +631,8 @@
         "DisasterRecoveryProjection",
         "PoolAssignment",
         "PoolNetwork",
-        "WorkerGeneration"
+        "WorkerGeneration",
+        "PoolAuthority"
       ]
     },
     {
@@ -1174,7 +1175,8 @@
       "models": [
         "PoolAssignment",
         "PoolStatus",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "PoolAuthority"
       ]
     },
     {
@@ -1192,7 +1194,8 @@
         "PoolNetwork",
         "PoolStatus",
         "ReceiptProbe",
-        "PoolRotation"
+        "PoolRotation",
+        "PoolAuthority"
       ]
     },
     {
@@ -1239,7 +1242,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "0d1eb4e28a58ef2b42d78781a01ae6de5a33f24ddb18200c9fc225a6672b3185",
+      "sha256": "cab5d0dd56b988522378f119607daa54ff455cf7a089daf027d5c8db66afd785",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1253,7 +1256,8 @@
         "PoolStatus",
         "ReceiptProbe",
         "PoolRotation",
-        "WorkerGeneration"
+        "WorkerGeneration",
+        "PoolAuthority"
       ]
     },
     {
@@ -1585,7 +1589,8 @@
       "models": [
         "PoolStatus",
         "ReceiptProbe",
-        "PoolRotation"
+        "PoolRotation",
+        "PoolAuthority"
       ]
     },
     {
@@ -1599,7 +1604,8 @@
       "path": "server/tests/receipt_probe/mod.rs",
       "sha256": "aa11378dfcda6fc5191350440b635b905584ac6e287399a2d53280d450e27fde",
       "models": [
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "PoolAuthority"
       ]
     },
     {

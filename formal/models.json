@@ -2860,5 +2860,95 @@
     "config": "PoolRotation_pending.cfg",
     "expected": "invariant:NoPendingDrain",
     "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_mixed.cfg",
+    "expected": "invariant:Authenticated",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_duplicate.cfg",
+    "expected": "invariant:Authenticated",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_early.cfg",
+    "expected": "invariant:Authenticated",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_old.cfg",
+    "expected": "invariant:Authenticated",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_pin.cfg",
+    "expected": "invariant:Authenticated",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_bound.cfg",
+    "expected": "invariant:AdmittedOperator",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_persist.cfg",
+    "expected": "invariant:Current",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_purge.cfg",
+    "expected": "invariant:Durable",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_recheck.cfg",
+    "expected": "invariant:Autonomous",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_revocation.cfg",
+    "expected": "invariant:NoRevocation",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_recovery.cfg",
+    "expected": "invariant:NoRecovery",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_retry.cfg",
+    "expected": "invariant:NoRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_probe.cfg",
+    "expected": "invariant:NoProbe",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAuthority",
+    "config": "PoolAuthority_lateReply.cfg",
+    "expected": "invariant:NoLateReply",
+    "kind": "boundary"
   }
 ]

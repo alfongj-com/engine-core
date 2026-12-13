@@ -107,6 +107,13 @@ docker compose build engine
 docker compose up -d --no-deps engine
 ```
 
+To rotate `ENGINE_SIGNING_TOKEN`, stop traffic and Engine, replace the
+secret in `ENGINE_ENV_FILE` and run
+`docker compose up -d --no-deps --force-recreate engine`.
+A plain `restart` keeps the container's original environment. Check that
+the new token can read `GET /v1/pools` and the old one fails before
+resuming traffic. Rotation preserves previously admitted work.
+
 If Redis restarted, review [the recovery procedure](../docs/operations.md#restart-and-recovery).
 Only after verifying the primary, data, marker and journal are intact, and
 with Engine stopped, run `docker compose run --rm --no-deps engine --reattach-recovery`
