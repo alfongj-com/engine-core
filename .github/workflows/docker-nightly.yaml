@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - server/Dockerfile
+      - compose.yaml
+      - .dockerignore
+      - server/src/bin/engine-pool.rs
+      - core/src/pools/**
+      - core/src/pools.rs
       - .github/workflows/docker-nightly.yaml
   push:
     branches:
@@ -72,10 +77,50 @@ jobs:
           file: ./server/Dockerfile
           platforms: ${{ matrix.platform }}
           push: ${{ github.event_name != 'pull_request' }}
+          load: ${{ github.event_name == 'pull_request' }}
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:nightly-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=nightly-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=nightly-${{ matrix.arch }}
+
+      - name: Verify offline provisioning, Compose startup and restart
+        if: github.event_name == 'pull_request'
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:nightly-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export COMPOSE_PROJECT_NAME="engine-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          export ENGINE_ENV_FILE="$RUNNER_TEMP/payment-engine.env"
+          export ENGINE_HOST_PORT=18609
+          docker tag "$IMAGE" engine-core:local
+          token="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          {
+            printf 'ENGINE_SIGNING_TOKEN=%s\n' "$token"
+            printf 'APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=%s\n' "$(openssl rand -hex 32)"
+            echo 'ENGINE_SIGNER_POOLS_FILE=/app/keys/payments.pool.json'
+            echo 'APP__QUEUE__EXECUTION_NAMESPACE=payments'
+          } > "$ENGINE_ENV_FILE"
+          trap 'docker compose down -v --remove-orphans; rm -f "$ENGINE_ENV_FILE"' EXIT
+          docker compose --profile tools config --quiet
+          docker compose run --rm pool generate --name payments --evm 4 --solana 4 \
+            --out /app/keys/payments.pool.json > "$RUNNER_TEMP/roster.json"
+          jq -e 'length == 1 and (.[0].evm | length == 4) and (.[0].solana | length == 4)' "$RUNNER_TEMP/roster.json"
+          docker compose run --rm pool inspect --file /app/keys/payments.pool.json \
+            | cmp "$RUNNER_TEMP/roster.json" -
+          docker compose up -d --wait redis
+          docker compose run --rm --no-deps engine --initialize-recovery
+          docker compose up -d --no-deps --no-build engine
+          check_engine() {
+            base="http://127.0.0.1:$ENGINE_HOST_PORT"
+            curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused "$base/health"
+            printf 'x-engine-signing-token: %s\n' "$token" | curl --fail --silent --show-error \
+              --header @- "$base/v1/pools" | jq -e --slurpfile roster "$RUNNER_TEMP/roster.json" '.result == $roster[0]'
+          }
+          check_engine
+          docker compose restart --no-deps engine
+          check_engine
 
       - name: Export digest
         if: github.event_name != 'pull_request'

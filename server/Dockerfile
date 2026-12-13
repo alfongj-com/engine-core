@@ -33,7 +33,7 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-# Copy the binary
+# Server and offline administration binaries
 COPY --from=builder /app/target/release/thirdweb-engine /app/thirdweb-engine
 COPY --from=builder /app/target/release/engine-recovery /app/engine-recovery
 COPY --from=builder /app/target/release/engine-pool /app/engine-pool
@@ -41,17 +41,12 @@ COPY --from=builder /app/target/release/engine-pool /app/engine-pool
 # Copy configuration files
 COPY --from=builder /app/server/configuration /app/configuration
 
-# Create non-root user for security
-RUN useradd -r -s /bin/false appuser
-RUN mkdir -p /app/data && chmod 0700 /app/data
-RUN chown -R appuser:appuser /app
+# Named volumes inherit these permissions on creation. Keep the binaries and
+# configuration root-owned. Only the state and provisioning mounts need writes.
+RUN useradd --system --user-group --shell /usr/sbin/nologin appuser \
+    && install -d -m 0700 -o appuser -g appuser /app/data /app/keys
 USER appuser
 
-# Set environment to production
 ENV APP_ENVIRONMENT=production
-
-# Expose port (assuming default port 8080, adjust if needed)
-EXPOSE 8080
-
-# Set entrypoint
-ENTRYPOINT ["./thirdweb-engine"]
+EXPOSE 3069
+ENTRYPOINT ["/app/thirdweb-engine"]
