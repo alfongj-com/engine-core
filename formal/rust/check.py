@@ -25,10 +25,12 @@ EVM_FINALITY = Path("core/src/finality/decision.rs")
 SOLANA_FINALITY = Path("executors/src/solana_executor/finality.rs")
 SOLANA_CLAIM = Path("executors/src/solana_executor/claim.rs")
 SOLANA_COUNTERS = Path("executors/src/solana_executor/counters.rs")
-INPUTS = [EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUNTERS, NONCE, DISPATCH, DEADLINE, FEES, POLICY, ROUTING,
+USEROP_EVENT = Path("executors/src/external_bundler/event.rs")
+INPUTS = [USEROP_EVENT, EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUNTERS, NONCE, DISPATCH, DEADLINE, FEES, POLICY, ROUTING,
           PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
+    "userop_event_requires_exact_abi",
     "depth_qualifies_only_covered_heights",
     "checkpoint_cas_is_monotone_and_fences_conflicts",
     "solana_settlement_requires_consistent_finalized_evidence",
@@ -143,6 +145,14 @@ def main():
         outcome["runs"].append(verify(ROOT / "formal/rust/Cargo.toml", output, "production",
                                       args.timeout, args.jobs))
         mutations = [
+            ("noncanonical_sender", USEROP_EVENT, "sender[..12] == [0; 12]", "true",
+             "userop_event_requires_exact_abi", "exact UserOperation event words"),
+            ("unknown_paymaster", USEROP_EVENT, "paymaster[12..] == self.paymaster", "true",
+             "userop_event_requires_exact_abi", "exact UserOperation event words"),
+            ("truncated_success", USEROP_EVENT, "data[32..63] == [0; 31]", "true",
+             "userop_event_requires_exact_abi", "exact UserOperation event words"),
+            ("swapped_gas", USEROP_EVENT, "data[64..96] == self.gas_cost", "data[64..96] == self.gas_used",
+             "userop_event_requires_exact_abi", "exact UserOperation event words"),
             ("unqualified_tip", EVM_FINALITY, "Qualified(head - depth)", "Qualified(head)",
              "depth_qualifies_only_covered_heights", "qualified boundary"),
             ("stale_checkpoint", EVM_FINALITY, "if !observation_current {", "if false {",

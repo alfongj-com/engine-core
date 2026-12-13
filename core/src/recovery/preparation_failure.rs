@@ -3,13 +3,16 @@
 use super::*;
 
 const WITNESS_KIND: &str = "eoa_preparation_failure";
+const USEROP_WITNESS_KIND: &str = "erc4337_preparation_failure";
 const SOLANA_WITNESS_KIND: &str = "solana_preparation_failure";
 
 /// Keep the journal encoding and the public status decoder in agreement.
 pub fn is_preparation_failure(kind: &str, evidence: &Value) -> bool {
     matches!(
         (kind, evidence["kind"].as_str()),
-        ("eoa", Some(WITNESS_KIND)) | ("solana", Some(SOLANA_WITNESS_KIND))
+        ("eoa", Some(WITNESS_KIND))
+            | ("erc4337", Some(USEROP_WITNESS_KIND))
+            | ("solana", Some(SOLANA_WITNESS_KIND))
     ) && evidence["error"].is_object()
 }
 
@@ -38,7 +41,7 @@ pub(super) fn retained_failure(
     let mut evidence: Value = serde_json::from_str(&encoded).map_err(|_| RecoveryError::Storage)?;
     if !matches!(
         evidence["kind"].as_str(),
-        Some(WITNESS_KIND | SOLANA_WITNESS_KIND)
+        Some(WITNESS_KIND | USEROP_WITNESS_KIND | SOLANA_WITNESS_KIND)
     ) {
         // A different decision still forbids execution but is not this proof.
         return Ok(None);
@@ -91,6 +94,27 @@ impl RecoveryJournal {
         self.preparation_failure("solana", id, payload, None).await
     }
 
+    /// An ERC-4337 build error can be terminal only if no signed operation
+    /// has been authorized. This competes with broadcast and cancellation
+    /// under the same journal guard and compares the generated nonce too.
+    pub async fn record_userop_preparation_failure(
+        self: &Arc<Self>,
+        id: &str,
+        payload: &Value,
+        error: Value,
+    ) -> Result<Option<Value>> {
+        self.preparation_failure("erc4337", id, payload, Some(error))
+            .await
+    }
+
+    pub async fn userop_preparation_failure(
+        self: &Arc<Self>,
+        id: &str,
+        payload: &Value,
+    ) -> Result<Option<Value>> {
+        self.preparation_failure("erc4337", id, payload, None).await
+    }
+
     async fn preparation_failure(
         self: &Arc<Self>,
         kind: &'static str,
@@ -101,6 +125,7 @@ impl RecoveryJournal {
         identity(kind, id)?;
         let witness = match kind {
             "eoa" => WITNESS_KIND,
+            "erc4337" => USEROP_WITNESS_KIND,
             "solana" => SOLANA_WITNESS_KIND,
             _ => return Err(RecoveryError::Invalid("unsupported preparation failure")),
         };

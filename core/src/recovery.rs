@@ -27,7 +27,9 @@ mod health;
 mod policy;
 use policy::{Action, Decision, Phase};
 mod terminal;
+mod userop_history;
 use group::{Change, Group, Operation};
+pub use userop_history::RecordedUserOp;
 pub mod metrics;
 
 struct SerialGuard<'a> {
@@ -1404,12 +1406,25 @@ impl RecoveryJournal {
         id: &str,
         payload: &Value,
     ) -> Result<()> {
+        self.validated_payload_record(kind, id, payload)
+            .await
+            .map(drop)
+    }
+
+    /// Return the already checked snapshot to guide receipt lookup. It cannot
+    /// authorize a subsequent write, failure projection or network send.
+    pub async fn validated_payload_record(
+        self: &Arc<Self>,
+        kind: &str,
+        id: &str,
+        payload: &Value,
+    ) -> Result<AdmissionRecord> {
         let fingerprint = admission_fingerprint(kind, payload)?;
         let record = self.admitted_record(kind, id, &fingerprint).await?;
         if canonical(&record.payload)? != canonical(payload)? {
             return Err(RecoveryError::Conflict);
         }
-        Ok(())
+        Ok(record)
     }
 
     /// Recognize only the durable unsigned ERC-4337 cancellation state. Queue
@@ -1609,10 +1624,6 @@ fn attempt_identity_matches(
             key_matches: bool,
         },
         Erc4337 {
-            chain_id: u64,
-            sender: Address,
-            entrypoint: Address,
-            nonce: U256,
             wanted: B256,
         },
     }
@@ -1677,13 +1688,7 @@ fn attempt_identity_matches(
                         {
                             return Err(RecoveryError::Conflict);
                         }
-                        ParsedIdentity::Erc4337 {
-                            chain_id,
-                            sender,
-                            entrypoint,
-                            nonce,
-                            wanted,
-                        }
+                        ParsedIdentity::Erc4337 { wanted }
                     }
                     _ => return Err(RecoveryError::Invalid("unsupported confirmation kind")),
                 };
@@ -1714,24 +1719,8 @@ fn attempt_identity_matches(
                         .and_then(|value| value.parse::<solana_signature::Signature>().ok())
                         == Some(*signature)
             }
-            ParsedIdentity::Erc4337 {
-                chain_id,
-                sender,
-                entrypoint,
-                nonce,
-                wanted,
-            } => {
-                let attempt: Value =
-                    serde_json::from_str(&payload).map_err(|_| RecoveryError::Storage)?;
-                let operation: engine_aa_types::VersionedUserOp = field(&attempt, "userOperation")?;
-                field::<u64>(&attempt, "chainId").ok() == Some(*chain_id)
-                    && field::<Address>(&attempt, "sender").ok() == Some(*sender)
-                    && field::<Address>(&attempt, "entrypoint").ok() == Some(*entrypoint)
-                    && field::<U256>(&attempt, "nonce").ok() == Some(*nonce)
-                    && operation
-                        .hash_with_custom_entrypoint(*chain_id, *entrypoint)
-                        .ok()
-                        == Some(*wanted)
+            ParsedIdentity::Erc4337 { wanted } => {
+                RecordedUserOp::decode(&payload, key)?.hash()? == *wanted
             }
         };
         if matches {

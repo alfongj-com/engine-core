@@ -217,97 +217,41 @@ where
             Duration::from_secs(60),
         )
     }
-}
 
-impl<CS> ExecutorStage for ExternalBundlerSendHandler<CS>
-where
-    CS: ChainService + Send + Sync + 'static,
-{
-    fn executor_name() -> &'static str {
-        "erc4337"
+    async fn release_before_send(&self, chain: u64, account: Address, lock: Option<&str>) {
+        if let Some(lock) = lock
+            && let Err(error) = self
+                .deployment_lock
+                .release_lock_if_owner(chain, &account, lock)
+                .await
+        {
+            tracing::warn!(
+                ?error,
+                ?account,
+                "Failed to release deployment lock before broadcast"
+            );
+        }
     }
 
-    fn stage_name() -> &'static str {
-        "send"
-    }
-}
-
-impl<CS> WebhookCapable for ExternalBundlerSendHandler<CS>
-where
-    CS: ChainService + Send + Sync + 'static,
-{
-    fn webhook_queue(&self) -> &Arc<Queue<WebhookJobHandler>> {
-        &self.webhook_queue
-    }
-}
-
-impl<CS> twmq::DurableExecution for ExternalBundlerSendHandler<CS>
-where
-    CS: ChainService + Send + Sync + 'static,
-{
-    type Output = ExternalBundlerSendResult;
-    type ErrorData = ExternalBundlerSendError;
-    type JobData = ExternalBundlerSendJobData;
-
-    #[tracing::instrument(skip(self, job), fields(transaction_id = job.job.id, stage = Self::stage_name(), executor = Self::executor_name()))]
-    async fn process(
+    async fn build_and_send(
         &self,
-        job: &BorrowedJob<Self::JobData>,
-    ) -> JobResult<Self::Output, Self::ErrorData> {
-        let operation = async {
-            let job_data = &job.job.data;
-            if let Some(journal) = engine_core::recovery::global() {
-                let payload = serde_json::to_value(job_data).map_err(|_| {
-                    ExternalBundlerSendError::InternalError {
-                        message: "Cannot encode recovery payload".into(),
-                    }
-                    .nack(Some(Duration::from_secs(10)), RequeuePosition::Last)
-                })?;
-                validate_send_admission(&journal, &job_data.transaction_id, &payload).await?;
-            }
-            // A prior broadcast reservation is durable evidence of an unknown
-            // outcome. Later build/provider errors cannot turn it into failure.
-            let previously_broadcast = if let Some(journal) = engine_core::recovery::global() {
-                journal
-                    .admission("erc4337", &job_data.transaction_id)
-                    .await
-                    .map_err(crate::recovery::from_journal_error)
-                    .map_err(|error| {
-                        crate::recovery::nack(error, Duration::from_secs(10), |error| {
-                            ExternalBundlerSendError::InternalError {
-                                message: error.to_string(),
-                            }
-                        })
-                    })?
-                    .is_some_and(|admission| admission.replay_key.is_some())
-            } else {
-                false
-            };
-            let result = async {
-        let nonce = job_data.pregenerated_nonce.ok_or_else(|| ExternalBundlerSendError::InternalError {
-            message: "Job has no persisted UserOperation nonce. Reconcile its on-chain outcome before resubmitting; legacy jobs cannot be retried safely.".to_string(),
-        }).map_err_fail()?;
+        job: &BorrowedJob<ExternalBundlerSendJobData>,
+        authority: Option<&CheckedSend<'_>>,
+    ) -> JobResult<ExternalBundlerSendResult, ExternalBundlerSendError> {
+        let job_data = &job.job.data;
+        let Some(nonce) = job_data.pregenerated_nonce else {
+            return Err(ExternalBundlerSendError::InternalError {
+                message: "Missing persisted UserOperation nonce. Reconcile the legacy job before resubmitting.".into(),
+            }.nack(Some(Duration::from_secs(3600)), RequeuePosition::Last));
+        };
 
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let age_seconds = now_secs.saturating_sub(job.job.created_at);
-        if age_seconds > 24 * 60 * 60 {
-            tracing::error!(
-                transaction_id = job_data.transaction_id,
-                attempts = job.attempts(),
-                age_seconds,
-                "External bundler send job exceeded automatic retry age; parking for reconciliation"
-            );
-            return Err(ExternalBundlerSendError::InternalError {
-                message: format!(
-                    "Send job exceeded automatic retry age of 24h (current age: {age_seconds}s, attempts: {attempts}); outcome remains unresolved, reconcile the persisted nonce",
-                    attempts = job.attempts()
-                ),
-            })
-            .map_err_nack(Some(Duration::from_secs(3600)), RequeuePosition::Last);
-        }
+        let expired = age_seconds > 24 * 60 * 60;
+        let retry = Duration::from_secs(if expired { 3600 } else { 10 });
 
         // 1. Get Chain
         let chain = self
@@ -317,7 +261,7 @@ where
                 chain_id: job_data.chain_id,
                 message: format!("Failed to get chain instance: {e}"),
             })
-            .map_err_fail()?;
+            .map_err_nack(Some(retry), RequeuePosition::Last)?;
 
         let chain_auth_headers = job
             .job
@@ -330,6 +274,26 @@ where
             .map_err_fail()?;
 
         let chain = chain.with_new_default_headers(chain_auth_headers);
+        if chain.chain_id() != job_data.chain_id {
+            return Err(ExternalBundlerSendError::InternalError {
+                message: "Configured chain differs from admission".into(),
+            }
+            .nack(Some(retry), RequeuePosition::Last));
+        }
+        // Reconcile before deployment discovery or building another candidate.
+        // The age limit forbids fresh sends, not read-only receipt recovery.
+        if let Some(authority) = authority
+            && let Some(sent) = authority
+                .recover(&chain, job_data, nonce, job.attempts(), retry)
+                .await?
+        {
+            return Ok(sent);
+        }
+        if expired {
+            return Err(ExternalBundlerSendError::InternalError {
+                message: "Send job exceeded automatic retry age of 24h. Polling the persisted nonce without rebuilding.".into(),
+            }.nack(Some(retry), RequeuePosition::Last));
+        }
 
         // 2. Parse Account Salt using the helper method
         let salt_data = job_data
@@ -364,10 +328,30 @@ where
                 message: e.to_string(),
                 inner_error: Some(e),
             })
-            .map_err_fail()?,
+            .map_err(|error| {
+                if is_external_bundler_error_retryable(&error) {
+                    error.nack(Some(Duration::from_secs(10)), RequeuePosition::Last)
+                } else {
+                    error.fail()
+                }
+            })?,
         };
 
         tracing::debug!(account_address = ?smart_account.address, "Smart account determined");
+
+        let entrypoint = job_data
+            .execution_options
+            .entrypoint_details
+            .entrypoint_address;
+        let replay_key = format!(
+            "erc4337:{}:{:#x}:{:#x}:{}",
+            job_data.chain_id, entrypoint, smart_account.address, nonce
+        );
+        // Catch a known conflicting replay owner, cancellation or chain
+        // halt before requesting a signature. Recheck at the send boundary.
+        if let Some(authority) = authority {
+            authority.preflight(&replay_key).await?;
+        }
 
         // 4. Handle Deployment Management
         let is_deployed_check = smart_account.is_deployed(&chain);
@@ -438,9 +422,7 @@ where
         let needs_init_code = deployment_lock_id.is_some();
         tracing::debug!(lock_acquired = ?needs_init_code);
 
-        // 5. Reuse the persisted nonce, including after uncertain broadcasts.
-
-        // 6. Prepare Init Call Data
+        // 5. Prepare Init Call Data
         let init_call_data = get_account_factory(
             &chain,
             job_data
@@ -451,32 +433,23 @@ where
         )
         .init_calldata(job_data.execution_options.signer_address, salt_data);
 
-        // 7. Encode Call Data
+        // 6. Encode Call Data
         let call_data = if job_data.transactions.len() == 1 {
             smart_account.encode_execute(&job_data.transactions[0])
         } else {
             smart_account.encode_execute_batch(&job_data.transactions)
         };
 
-        // 7.1. Calculate custom call gas limit
-        let custom_call_gas_limit = {
-            let gas_limits: Vec<u64> = job_data
-                .transactions
-                .iter()
-                .filter_map(|tx| tx.gas_limit)
-                .collect();
+        // Estimate when any limit is absent. Accumulate in the wire type,
+        // since two valid u64 limits may overflow a u64 sum.
+        let custom_call_gas_limit = job_data
+            .transactions
+            .iter()
+            .try_fold(U256::ZERO, |sum, tx| {
+                tx.gas_limit.map(|gas| sum + U256::from(gas))
+            });
 
-            if gas_limits.len() == job_data.transactions.len() {
-                // All transactions have gas limits specified, sum them up
-                let total_gas: u64 = gas_limits.iter().sum();
-                Some(U256::from(total_gas))
-            } else {
-                // Not all transactions have gas limits specified
-                None
-            }
-        };
-
-        // 8. Build User Operation
+        // 7. Build User Operation
         let builder_config = UserOpBuilderConfig {
             account_address: smart_account.address,
             signer_address: job_data.execution_options.signer_address,
@@ -497,26 +470,18 @@ where
                 tracing::error!(error = ?e, "Error building user operation");
                 let mapped_error =
                     map_build_error(&e, smart_account.address, nonce, deployment_lock_id.clone());
-                if mapped_error.acquired_lock().is_none() {
-                    if let Some(lock_id) = deployment_lock_id.as_deref() {
-                        if let Err(release_err) = self
-                            .deployment_lock
-                            .release_lock_if_owner(
-                                job_data.chain_id,
-                                &smart_account.address,
-                                lock_id,
-                            )
-                            .await
-                        {
-                            tracing::warn!(
-                                error = ?release_err,
-                                account = ?smart_account.address,
-                                "Failed to release deployment lock after pre-broadcast build error"
-                            );
-                        }
-                    }
+                // A build failure cannot depend on later queue hooks to release
+                // a token. The durable failure is independent of this lease.
+                let retry = is_external_bundler_error_retryable(&mapped_error);
+                if mapped_error.acquired_lock().is_none() || !retry {
+                    self.release_before_send(
+                        job_data.chain_id,
+                        smart_account.address,
+                        deployment_lock_id.as_deref(),
+                    )
+                    .await;
                 }
-                return Err(if is_external_bundler_error_retryable(&mapped_error) {
+                return Err(if retry {
                     mapped_error.nack(Some(Duration::from_secs(10)), RequeuePosition::Last)
                 } else {
                     mapped_error.fail()
@@ -526,28 +491,21 @@ where
 
         tracing::debug!("User operation built");
 
-        let entrypoint = job_data
-            .execution_options
-            .entrypoint_details
-            .entrypoint_address;
-        let expected_hash = match signed_user_op
-            .hash_with_custom_entrypoint(job_data.chain_id, entrypoint)
-        {
+        let expected_hash = match checked_hash(
+            &signed_user_op,
+            smart_account.address,
+            nonce,
+            job_data.chain_id,
+            entrypoint,
+        ) {
             Ok(hash) => hash,
             Err(error) => {
-                if let Some(lock_id) = deployment_lock_id.as_deref() {
-                    if let Err(release_err) = self
-                        .deployment_lock
-                        .release_lock_if_owner(job_data.chain_id, &smart_account.address, lock_id)
-                        .await
-                    {
-                        tracing::warn!(
-                            error = ?release_err,
-                            account = ?smart_account.address,
-                            "Failed to release deployment lock after UserOp hash error"
-                        );
-                    }
-                }
+                self.release_before_send(
+                    job_data.chain_id,
+                    smart_account.address,
+                    deployment_lock_id.as_deref(),
+                )
+                .await;
                 return Err(ExternalBundlerSendError::InternalError {
                     message: error.to_string(),
                 }
@@ -555,45 +513,28 @@ where
             }
         };
 
-        // 9. Send to Bundler
-        if let Some(journal) = engine_core::recovery::global() {
-            let replay_key = format!(
-                "erc4337:{}:{:#x}:{:#x}:{}",
-                job_data.chain_id, entrypoint, smart_account.address, nonce
-            );
-            if let Err(error) = journal
-                .before_broadcast(
-                    "erc4337",
-                    &job_data.transaction_id,
+        // 8. Send to Bundler
+        if let Some(authority) = authority
+            && let Err(error) = authority
+                .authorize(
                     &replay_key,
-                    serde_json::json!({"chainId":job_data.chain_id, "sender":smart_account.address,
-                    "entrypoint":entrypoint,
-                    "nonce":nonce, "userOperation":signed_user_op}),
+                    serde_json::json!({
+                        "chainId": job_data.chain_id,
+                        "sender": smart_account.address,
+                        "entrypoint": entrypoint,
+                        "nonce": nonce,
+                        "userOperation": signed_user_op,
+                    }),
                 )
                 .await
-            {
-                if let Some(lock_id) = deployment_lock_id.as_deref() {
-                    if let Err(release_err) = self
-                        .deployment_lock
-                        .release_lock_if_owner(job_data.chain_id, &smart_account.address, lock_id)
-                        .await
-                    {
-                        tracing::warn!(
-                            error = ?release_err,
-                            account = ?smart_account.address,
-                            "Failed to release deployment lock after pre-broadcast journal error"
-                        );
-                    }
-                }
-                let error = crate::recovery::from_journal_error(error);
-                return Err(crate::recovery::nack(
-                    error,
-                    Duration::from_secs(10),
-                    |error| ExternalBundlerSendError::InternalError {
-                        message: error.to_string(),
-                    },
-                ));
-            }
+        {
+            self.release_before_send(
+                job_data.chain_id,
+                smart_account.address,
+                deployment_lock_id.as_deref(),
+            )
+            .await;
+            return Err(send_admission_nack(error));
         }
         let user_op_hash = send_built_userop_with_hash(
             &chain,
@@ -627,8 +568,61 @@ where
             deployment_lock_acquired: needs_init_code,
             deployment_lock_id,
         })
-        }.await;
-            result.map_err(|error| preserve_unknown_outcome(error, previously_broadcast))
+    }
+}
+
+impl<CS> ExecutorStage for ExternalBundlerSendHandler<CS>
+where
+    CS: ChainService + Send + Sync + 'static,
+{
+    fn executor_name() -> &'static str {
+        "erc4337"
+    }
+
+    fn stage_name() -> &'static str {
+        "send"
+    }
+}
+
+impl<CS> WebhookCapable for ExternalBundlerSendHandler<CS>
+where
+    CS: ChainService + Send + Sync + 'static,
+{
+    fn webhook_queue(&self) -> &Arc<Queue<WebhookJobHandler>> {
+        &self.webhook_queue
+    }
+}
+
+impl<CS> twmq::DurableExecution for ExternalBundlerSendHandler<CS>
+where
+    CS: ChainService + Send + Sync + 'static,
+{
+    type Output = ExternalBundlerSendResult;
+    type ErrorData = ExternalBundlerSendError;
+    type JobData = ExternalBundlerSendJobData;
+
+    #[tracing::instrument(skip(self, job), fields(transaction_id = job.job.id, stage = Self::stage_name(), executor = Self::executor_name()))]
+    async fn process(
+        &self,
+        job: &BorrowedJob<Self::JobData>,
+    ) -> JobResult<Self::Output, Self::ErrorData> {
+        let operation = async {
+            let data = &job.job.data;
+            if job.id() != data.transaction_id {
+                return Err(ExternalBundlerSendError::InternalError {
+                    message: "Send queue ID differs from admitted transaction ID".into(),
+                }
+                .nack(Some(Duration::from_secs(3600)), RequeuePosition::Last));
+            }
+            let authority = match engine_core::recovery::global() {
+                Some(journal) => Some(CheckedSend::claim(journal, data).await?),
+                None => None,
+            };
+            let result = self.build_and_send(job, authority.as_ref()).await;
+            match (result, authority) {
+                (Err(JobError::Fail(error)), Some(checked)) => Err(checked.reject(error).await),
+                (other, _) => other,
+            }
         };
         engine_core::recovery::fairness::scope(
             engine_core::recovery::fairness::ChainScope::Evm(job.job.data.chain_id),
@@ -748,24 +742,11 @@ where
     }
 }
 
-async fn validate_send_admission(
-    journal: &Arc<engine_core::recovery::RecoveryJournal>,
-    id: &str,
-    payload: &serde_json::Value,
-) -> JobResult<(), ExternalBundlerSendError> {
-    let error = match journal.validate_payload("erc4337", id, payload).await {
-        Ok(()) => return Ok(()),
-        Err(error) => error,
-    };
-    // Only a matching, unattempted cancellation permits permanent completion.
-    // All journal/continuity failures and ambiguous broadcasts remain retryable.
-    match journal.cancelled_unbroadcast_payload(id, payload).await {
-        Ok(true) => return Err(ExternalBundlerSendError::UserCancelled.fail()),
-        Ok(false) => {}
-        Err(error) => return Err(send_admission_nack(error)),
-    }
-    Err(send_admission_nack(error))
-}
+#[path = "send_recovery.rs"]
+mod recovery;
+#[cfg(test)]
+use recovery::validate_send_admission;
+use recovery::{CheckedSend, checked_hash};
 
 fn send_admission_nack(
     error: engine_core::recovery::RecoveryError,
@@ -791,8 +772,7 @@ async fn send_built_userop(
     lock_id: Option<String>,
     attempts: u32,
 ) -> JobResult<Bytes, ExternalBundlerSendError> {
-    let expected = userop
-        .hash_with_custom_entrypoint(chain.chain_id(), entrypoint)
+    let expected = checked_hash(userop, account.address, nonce, chain.chain_id(), entrypoint)
         .map_err(|error| ExternalBundlerSendError::InternalError {
             message: error.to_string(),
         })
@@ -831,18 +811,6 @@ async fn send_built_userop_with_hash(
     Ok(Bytes::copy_from_slice(expected.as_slice()))
 }
 
-fn preserve_unknown_outcome(
-    error: JobError<ExternalBundlerSendError>,
-    previously_broadcast: bool,
-) -> JobError<ExternalBundlerSendError> {
-    match error {
-        JobError::Fail(error) if previously_broadcast => {
-            error.nack(Some(Duration::from_secs(60)), RequeuePosition::Last)
-        }
-        other => other,
-    }
-}
-
 // --- Error Mapping Helpers ---
 
 /// Attempts to parse a policy error from an error message/body
@@ -860,6 +828,10 @@ fn map_build_error(
     // First check if this is a paymaster policy error
     if let EngineError::PaymasterError { kind, .. } = engine_error {
         match kind {
+            RpcErrorKind::TransportHttpError {
+                status: 408 | 429 | 500..=599,
+                ..
+            } => {}
             RpcErrorKind::TransportHttpError { body, .. } => {
                 if let Some(policy_response) = try_parse_policy_error(body) {
                     return ExternalBundlerSendError::PolicyRestriction {
@@ -938,8 +910,10 @@ fn is_external_bundler_error_retryable(e: &ExternalBundlerSendError) -> bool {
         // User cancellations are not retryable
         ExternalBundlerSendError::UserCancelled => false,
 
-        // Account determination failures are generally not retryable (validation errors)
-        ExternalBundlerSendError::AccountDeterminationFailed { .. } => false,
+        ExternalBundlerSendError::AccountDeterminationFailed {
+            inner_error: Some(inner),
+            ..
+        } => is_build_error_retryable(inner),
 
         // Invalid account salt is not retryable (validation error)
         ExternalBundlerSendError::InvalidAccountSalt { .. } => false,

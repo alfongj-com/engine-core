@@ -46,7 +46,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "9bde32d32d512530ad4f42099b1f40ae38ecbf2a1726e4abcfd6e4d2002f4f6b",
+      "sha256": "943ce5c22a03cb681fab45f1dd18a4b7a64370c0fcaea0ba9206ba9c6c4e2d05",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -64,7 +64,9 @@
         "CheckpointRace",
         "PoolNetwork",
         "JournalLanes",
-        "JournalPeers"
+        "JournalPeers",
+        "UserOpSend",
+        "UserOpReceipt"
       ]
     },
     {
@@ -104,7 +106,8 @@
         "DisasterRecovery",
         "Finality",
         "PooledExecution",
-        "CheckpointRace"
+        "CheckpointRace",
+        "UserOpReceipt"
       ]
     },
     {
@@ -328,25 +331,30 @@
     },
     {
       "path": "executors/src/external_bundler/confirm.rs",
-      "sha256": "25a974c5c43812ea55d4f710a927b54c8814ea219e3ccd8a0c55e6a943f54a2c",
+      "sha256": "5743990ce5aff533b0a43afc8bc7b58c141c68f3d3c5d07263fecf9061a104ab",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "UserOpSend",
+        "UserOpReceipt"
       ]
     },
     {
       "path": "executors/src/external_bundler/send.rs",
-      "sha256": "c5042c851c86d7568cb8ba3c708dcb218492cbeb03001b680b5250af1c3d98a3",
+      "sha256": "4f3f8f430dd38708bfa53d38b1c9e41d7099787cdbeca134aba4f551611d0110",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "UserOpSend",
+        "UserOpReceipt"
       ]
     },
     {
       "path": "executors/src/external_bundler/send_security_tests.rs",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "UserOpSend"
       ],
-      "sha256": "1449ea9bb4cf97e798c9f92eb62cf385b5f7e528379205ed77774e02d63e637a"
+      "sha256": "524ad4e9f79994a1089bd12c2e8cf4116496d0e494e28e00eda131efa0c7969a"
     },
     {
       "path": "executors/src/finality.rs",
@@ -361,13 +369,15 @@
     },
     {
       "path": "executors/src/finality_tests.rs",
-      "sha256": "086888ae3c5f31a1eb13be4b6f6d77e0e55c60ec5bfc65a96c45baee8967a756",
+      "sha256": "0e41486eef2abd212976d9dfb074840712e9810c745fb7762bcb807916bd8e22",
       "models": [
         "DisasterRecovery",
         "Finality",
         "DepthCheckpoint",
         "CheckpointRace",
-        "DepthPoll"
+        "DepthPoll",
+        "UserOpSend",
+        "UserOpReceipt"
       ]
     },
     {
@@ -387,7 +397,9 @@
         "DisasterRecoveryProjection",
         "JournalGroup",
         "EoaDispatch",
-        "NonceAllocator"
+        "NonceAllocator",
+        "UserOpSend",
+        "UserOpReceipt"
       ]
     },
     {
@@ -916,17 +928,19 @@
       "models": [
         "EoaPreparationFailure",
         "PooledExecution",
-        "JournalPacking"
+        "JournalPacking",
+        "UserOpSend"
       ],
-      "sha256": "4019653cf265042c1313c2eccf5352ae67817131c3ca9c52a4ea3fa87c02f112"
+      "sha256": "189c25972c18a31fa551f12af28a1ede44408e788a93b9fb53f892c7d02e7277"
     },
     {
       "path": "core/src/recovery/preparation_failure_tests.rs",
       "models": [
         "EoaPreparationFailure",
-        "PooledExecution"
+        "PooledExecution",
+        "UserOpSend"
       ],
-      "sha256": "0cea7e0d018bc5d4e58be539224dce4dbc3aea2bf417302b5551c851d6436bae"
+      "sha256": "c348ee33e2b3ca09bbbb0e2daaaa89ebda681e286ad9e4ac8662f899167d0043"
     },
     {
       "path": "executors/src/eoa/worker/send_preparation_failure_tests.rs",
@@ -984,7 +998,8 @@
         "EoaRecovery",
         "SolanaRetainedAttempt",
         "PooledExecution",
-        "JournalPacking"
+        "JournalPacking",
+        "UserOpSend"
       ]
     },
     {
@@ -1028,7 +1043,8 @@
         "PooledExecution",
         "JournalPacking",
         "CheckpointRace",
-        "PoolNetwork"
+        "PoolNetwork",
+        "UserOpReceipt"
       ]
     },
     {
@@ -1057,7 +1073,8 @@
         "IntentCancellation",
         "JournalGroup",
         "JournalPacking",
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "UserOpSend"
       ]
     },
     {
@@ -1355,7 +1372,8 @@
         "PoolNetwork",
         "JournalGroup",
         "JournalPacking",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "UserOpReceipt"
       ]
     },
     {
@@ -1425,6 +1443,88 @@
         "SolanaAttemptCAS",
         "SolanaProcessingLease",
         "SolanaRetainedAttempt"
+      ]
+    },
+    {
+      "path": "aa-types/src/userop.rs",
+      "sha256": "2d9370a4025e8bfc9c681ef0ab67d1f567cfb386cf943c2a9ad6fbd8de550cd6",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/retry.rs",
+      "sha256": "e38c2281f7357382daff006b7ae519f7b2da8bd8a80e957573a9718742d27dc8",
+      "models": [
+        "UserOpSend"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/send_recovery.rs",
+      "sha256": "f18376af6df96f19efc27a989fc1517189f35cf1bd8d61f3a388a71a7cbaeeea",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/event.rs",
+      "sha256": "aaad8c624e3d8506ed118e27df891d01e826809c62c594276aad7386faf26250",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "core/src/rpc_clients/bundler.rs",
+      "sha256": "80162888a64bfe5e8a0e03ade9ed2e67b85b01adea5405fce11cbb2657e85a1a",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "core/src/recovery/userop_history.rs",
+      "sha256": "b1cbd2375a580d3c8daac3676c81210250eb935422f9afd4fad087fca7e174c8",
+      "models": [
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/deployment.rs",
+      "sha256": "706c62b3d316d86b37cf4d407e9a77f1a495f2cf819740fcc9549736bc981f6d",
+      "models": [
+        "UserOpSend"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/deployment_tests.rs",
+      "sha256": "9ffd6bc2f59cb8229217fc9a444d33973c36a5a82fe9d6fcd098ad4ec5dc0fa1",
+      "models": [
+        "UserOpSend"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/mod.rs",
+      "sha256": "102f14230edb3c7ec9d85a28f9ccd77a0b073b2a6f285682c8167553741bc798",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/history.rs",
+      "sha256": "f7f1eee50d55a7f4183324c4a7d8fe74d78b87790a2ff7d0e38ec78315a29041",
+      "models": [
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/history_tests.rs",
+      "sha256": "1c279bf904ebcc591619eccdc5e4f41a6d8c42c171ec1387c12e9f2e0c38751e",
+      "models": [
+        "UserOpReceipt"
       ]
     }
   ],

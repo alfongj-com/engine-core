@@ -94,6 +94,8 @@ impl ChainService for Service {
 struct State {
     receipt: Option<Value>,
     userop: Option<Value>,
+    userop_lookups: Vec<Value>,
+    match_userop_hash: bool,
     head: u64,
     block_hash: B256,
     block_overrides: std::collections::BTreeMap<u64, B256>,
@@ -132,6 +134,8 @@ impl Fixture {
         let state = Arc::new(Mutex::new(State {
             receipt: Some(receipt(true)),
             userop: None,
+            userop_lookups: vec![],
+            match_userop_hash: false,
             head: 9,
             block_hash: B256::repeat_byte(10),
             block_overrides: Default::default(),
@@ -174,7 +178,15 @@ impl Fixture {
                     state.calls.push(method.to_owned());
                     match method {
                         "eth_getTransactionReceipt" => json!({"result":state.receipt}),
-                        "eth_getUserOperationReceipt" => json!({"result":state.userop}),
+                        "eth_getUserOperationReceipt" => {
+                            let hash = &request["params"][0];
+                            state.userop_lookups.push(hash.clone());
+                            let found = state
+                                .userop
+                                .as_ref()
+                                .filter(|op| !state.match_userop_hash || op["userOpHash"] == *hash);
+                            json!({"result":found})
+                        }
                         "tw_getTransactionHash" => {
                             json!({"result":{"status":"success","transactionHash":B256::repeat_byte(1)}})
                         }
@@ -631,17 +643,84 @@ async fn erc4337_requires_identity_canonical_event_and_finality_for_both_outcome
     assert_nack(handler.process(&queued).await); // contradicts canonical EntryPoint event
     {
         let mut s = f.state.lock().unwrap();
-        s.userop = Some(operation);
+        s.userop = Some(operation.clone());
         s.receipt.as_mut().unwrap()["logs"] = json!([]);
     }
     assert_nack(handler.process(&queued).await); // missing event cannot claim even final inclusion
-    f.state.lock().unwrap().receipt = Some(outer);
+    // Conflicts within a candidate, across candidates, or between providers
+    // all leave the confirmation pending. None is evidence of a revert.
+    for (pointer, value) in [
+        ("/removed", json!(true)),
+        ("/blockHash", json!(B256::repeat_byte(99))),
+        ("/blockNumber", json!("0xb")),
+        ("/transactionHash", json!(B256::repeat_byte(99))),
+        ("/transactionIndex", json!("0x1")),
+        ("/topics/2", json!(B256::repeat_byte(5))),
+        ("/topics/3", json!(B256::repeat_byte(3))),
+        ("/data", json!("0x")),
+    ] {
+        let mut changed = log.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        for logs in [
+            json!([changed]),
+            json!([log, changed]),
+            json!([changed, log]),
+        ] {
+            let mut chain = outer.clone();
+            chain["logs"] = logs;
+            f.state.lock().unwrap().receipt = Some(chain);
+            assert_nack(handler.process(&queued).await);
+        }
+    }
+    f.state.lock().unwrap().receipt = Some(outer.clone());
+    for (pointer, value) in [
+        ("/receipt/status", json!("0x0")),
+        ("/receipt/transactionIndex", json!("0x2")),
+        ("/receipt/blockNumber", json!("0xc")),
+        ("/paymaster", json!(Address::repeat_byte(3))),
+        ("/actualGasCost", json!("0x65")),
+        ("/actualGasUsed", json!("0xb")),
+    ] {
+        let mut changed = operation.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        f.state.lock().unwrap().userop = Some(changed);
+        assert_nack(handler.process(&queued).await);
+    }
+    {
+        let mut s = f.state.lock().unwrap();
+        s.userop = Some(operation.clone());
+        s.receipt.as_mut().unwrap()["logs"] = json!([log, log]);
+    }
+    assert_nack(handler.process(&queued).await);
+    // An unrelated operation in the same transaction does not make the
+    // requested operation ambiguous.
+    let mut unrelated = log.clone();
+    unrelated["topics"][1] = json!(B256::repeat_byte(7));
+    f.state.lock().unwrap().receipt.as_mut().unwrap()["logs"] = json!([unrelated, log]);
     assert!(matches!(
         handler.process(&queued).await,
         Err(JobError::Fail(
             UserOpConfirmationError::TransactionFailed { .. }
         ))
     ));
+
+    // Positive success path with a nonzero paymaster.
+    let mut success_data =
+        hex::decode(log["data"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+    success_data[63] = 1;
+    let paymaster = Address::repeat_byte(3);
+    let mut success_log = log.clone();
+    success_log["data"] = json!(format!("0x{}", hex::encode(success_data)));
+    success_log["topics"][3] = json!(paymaster.into_word());
+    {
+        let mut s = f.state.lock().unwrap();
+        let receipt = s.userop.as_mut().unwrap();
+        receipt["success"] = json!(true);
+        receipt["paymaster"] = json!(paymaster);
+        receipt["receipt"]["logs"] = json!([success_log]);
+        s.receipt.as_mut().unwrap()["logs"] = json!([success_log]);
+    }
+    assert!(handler.process(&queued).await.is_ok());
     f.cleanup().await;
 }
 
@@ -1300,3 +1379,6 @@ async fn depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_
     f.cleanup().await;
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[path = "external_bundler/history_tests.rs"]
+mod userop_history;

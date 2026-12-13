@@ -2152,5 +2152,197 @@
     "config": "DepthPoll_older.cfg",
     "expected": "invariant:NoOlderRevert",
     "kind": "witness"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_id.cfg",
+    "expected": "invariant:ExactClaim",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_nonce.cfg",
+    "expected": "invariant:ExactClaim",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_bound.cfg",
+    "expected": "invariant:RejectionIsUnsigned",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_cached.cfg",
+    "expected": "invariant:NoCachedFailure",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_afterReject.cfg",
+    "expected": "invariant:RejectionIsUnsigned",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_afterCancel.cfg",
+    "expected": "invariant:CancellationIsUnsigned",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_afterSettlement.cfg",
+    "expected": "invariant:ClosedToNewGrants",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_grant.cfg",
+    "expected": "invariant:SignedBeforeEmit",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_early.cfg",
+    "expected": "invariant:NoEarlyFailure",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_last.cfg",
+    "expected": "invariant:ProjectionHasProof",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_foreign.cfg",
+    "expected": "invariant:WinnerWasAuthorized",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_restart.cfg",
+    "expected": "invariant:ProjectionHasProof",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_crash.cfg",
+    "expected": "invariant:NoRecoveredFailure",
+    "kind": "witness"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_winner.cfg",
+    "expected": "invariant:NoEarlierWinner",
+    "kind": "witness"
+  },
+  {
+    "module": "UserOpSend",
+    "config": "UserOpSend_race.cfg",
+    "expected": "invariant:NoReadyRace",
+    "kind": "witness"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_foreign.cfg",
+    "expected": "invariant:BoundHashes",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_substitute.cfg",
+    "expected": "invariant:MatchedQuery",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_stuck.cfg",
+    "expected": "invariant:CompleteScan",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_hint.cfg",
+    "expected": "invariant:HintCannotSettle",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_halt.cfg",
+    "expected": "invariant:HaltFencesWrite",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_latest.cfg",
+    "expected": "invariant:CorrectAttribution",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_outer.cfg",
+    "expected": "invariant:CorrectOutcome",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_wrongHash.cfg",
+    "expected": "invariant:CanonicalEvent",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_duplicate.cfg",
+    "expected": "invariant:CanonicalEvent",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_placement.cfg",
+    "expected": "invariant:CanonicalEvent",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_fields.cfg",
+    "expected": "invariant:CanonicalEvent",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_pending.cfg",
+    "expected": "invariant:CanonicalEvent",
+    "kind": "fault"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_recovery.cfg",
+    "expected": "invariant:NoRecoveredSend",
+    "kind": "witness"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_rotated.cfg",
+    "expected": "invariant:NoMiddleWinner",
+    "kind": "witness"
+  },
+  {
+    "module": "UserOpReceipt",
+    "config": "UserOpReceipt_revert.cfg",
+    "expected": "invariant:NoOldRevert",
+    "kind": "witness"
   }
 ]

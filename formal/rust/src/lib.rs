@@ -20,6 +20,8 @@ mod solana_counters;
 #[path = "../../../executors/src/solana_executor/finality.rs"]
 mod solana_finality;
 mod state_table;
+#[path = "../../../executors/src/external_bundler/event.rs"]
+mod userop_event;
 
 /// Only the three enum tags substitute for the serde type in recovery.rs.
 /// The phase decoder and consistency rule are production implementations.
@@ -186,6 +188,47 @@ fn check_claim(journal: Option<u8>, terminal: bool, key: Option<u64>, attempt: O
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    #[kani::proof]
+    fn userop_event_requires_exact_abi() {
+        let outcome = userop_event::Outcome {
+            sender: kani::any(),
+            paymaster: kani::any(),
+            nonce: kani::any(),
+            success: kani::any(),
+            gas_cost: kani::any(),
+            gas_used: kani::any(),
+        };
+        // Build independent canonical words, including left-padding of
+        // addresses and the 256-bit ABI representation of a boolean.
+        let encoded_address = |bytes: [u8; 20]| {
+            let mut word = [0; 32];
+            word[12..].copy_from_slice(&bytes);
+            word
+        };
+        let mut body = [0; 128];
+        body[0..32].copy_from_slice(&outcome.nonce);
+        body[63] = if outcome.success { 1 } else { 0 };
+        body[64..96].copy_from_slice(&outcome.gas_cost);
+        body[96..128].copy_from_slice(&outcome.gas_used);
+
+        let sender: [u8; 32] = kani::any();
+        let paymaster: [u8; 32] = kani::any();
+        let data: [u8; 128] = kani::any();
+        let valid = sender == encoded_address(outcome.sender)
+            && paymaster == encoded_address(outcome.paymaster)
+            && data == body;
+        assert!(
+            outcome.matches(&sender, &paymaster, &data) == valid,
+            "exact UserOperation event words"
+        );
+        let len: usize = kani::any();
+        kani::assume(len < 128);
+        assert!(
+            !outcome.matches(&sender, &paymaster, &data[..len]),
+            "short event"
+        );
+    }
 
     #[kani::proof]
     fn short_nack_uses_first_safe_millisecond() {
@@ -727,6 +770,42 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn userop_event_rejects_each_changed_byte() {
+        for success in [false, true] {
+            let expected = userop_event::Outcome {
+                sender: [11; 20],
+                paymaster: [12; 20],
+                nonce: [13; 32],
+                success,
+                gas_cost: [14; 32],
+                gas_used: [15; 32],
+            };
+            let mut bytes = [0; 193];
+            bytes[12..32].fill(11);
+            bytes[44..64].fill(12);
+            bytes[64..96].fill(13);
+            bytes[127] = u8::from(success);
+            bytes[128..160].fill(14);
+            bytes[160..192].fill(15);
+            let check = |input: &[u8]| {
+                expected.matches(
+                    input[..32].try_into().unwrap(),
+                    input[32..64].try_into().unwrap(),
+                    &input[64..],
+                )
+            };
+            for end in 64..=193 {
+                assert_eq!(check(&bytes[..end]), end == 192);
+            }
+            for i in 0..192 {
+                bytes[i] ^= 1;
+                assert!(!check(&bytes[..192]), "changed byte {i}");
+                bytes[i] ^= 1;
+            }
+        }
+    }
 
     #[test]
     fn solana_credits_cover_limits_recovery_and_timestamps() {

@@ -53,7 +53,9 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 | A scoped chain cannot enqueue multiple contenders ahead of peers at the journal mutex | [JournalLanes](group-commit.md#journallanes), FIFO flood, cancellation, slot reuse, overflow and task-local scope tests | Operation opportunities only; global admission saturation, continuous overflow, Tokio scheduling and TPS remain separate |
 | Adding physical history indexes preserves logical authority and owner fencing | Five real journal migration tests: unchanged rows/export/marker, ordered evidence, failed-DDL rollback, health/owner gates and async cancellation | Physical maintenance stutters in DisasterRecovery; SQLite DDL, filesystem durability and Tokio cancellation are not formally verified |
 | Every accepted request eventually terminates | Conditional EVM liveness only | Solana parked recovery/operator API, scheduler/lane fairness, bounded outage policy |
-| ERC-4337 / EIP-7702 identifiers remain stable | Implementation regressions + original-payload retry in DisasterRecovery | Dedicated protocol/bundler/paymaster/authorization models; independent 7702 bundler-result attribution |
+| ERC-4337 preserves the nonce and excludes unsigned decisions after a grant | [UserOpSend](user-operations.md), original-payload retry in DisasterRecovery, stale workers and real crash after unsigned rejection | Actual account deployment, signing, paymaster and bundler behavior |
+| An earlier ERC-4337 winner can be recognized after a lost response | [UserOpReceipt](user-operations.md#useropreceipt), Rust proof of full ABI field checks, local success and revert after four replacements | Availability of historical receipts, trusted EntryPoint, stable history, SDK and chain finality |
+| EIP-7702 identifiers remain stable | Direct EOA type-4 signed-wire checks. Bundled execution is disabled. | Independent canonical UID attribution before any bundled execution |
 | Authentication binds the allowed signer, chain and request | HTTP/crypto/domain fixtures; prior audit | Formal policy model, key rotation and KMS credential-reference protocol |
 | Signatures, ABI/wire encoding, hashes and randomness are correct | SDK vectors, signed-wire/cosignature tests | Cryptographic proofs and dependency assurance; primitives are trusted here |
 | Webhook events follow durable transitions; retries preserve event identity | Queue fencing model for hook commit; implementation tests | End-to-end outbox proof; delivery is at least once and consumers must deduplicate |
@@ -80,7 +82,8 @@ recovery scheduler's liveness or a new TLC case.
 2. Exercise real power-loss/storage failures, specify authoritative-ledger backup
    and multi-host fencing, and improve safe projection repair. An older ledger
    copy cannot replace the current authority; quarantined outcomes may stay unknown.
-3. Model ERC-4337/EIP-7702 admission and replay, then authorization/key rotation.
+3. Extend ERC-4337 to account deployment and paymaster behavior. Model
+   delegated authorization and key rotation.
 4. Extend the sequential journal replay to concurrent workers sharing
    a namespace. Check interleavings across real Redis leases, signature
    collection, dispatch and terminal publication.

@@ -94,6 +94,8 @@ async fn preparation_failure_and_broadcast_have_one_durable_winner() {
         ("eoa", false),
         ("solana", true),
         ("solana", false),
+        ("erc4337", true),
+        ("erc4337", false),
     ] {
         let fixture = Fixture::fresh();
         fixture.initialize().await;
@@ -110,10 +112,12 @@ async fn preparation_failure_and_broadcast_have_one_durable_winner() {
                     .await
                     .map(|proof| proof.is_some())
             } else {
-                let key = if kind == "eoa" {
-                    REPLAY
-                } else {
-                    "solana:devnet:original"
+                let key = match kind {
+                    "eoa" => REPLAY,
+                    "erc4337" => {
+                        "erc4337:31337:0x1111111111111111111111111111111111111111:0x2222222222222222222222222222222222222222:1"
+                    }
+                    _ => "solana:devnet:original",
                 };
                 journal
                     .before_broadcast(kind, "race", key, json!({"wire":"authorized original"}))
@@ -164,6 +168,25 @@ async fn preparation_failure_and_broadcast_have_one_durable_winner() {
                 .is_some(),
             failure_first
         );
+        if kind == "erc4337" {
+            assert!(!journal.cancel_unbroadcast("race").await.unwrap());
+            if failure_first {
+                let proof = journal
+                    .terminal_evidence(kind, "race")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(is_preparation_failure(kind, &proof));
+                assert!(!is_preparation_failure("eoa", &proof));
+                assert!(!is_preparation_failure("solana", &proof));
+                assert!(
+                    admit(&journal, kind, "race", request("race"))
+                        .await
+                        .terminal
+                );
+                assert!(journal.rebuild_page(None).await.unwrap().is_empty());
+            }
+        }
         if kind == "solana" && failure_first {
             assert!(journal.rebuild_page(None).await.unwrap().is_empty());
             assert!(

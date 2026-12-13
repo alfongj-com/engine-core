@@ -33,6 +33,13 @@ class InventoryGuards(unittest.TestCase):
         self.mapping["files"].append(dict(path="core/src/recovery/new.rs", models=["Gate"]))
         self.check()
 
+    def test_new_bundler_helpers_must_have_review_links(self):
+        file = self.root / "executors/src/external_bundler/new_receipt.rs"
+        file.parent.mkdir(parents=True)
+        file.touch()
+        with self.assertRaisesRegex(RuntimeError, "new_receipt.rs"):
+            self.check()
+
     def test_orphan_module_is_not_hidden_by_complete_config_inventory(self):
         (self.tla / "Other.tla").touch()
         with self.assertRaisesRegex(RuntimeError, "module"):

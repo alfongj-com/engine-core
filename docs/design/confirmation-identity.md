@@ -14,7 +14,7 @@ is recoverable or that a dishonest RPC provider reports consensus truth.
 | Executor | Admission and attempt binding | Terminal evidence |
 | --- | --- | --- |
 | EOA, including direct type-4 transactions | Exact admitted payload, signer, chain, calls and authorization list; recomputed signed-wire hash; durable wallet/nonce reservation | Requested receipt hash must be recorded for this ID. Redis sender/nonce must match the reservation before cleanup. Canonical receipt and configured finality policy still apply. |
-| ERC-4337 | Stable admitted nonce, EntryPoint, account and signed UserOperation; confirmation credentials/webhooks must match admission | Independently derived UserOperation hash must match a recorded operation. Canonical EntryPoint event binds hash, sender, nonce, success and gas fields; outer transaction passes finality. |
+| ERC-4337 | Stable admitted nonce, EntryPoint, account and signed UserOperation; confirmation credentials/webhooks must match admission | Independently derived UserOperation hash must match a recorded operation. Exactly one canonical EntryPoint event binds the hash, sender, paymaster, nonce, success and gas fields. The outer transaction must succeed and pass finality. |
 | Solana | Exact admitted payload; signature and signed bytes recorded externally **before** saving the Redis attempt | Signature must belong to the recorded attempt. Finalized status and transaction receipt must agree on signature, slot and error. |
 | Bundled EIP-7702 | **Disabled** | The current bundler queue-ID-to-transaction-hash reply does not independently prove execution of the admitted UID/calls. New requests fail before admission. Engine leaves existing send and confirm jobs untouched and starts no workers for those queues. |
 
@@ -33,9 +33,11 @@ EIP-2718 bytes and reject a mismatch before journaling or emission.
 ### Solana first-attempt ordering
 
 The first externally recorded signature follows payload validation and signing,
-but precedes Redis attempt storage. A crash in that gap leaves a durable
-reservation and no Redis projection: execution parks before fetching a new
-blockhash or signing. A Redis-only attempt without that reservation also parks.
+but precedes Redis attempt storage. After a crash in that gap, the worker can
+restore the exact signed bytes from the journal under a separate durable
+[recovery budget](../../formal/retained-solana.md). It never signs against a
+fresh blockhash. Missing or mismatched retained bytes and a Redis-only attempt
+without a reservation all prevent a new send.
 
 Later authorizations use the same durable payload. Broadcast count, last-send
 clock and reconciliation count are zeroed in the journal copy; these mutable
@@ -46,17 +48,34 @@ not gain permission to change the signature.
 
 ## Ambiguous AA outcomes
 
-A bundler error, including nonce/preflight errors or retry exhaustion, is not
-proof that a previous submission failed on chain. Send retries retain the
-admitted nonce. A later deterministic build/configuration error after a recorded
-attempt stays retryable; after 24 hours the job parks at hourly intervals. A
-bundler success response naming a different operation hash cannot select the
-confirmation identity.
+The journal arbitrates unsigned cancellation, permanent build failure and
+broadcast. When an unsigned rejection wins, a retry with the same payload and
+generated nonce recovers the first recorded failure. A worker still building
+cannot obtain permission to send. When an attempt wins, stale builders cannot
+publish a failure or remove the intent from tracking. See
+[UserOpSend](../../formal/user-operations.md) for the schedules checked.
 
-This preserves safety but does not guarantee automatic progress: an accepted
-operation whose response is lost may require operator reconciliation if every
-resubmission is rejected. The implementation does not yet reconstruct every
-confirmation job directly from journal attempt history.
+A bundler error, nonce rejection or retry exhaustion leaves the previous
+operation unresolved. Send retries retain the admitted nonce. After a recorded
+attempt, even a deterministic build error must leave the intent open.
+
+Before rebuilding, the send worker looks up receipts for the most recent
+signed operation and one older operation, rotating through prior attempts.
+After 24 hours it polls hourly without building new candidates. A receipt can
+move a matching attempt into confirmation. It cannot release a deployment lock,
+prove execution or close the request by itself.
+
+When the queued hash has no receipt, confirmation checks the same bounded
+history, skipping hashes already queried in that poll. It attributes the
+terminal result to the winning operation, including when an earlier hash
+reverted. Both paths require the recorded sender, nonce, chain and EntryPoint.
+The canonical event must be unique, match all indexed and body fields and
+agree with the outer receipt's location. See
+[UserOpReceipt](../../formal/user-operations.md#useropreceipt).
+
+This requires a healthy journal and the original job. A bundler that cannot
+retrieve historical receipts, missing queue state after a disaster or
+contradictory provider evidence can still require operator reconciliation.
 
 ## Remaining qualification and migration limits
 

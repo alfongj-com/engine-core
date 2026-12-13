@@ -177,6 +177,14 @@ pub fn compute_user_op_v07_hash(
 }
 
 impl VersionedUserOp {
+    /// Read the identity from the wire fields, independently of queue metadata.
+    pub fn sender_and_nonce(&self) -> (Address, U256) {
+        match self {
+            Self::V0_6(op) => (op.sender, op.nonce),
+            Self::V0_7(op) => (op.sender, op.nonce),
+        }
+    }
+
     pub fn hash(&self, chain_id: ChainId) -> Result<B256, UserOpError> {
         self.hash_with_custom_entrypoint(chain_id, self.default_entrypoint())
     }
