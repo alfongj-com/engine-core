@@ -22,12 +22,15 @@ from pool_fixture import (EVM_RECIPIENT, SOL_AMOUNT, SOL_FUNDS, build_binaries,
 def sample(fixture, family, start, phase):
     before = time.monotonic()
     admitted, attempted, terminal = fixture.counts()
+    journal_read = time.monotonic()
     if family == "evm":
         included = int(fixture.evm.rpc("eth_getBalance", [EVM_RECIPIENT, "latest"]), 16)
     else:
         included = (fixture.sol_balance(fixture.sol_recipient) - SOL_FUNDS) // SOL_AMOUNT
     now = time.monotonic()
     return {"seconds": round(now - start, 4), "read_ms": round((now - before) * 1000, 2),
+            "journal_ms": round((journal_read - before) * 1000, 2),
+            "chain_ms": round((now - journal_read) * 1000, 2),
             "phase": phase, "chains": {family: {"admitted": admitted, "attempted": attempted,
                                                "included": included, "terminal": terminal}}}
 
@@ -46,6 +49,7 @@ def qualification_failures(report):
     duration = report["load_seconds"]
     if (report["sampling_errors"] or len(load) < 2 or load[0] > .25
             or abs(load[-1] - duration) > .25
+            or any(r.get("read_ms", 0) > 250 for r in report["samples"] if r["phase"] == "load")
             or any(b - a > 2 for a, b in zip(load, load[1:]))):
         problems.append("incomplete load observations")
     if not report["assessment"]["sustainable"]:

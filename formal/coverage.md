@@ -7,9 +7,10 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 
 | Invariant / failure | Current coverage | Remaining work |
 |---|---|---|
+| Blocking SQL work retains its dispatch permit and journal lock across cancellation | [SqlDispatch](group-commit.md#sqldispatch) and a real detached closure | Finite population, individual SQL closure, functioning scheduler and storage |
 | Concurrent fee and blockhash reads stay scoped | [SharedRead](shared-reads.md), cancellation tests and HTTP fanout | Actual transport, SDK behavior, provider honesty and rates |
 | One ID stays with its original request and signer | [PoolAssignment and routing proofs](pools.md), restart, growth, retirement and conflicting request tests | Hash and key derivation, configuration authenticity and deployments with independent journals |
-| Journal phases accept exactly the permitted actions | [Rust matrix and PooledExecution](pools.md), SQLite and real Redis races between unsigned rejection and broadcast on both families | SQL-to-phase derivation, cryptography, arbitrary populations and proof of composition |
+| Journal phases accept exactly the permitted actions | [Rust matrix and PooledExecution](pools.md), [108 journal transition tests](pools.md#journal-transition-tests) and Redis races between rejection and broadcast on both families | SQL-to-phase derivation, cryptography, arbitrary populations and proof of composition |
 | A Solana recovery cannot create more or faster broadcast credits | [Production policy proofs](pools.md), [retained-attempt model](retained-solana.md) and restart regressions | Clock source, persistent counters, RPC delivery |
 | Only a live queue lease commits completion and hooks | Queue model + Redis races | Arbitrary worker populations; Redis failover |
 | WATCH state belongs to one completion transaction | Queue model + shared-session regression | Redis/client implementation is trusted |

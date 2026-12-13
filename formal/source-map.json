@@ -42,7 +42,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "81b5e096c954cc06f662cfd7c1b6faac8d2d18bf16425d2dd23581e845e930d3",
+      "sha256": "68d39bb470ee931c1ff1ed61c342b966ea60105f23cb2e3f568a22a6703dec93",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -55,7 +55,8 @@
         "HealthSnapshot",
         "PoolAssignment",
         "PooledExecution",
-        "JournalPacking"
+        "JournalPacking",
+        "SqlDispatch"
       ]
     },
     {
@@ -88,10 +89,11 @@
     },
     {
       "path": "core/src/recovery/tests.rs",
-      "sha256": "ef65edcf263e81ae06fdd75d9e3236e789298b695acd6c5b78226d413865f5b5",
+      "sha256": "76095861bcaa255cd7e8a9ba23c4352296b65217f76b0e12dcc4d4debfc921ad",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "PooledExecution"
       ]
     },
     {
@@ -526,7 +528,7 @@
     },
     {
       "path": "server/src/http/server.rs",
-      "sha256": "a6ac13baee7f957fbdf4b3573b0469656235a225e76679a0b997ca7f7792f842",
+      "sha256": "9fe36235ac085bcfd3391fa1aa1ac00f544b228f18d5c2a3702c773fb649f025",
       "models": [
         "DisasterRecovery",
         "PoolAssignment",
@@ -661,10 +663,11 @@
     },
     {
       "path": "core/src/recovery/cancellation_tests.rs",
-      "sha256": "aec7f3893bc1d1a1c9242a4524b4406286f8b8ad321406077bc7ab652b0b589b",
+      "sha256": "0ec129c2873c9cbcfbe445585233f2c43af1f211f2983c379e532285bea871a3",
       "models": [
         "DisasterRecovery",
-        "IntentCancellation"
+        "IntentCancellation",
+        "SqlDispatch"
       ]
     },
     {
@@ -1125,10 +1128,12 @@
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "1ba86cf1ff301bde2e6a8130a9752a51f22e84d22f9af412137f0306acb81477",
+      "sha256": "b6813206dabff65f2790d565e0837cb4972898ba970d82962c807f74e4da9d56",
       "models": [
         "PoolAssignment",
-        "PooledExecution"
+        "PooledExecution",
+        "Finality",
+        "SolanaRecovery"
       ]
     },
     {
@@ -1232,6 +1237,26 @@
       "sha256": "429dfe8d9d2323979e6f19be04789d10c151c10b28e7f7c81c280666f7d7683d",
       "models": [
         "QueueLease"
+      ]
+    },
+    {
+      "path": "core/src/recovery/transition_tests.rs",
+      "sha256": "926bbe5a60f71a8ef498523566939655249737ca836505ccdb4091d345da1eb1",
+      "models": [
+        "PooledExecution",
+        "DisasterRecovery",
+        "SolanaRetainedAttempt",
+        "IntentCancellation",
+        "EoaPreparationFailure"
+      ]
+    },
+    {
+      "path": "formal/rust/src/state_table.rs",
+      "sha256": "0e3b87f7c62bdaefeaf8bd25e861d35d1069e6caca4c6d46a5a60a70badba5ed",
+      "models": [
+        "PooledExecution",
+        "IntentCancellation",
+        "EoaPreparationFailure"
       ]
     }
   ],

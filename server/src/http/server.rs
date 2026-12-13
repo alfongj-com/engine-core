@@ -264,10 +264,11 @@ fn fenced_at_reservation(request: &Request) -> bool {
 }
 
 async fn recovery_gate(request: Request, next: Next) -> Response {
-    if is_mutation(&request) && !fenced_at_reservation(&request) {
-        if let Err(error) = engine_core::recovery::ensure_healthy().await {
-            return recovery_gate_failure(error);
-        }
+    if is_mutation(&request)
+        && !fenced_at_reservation(&request)
+        && let Err(error) = engine_core::recovery::ensure_healthy().await
+    {
+        return recovery_gate_failure(error);
     }
     next.run(request).await
 }

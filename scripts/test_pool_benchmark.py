@@ -1,7 +1,7 @@
 """Offline guards for the disposable pool demo and its capacity claims."""
 import copy
-import json
 import io
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -12,7 +12,7 @@ from unittest import mock
 from local_redis_tests import child_ready
 from capacity_campaign import rate_assessment
 from pool_benchmark import qualification_failures
-from pool_fixture import Fixture, expected_member, preflight
+from pool_fixture import Fixture, check_sol_wire, expected_member, preflight
 
 
 def report():
@@ -26,6 +26,23 @@ def report():
 
 
 class PoolBenchmark(unittest.TestCase):
+    def test_signed_memo_and_exact_transfer_are_bound_to_the_scheduled_id(self):
+        from capacity_faults import b58encode
+        from test_capacity_faults import solana_wire
+
+        raw, payer, recipient = solana_wire()
+        signature = b58encode(b"s" * 64)
+        check_sol_wire(raw, "sol-1", signature, payer, recipient)
+        for wire, identifier, signed, source, destination in [
+                (solana_wire("sol-2")[0], "sol-1", signature, payer, recipient),
+                (raw, "sol-1", b58encode(b"t" * 64), payer, recipient),
+                (raw, "sol-1", signature, recipient, payer),
+                (solana_wire(multi=True)[0], "sol-1", signature, payer, recipient),
+                (solana_wire(invalid=True)[0], "sol-1", signature, payer, recipient),
+                (raw[:-5], "sol-1", signature, payer, recipient)]:
+            with self.assertRaises(AssertionError):
+                check_sol_wire(wire, identifier, signed, source, destination)
+
     def test_all_load_and_custody_gates_are_required(self):
         trial = report()
         self.assertEqual(qualification_failures(trial), [])
@@ -35,6 +52,9 @@ class PoolBenchmark(unittest.TestCase):
                                samples=trial["samples"][:-1]).items():
             with self.subTest(field=key):
                 self.assertTrue(qualification_failures({**trial, key: value}))
+        trial["samples"][25]["read_ms"] = 250.01
+        self.assertIn("incomplete load observations", qualification_failures(trial))
+        del trial["samples"][25]["read_ms"]
         del trial["samples"][40:44]
         self.assertTrue(qualification_failures(trial))
 

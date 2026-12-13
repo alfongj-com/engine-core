@@ -118,3 +118,33 @@ reawakening and reuse. Redis command errors, administrative mutation, eviction
 and out-of-memory behavior lie outside the successful atomic script abstraction.
 The admission script checks key types before the first write. The independent
 journal and offline queue rebuild remain necessary for projection loss.
+
+## SqlDispatch
+
+[SqlDispatch.tla](tla/SqlDispatch.tla) models two registered operations and
+one independent reader, two dispatch permits and one SQL connection. It
+distinguishes waiting for a permit, submission to the blocking executor,
+entering SQLite, cancellation and completion. A closing owner rejects new
+mutations. Shutdown waits for registered work. A read outside that barrier
+can finish later while retaining the file lock.
+
+[The journal](../core/src/recovery.rs) places an eight-permit semaphore
+before `spawn_blocking`. A permit limits submitted or executing database
+closures, including closures queued at the SQL mutex. It does not authorize
+a write or increase SQLite write concurrency. Ownership of the permit and
+a reference to the file lock move into the closure. An abandoned synchronous
+read can finish without freeing either prematurely. The
+[detached-query regression](../core/src/recovery/cancellation_tests.rs)
+holds seven slots, abandons the eighth caller while its closure is blocked
+and checks that a ninth call waits for the closure to exit.
+
+For this finite population, weak fairness of each enabled step and drain
+imply eventual completion or cancellation, including after detach. This
+assumes SQL and its executor can make progress. The stuck-query fault
+violates that condition. Other faults release a permit or file lock early,
+exceed the limit, enter SQL concurrently, discard an owned operation, accept
+a late registration or finish draining early. Witnesses require saturation,
+detached work, a reader outside the barrier and an owned operation finishing
+after caller loss. The model abstracts a single closure per operation. Thread
+scheduling, non-returning I/O, file-lock semantics and the production permit
+count are outside its bounds.

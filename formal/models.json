@@ -1294,5 +1294,83 @@
     "config": "SharedRead_leader.cfg",
     "expected": "invariant:NoLeaderLoss",
     "kind": "witness"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_early.cfg",
+    "expected": "invariant:PermitLifetime",
+    "kind": "fault"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_unlock.cfg",
+    "expected": "invariant:OwnerLifetime",
+    "kind": "fault"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_parallel.cfg",
+    "expected": "invariant:Exclusive",
+    "kind": "fault"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_overflow.cfg",
+    "expected": "invariant:Bounded",
+    "kind": "fault"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_abandon.cfg",
+    "expected": "invariant:Registered",
+    "kind": "fault"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_late.cfg",
+    "expected": "invariant:Drained",
+    "kind": "fault"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_drain.cfg",
+    "expected": "invariant:Drained",
+    "kind": "fault"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_detached.cfg",
+    "expected": "invariant:NoDetachedWork",
+    "kind": "witness"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_read.cfg",
+    "expected": "invariant:NoClosedRead",
+    "kind": "witness"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_owned.cfg",
+    "expected": "invariant:NoOwnedFinish",
+    "kind": "witness"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_full.cfg",
+    "expected": "invariant:NoContention",
+    "kind": "witness"
+  },
+  {
+    "module": "SqlDispatch",
+    "config": "SqlDispatch_stuck.cfg",
+    "expected": "liveness",
+    "kind": "fault"
   }
 ]

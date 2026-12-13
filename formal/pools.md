@@ -25,6 +25,27 @@ validating continuity remain separate obligations. The matrix checks the
 **decision function**, including invalid combinations. It cannot prove SQL
 always supplies the right inputs, or that no caller bypasses the function.
 
+## Journal transition tests
+
+The [journal test](../core/src/recovery/transition_tests.rs) uses the
+[independent reference table](rust/src/state_table.rs) from the Rust proof
+as its oracle. It starts a fresh journal for each case, reaches the starting
+phase using ordinary admissions, broadcast grants, cancellations, failures,
+settlements and offline recovery, then calls the actual journal API. It
+checks the decision and reads the persisted state, replay binding, payload,
+retained attempts, evidence, halt bit and pending checkpoint directly.
+
+There are 108 applicable cases across all seven phases. EOA and ERC-4337
+each contribute 34 cases and Solana contributes 40. ERC-4337 supports
+unsigned cancellation. EOA and Solana support the unsigned failure witness.
+Only Solana uses recovery broadcast credits. Kani also checks input
+combinations that cannot occur with intact storage. The database test uses
+representative identities and one tested action per starting state and
+case. It does not explore all schedules, SQL implementations or cryptographic
+inputs. The disabled bundled EIP-7702 path is excluded.
+
+Run these checks with `python3 scripts/local_redis_tests.py --suite redis`.
+
 ## PoolAssignment
 
 [PoolAssignment.tla](tla/PoolAssignment.tla) follows one global identifier,
@@ -90,8 +111,11 @@ python3 scripts/local_pool.py --chain both --check-restart
 The [local exercise](../scripts/local_pool.py) uses real Redis, SQLite, Anvil
 and a Solana test validator. It races same-ID requests, tries conflicting
 payloads, kills the server with active assignments, removes keys, doubles
-membership and retires the old keys after finality. It checks receipts,
-balances, responses, retained assignments and fixture secrets.
+membership and retires the old keys after finality. It compares retained
+signed bytes against each winning chain transaction and checks the intended
+recipient, amount, fees and balances. On Solana it also decodes the signed
+instructions and ID memo independently of the engine. The test checks
+responses, retained assignments and fixture secrets.
 
 The models assume collision-resistant identities, exclusive signers, one
 journal owner, trusted chain evidence and retained durable storage. They

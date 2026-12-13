@@ -228,10 +228,16 @@ static PUBLISH_CHECKPOINT_SCRIPT: std::sync::LazyLock<redis::Script> =
         )
     });
 
+// Avoid tying up Tokio's entire blocking pool behind one SQLite
+// connection. A small pipeline keeps the next SQL call ready to take the
+// mutex, including when many HTTP and reconciliation reads overlap.
+const DB_DISPATCH_LIMIT: usize = 8;
+
 /// Holding this object owns the exclusive OS lock until process shutdown.
 /// SQLite and its WAL must live on one durable local filesystem, never NFS.
 pub struct RecoveryJournal {
     db: Arc<Mutex<Connection>>,
+    db_slots: Arc<Semaphore>,
     _owner: Arc<File>,
     redis: ConnectionManager,
     serial: AsyncMutex<()>,
@@ -896,6 +902,7 @@ impl RecoveryJournal {
         }
         let this = Arc::new(Self {
             db: Arc::new(Mutex::new(conn)),
+            db_slots: Arc::new(Semaphore::new(DB_DISPATCH_LIMIT)),
             _owner: Arc::new(owner),
             redis: redis_connection(redis_url).await?,
             serial: AsyncMutex::new(()),
@@ -1024,10 +1031,21 @@ impl RecoveryJournal {
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        let waiting = metrics::timer("database", "dispatch_wait");
+        let slot = self
+            .db_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| RecoveryError::Storage)?;
+        drop(waiting);
         let db = self.db.clone();
         let owner = self._owner.clone();
         let submitted = Instant::now();
         tokio::task::spawn_blocking(move || {
+            // A detached, already submitted query retains its permit and
+            // the journal owner lock until blocking work actually ends.
+            let _slot = slot;
             let _owner = owner;
             metrics::observe("database", "blocking_queue", submitted.elapsed());
             let wait = metrics::timer("database", "db_mutex_wait");
@@ -1316,7 +1334,12 @@ impl RecoveryJournal {
             if record.kind != kind || record.fingerprint != fingerprint {
                 return Err(RecoveryError::Conflict);
             }
-            if record.state != AdmissionState::Admitted {
+            if record
+                .state
+                .phase(record.replay_key.is_some())
+                .decide(Action::Prepare)
+                != Decision::Reuse
+            {
                 return Err(RecoveryError::RecoveryRequired(
                     "transaction is terminal or quarantined",
                 ));
@@ -1340,7 +1363,12 @@ impl RecoveryJournal {
         if record.fingerprint != fingerprint {
             return Err(RecoveryError::Conflict);
         }
-        if record.state != AdmissionState::Admitted {
+        if record
+            .state
+            .phase(record.replay_key.is_some())
+            .decide(Action::Prepare)
+            != Decision::Reuse
+        {
             return Err(RecoveryError::RecoveryRequired(
                 "transaction is terminal or quarantined",
             ));
@@ -1879,6 +1907,13 @@ fn validate_replay_key(kind: &str, key: &str) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../formal/rust/src/state_table.rs"]
+mod state_table;
+
+#[cfg(test)]
+mod transition_tests;
 
 #[cfg(test)]
 #[path = "recovery/tests.rs"]

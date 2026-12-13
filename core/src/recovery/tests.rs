@@ -56,10 +56,10 @@ pub(super) async fn admit(
     .await
     .unwrap()
 }
-fn key(nonce: u64) -> String {
+pub(super) fn key(nonce: u64) -> String {
     format!("evm:31337:0x1111111111111111111111111111111111111111:{nonce}")
 }
-fn terminal(outcome: &str, checkpoint: u64) -> Value {
+pub(super) fn terminal(outcome: &str, checkpoint: u64) -> Value {
     json!({"chainId":31337,"transactionHash":alloy::primitives::B256::repeat_byte(1),"outcome":outcome,"finality":{"blockNumber":10,"blockHash":"0xdef","checkpointNumber":checkpoint,"checkpointHash":format!("hash-{checkpoint}"),"policy":{"mode":"finalized"}}})
 }
 
@@ -1062,17 +1062,12 @@ async fn solana_terminal_signature_and_chain_are_bound_to_recorded_attempt() {
     f.cleanup(&[]).await;
 }
 
-#[tokio::test]
-#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
-async fn userop_terminal_hash_is_derived_from_signed_attempt_and_custom_entrypoint() {
+pub(super) fn userop_fixture(id: &str) -> (Value, String, Value, Value) {
     use alloy::{
-        primitives::{Address, B256, Bytes, U256},
+        primitives::{Address, Bytes, U256},
         rpc::types::UserOperation,
     };
     use engine_aa_types::VersionedUserOp;
-    let f = Fixture::fresh();
-    f.initialize().await;
-    let j = f.open().await;
     let sender = Address::repeat_byte(1);
     let entrypoint = Address::repeat_byte(2);
     let nonce = U256::from(7);
@@ -1092,20 +1087,29 @@ async fn userop_terminal_hash_is_derived_from_signed_attempt_and_custom_entrypoi
     let hash = operation
         .hash_with_custom_entrypoint(31337, entrypoint)
         .unwrap();
-    admit(
-        &j,
-        "erc4337",
-        "aa",
-        json!({"transactionId":"aa","pregeneratedNonce":nonce}),
-    )
-    .await;
+    let payload = json!({"transactionId":id,"pregeneratedNonce":nonce});
     let replay = format!("erc4337:31337:{entrypoint:#x}:{sender:#x}:{nonce}");
-    j.before_broadcast("erc4337", "aa", &replay, json!({"chainId":31337,"entrypoint":entrypoint,"sender":sender,"nonce":nonce,"userOperation":operation})).await.unwrap();
+    let attempt = json!({"chainId":31337,"entrypoint":entrypoint,"sender":sender,"nonce":nonce,"userOperation":operation});
     let mut proof = terminal("success", 20);
     proof["entrypoint"] = json!(entrypoint);
     proof["sender"] = json!(sender);
     proof["nonce"] = json!(nonce);
     proof["userOperationHash"] = json!(hash);
+    (payload, replay, attempt, proof)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn userop_terminal_hash_is_derived_from_signed_attempt_and_custom_entrypoint() {
+    use alloy::primitives::{Address, B256, U256};
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let (payload, replay, attempt, proof) = userop_fixture("aa");
+    admit(&j, "erc4337", "aa", payload).await;
+    j.before_broadcast("erc4337", "aa", &replay, attempt)
+        .await
+        .unwrap();
     for (field, value) in [
         ("userOperationHash", json!(B256::repeat_byte(99))),
         ("sender", json!(Address::repeat_byte(99))),

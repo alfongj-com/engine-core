@@ -311,6 +311,29 @@ def expected_member(original, family, identifier):
     return members[(number * len(members)) // 2**64]
 
 
+def check_sol_wire(wire, identifier, signature, wallet, recipient):
+    """Decode the original transaction independently of the Engine signer and journal."""
+    import base64
+    import struct
+    from capacity_faults import FaultError, decode_solana_wire
+    try:
+        decoded = decode_solana_wire(wire, expected_txid=identifier)
+    except (FaultError, ValueError) as error:
+        raise AssertionError("Malformed Solana wire or wrong signed memo") from error
+    expected = {
+        "programId": "11111111111111111111111111111111",
+        "accounts": [
+            {"pubkey": wallet, "isSigner": True, "isWritable": True},
+            {"pubkey": recipient, "isSigner": False, "isWritable": True},
+        ],
+        "data": base64.b64encode(struct.pack("<IQ", 2, SOL_AMOUNT)).decode(),
+        "encoding": "base64",
+    }
+    require(decoded["signature"] == signature and decoded["intent_fields"]["payer"] == wallet
+            and decoded["intent_fields"]["instructions"] == [expected],
+            "Solana signed instructions differ from the scheduled transfer")
+
+
 def verify_transfers(fixture, assignments, *, all_statuses=False):
     """Independently bind every ID to its replay key, signed attempt, receipt and payer debits.
 
@@ -324,10 +347,13 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
         rows = db.execute("""
             SELECT a.id,a.kind,a.replay_key,t.evidence
             FROM admissions AS a JOIN terminal_evidence AS t USING(id)""").fetchall()
-        attempts = defaultdict(set)
+        attempts = defaultdict(dict)
         for identifier, replay, body in db.execute("SELECT id,replay_key,payload FROM attempts"):
             wire = json.loads(body)
-            attempts[identifier].add((replay, wire.get("transactionHash", wire.get("signature"))))
+            key = (replay, wire.get("transactionHash", wire.get("signature")))
+            require(key not in attempts[identifier], "Duplicate attempt identity")
+            attempts[identifier][key] = (wire["signedTransaction"] if "transactionHash" in wire
+                                         else wire["attempt"]["signed_transaction"])
         pending = db.execute("SELECT COUNT(*) FROM projection_pending").fetchone()[0]
         halted = db.execute("SELECT halted FROM control").fetchone()[0]
     require(not pending and not halted, "Pending or halted authority")
@@ -356,15 +382,18 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
                     and status.get("transactionHash", status.get("signature")) == identity,
                     "Status endpoint disagrees with durable settlement")
             checked.add(wallet)
-        work.append((family, wallet, identity, replay, proof))
+        work.append((family, wallet, identity, replay, proof, identifier, attempts[identifier][replay, identity]))
 
     def receipt(item):
-        family, wallet, identity, replay, proof = item
+        family, wallet, identity, replay, proof, identifier, wire = item
         if family == "evm":
             tx = fixture.evm.rpc("eth_getTransactionByHash", [identity])
             result = fixture.evm.rpc("eth_getTransactionReceipt", [identity])
             nonce = int(tx["nonce"], 16)
+            require(fixture.evm.rpc("eth_getRawTransactionByHash", [identity]) == wire,
+                    "EVM receipt winner differs from its retained signed bytes")
             require(result["status"] == "0x1" and tx["from"].lower() == wallet.lower()
+                    and int(tx["chainId"], 16) == 31337 and tx["input"] == "0x"
                     and tx["to"].lower() == EVM_RECIPIENT and int(tx["value"], 16) == 1
                     and tx["hash"] == result["transactionHash"] == identity
                     and replay == f"evm:31337:{wallet.lower()}:{nonce}"
@@ -372,15 +401,16 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
                     and int(result["blockNumber"], 16) == proof["finality"]["blockNumber"],
                     "Invalid EVM receipt, amount, nonce or sender")
             return family, wallet, nonce, 1 + int(result["gasUsed"], 16) * int(result["effectiveGasPrice"], 16)
+        check_sol_wire(wire, identifier, identity, wallet, fixture.sol_recipient)
         result = fixture.sol.rpc("getTransaction", [identity, {
-            "commitment": "finalized", "maxSupportedTransactionVersion": 0, "encoding": "json"}])
-        meta, tx = result["meta"], result["transaction"]
-        keys = tx["message"]["accountKeys"]
-        dest = keys.index(fixture.sol_recipient)
-        require(tx["signatures"] == [identity] and result["slot"] == proof["slot"]
-                and meta["err"] is None and keys[0] == wallet
-                and meta["postBalances"][dest] - meta["preBalances"][dest] == SOL_AMOUNT,
-                "Invalid Solana receipt, amount, signature or payer")
+            "commitment": "finalized", "maxSupportedTransactionVersion": 0, "encoding": "base64"}])
+        meta = result["meta"]
+        # The independent decoder fixes the signer and destination at indexes 0 and 1.
+        require(result["transaction"] == [wire, "base64"] and result["slot"] == proof["slot"]
+                and meta["err"] is None
+                and meta["postBalances"][1] - meta["preBalances"][1] == SOL_AMOUNT
+                and meta["preBalances"][0] - meta["postBalances"][0] == SOL_AMOUNT + meta["fee"],
+                "Finalized Solana transaction differs from the retained attempt or expected debits")
         return family, wallet, None, SOL_AMOUNT + meta["fee"]
 
     debits, distribution, nonces = Counter(), Counter(), defaultdict(set)
