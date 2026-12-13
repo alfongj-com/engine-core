@@ -54,7 +54,8 @@ no grant for an ineligible one. Eleven fault cases remove guards, lose work
 or misapply a reservation. Three witnesses exercise retries after reply loss.
 
 [Redis tests](../executors/src/eoa/store/tests.rs) exercise the same 384
-preconditions with another request already pending. They compare key dumps
+preconditions with a third request arriving before the claim, between
+attempts or never. All 1,152 cases include a retry. They compare key dumps
 on rejection and retry, and check the signed records, remaining IDs and
 nonce source on success. Other tests cover reordered batches, duplicate
 IDs, duplicate nonces, removal after preparation and the last exact cursor.

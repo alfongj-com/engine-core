@@ -622,7 +622,8 @@ async fn reserve_pair(
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn every_claim_precondition_and_lost_reply_preserves_unrelated_work() {
-    // The 384 starting states of EoaClaim, each with a third admission.
+    // The 384 starting states of EoaClaim. The third request arrives
+    // before the claim, between it and its retry, or never.
     // Run each through the production script twice. DUMP covers wrong-wire
     // overwrites, membership, scores and every cursor, including absent keys.
     let fixture = Fixture::new().await;
@@ -638,7 +639,10 @@ async fn every_claim_precondition_and_lost_reply_preserves_unrelated_work() {
     let [lock, pending, busy, cursor, holes] = &keys;
     let mut cases = 0;
     let mut grants = 0;
-    for fresh in [true, false] {
+    for (fresh, arrival) in [true, false]
+        .into_iter()
+        .flat_map(|fresh| [Some(1), Some(2), None].map(|arrival| (fresh, arrival)))
+    {
         let first = if fresh { 2 } else { 0 };
         let records = [borrowed("a", first), borrowed("b", first + 1)];
         let variants = if fresh { 3 } else { 9 };
@@ -648,17 +652,17 @@ async fn every_claim_precondition_and_lost_reply_preserves_unrelated_work() {
             let current = (state / 16) % 2 == 1;
             let source = state / 32;
             let mut seed = twmq::redis::pipe();
-            seed.atomic()
-                .del(&keys[..])
-                .set(
-                    lock,
-                    if current {
-                        owner.worker_id()
-                    } else {
-                        "new-owner"
-                    },
-                )
-                .zadd(pending, "peer", 3);
+            seed.atomic().del(&keys[..]).set(
+                lock,
+                if current {
+                    owner.worker_id()
+                } else {
+                    "new-owner"
+                },
+            );
+            if arrival == Some(1) {
+                seed.zadd(pending, "peer", 3);
+            }
             if !fresh {
                 seed.set(cursor, 6);
             } else if source != 0 {
@@ -699,7 +703,11 @@ async fn every_claim_precondition_and_lost_reply_preserves_unrelated_work() {
                         .query_async(&mut conn)
                         .await
                         .unwrap();
-                assert_eq!(remaining, ["peer"]);
+                if arrival == Some(1) {
+                    assert_eq!(remaining, ["peer"]);
+                } else {
+                    assert!(remaining.is_empty());
+                }
                 assert_eq!(next, if fresh { 4 } else { 6 });
                 assert_eq!(gaps, 0);
                 for (wire, tx) in wires.iter().zip(&records) {
@@ -711,12 +719,19 @@ async fn every_claim_precondition_and_lost_reply_preserves_unrelated_work() {
                 assert!(reserved.is_err(), "fresh={fresh} state={state}");
                 assert_eq!(before, after, "fresh={fresh} state={state}");
             }
+            let before_retry = if arrival == Some(2) {
+                let added: usize = conn.zadd(pending, "peer", 3).await.unwrap();
+                assert_eq!(added, 1);
+                snapshot_claim(&mut conn, &keys).await
+            } else {
+                after
+            };
             assert!(reserve_pair(&owner, &records, fresh).await.is_err());
-            assert_eq!(snapshot_claim(&mut conn, &keys).await, after);
+            assert_eq!(snapshot_claim(&mut conn, &keys).await, before_retry);
             cases += 1;
         }
     }
-    assert_eq!((cases, grants), (384, 2));
+    assert_eq!((cases, grants), (3 * 384, 3 * 2));
     fixture.cleanup().await;
 }
 

@@ -1,0 +1,15 @@
+[
+  ["A", "A", "A", "A", "A", "success"],
+  ["A", "A", "B", "B", "B", "none"],
+  ["A", "A", "empty", "empty", "empty", "none"],
+  ["A", "A", "none", "none", "none", "none"],
+  ["A", "B", "none", "none", "none", "none"],
+  ["A", "empty", "none", "none", "none", "none"],
+  ["B", "A", "none", "none", "none", "none"],
+  ["B", "B", "A", "A", "A", "none"],
+  ["B", "B", "B", "B", "B", "revert"],
+  ["B", "B", "empty", "empty", "empty", "none"],
+  ["B", "B", "none", "none", "none", "none"],
+  ["B", "empty", "none", "none", "none", "none"],
+  ["none", "none", "none", "none", "none", "none"]
+]

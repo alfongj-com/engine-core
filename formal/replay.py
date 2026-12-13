@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the durable edges of PooledExecution against Rust, SQLite and private Redis."""
+"""Replay PooledExecution and Finality against Rust, SQLite and private Redis."""
 from collections import defaultdict, deque
 import hashlib
 import json
@@ -22,6 +22,9 @@ import local_redis_tests
 PROJECTION_SHA256 = "358e2f4ec0142edc09b93bf0b57c9d9a2f052b3d02473b98ab0cd2b75f36c59f"
 INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/JournalEdges.tla", "formal/replay.py", "core/tests/journal_replay.rs",
+          "formal/tla/Finality.tla", "formal/tla/Finality.cfg", "formal/FinalityObservations.tla",
+          "formal/finality-observations.json", "executors/src/finality_observations.rs",
+          "executors/src/finality_tests.rs",
           "scripts/local_redis_tests.py", "formal/source-map.json", "Cargo.lock")
 
 
@@ -30,30 +33,55 @@ def inputs():
     return {name: check.sha256(ROOT / name) for name in INPUTS}
 
 
-def capture(directory):
+def observe(directory, model, observer, expected_states):
     """Instrument the real positive config without maintaining a second copy of its rules."""
-    shutil.copy(HERE / "tla/PooledExecution.tla", directory)
-    shutil.copy(HERE / "JournalEdges.tla", directory)
-    cfg = (HERE / "tla/PooledExecution.cfg").read_text()
-    (directory / "JournalEdges.cfg").write_text(cfg + "\nPROPERTY Capture\n")
+    shutil.copy(HERE / f"tla/{model}.tla", directory)
+    shutil.copy(HERE / f"{observer}.tla", directory)
+    cfg = (HERE / f"tla/{model}.cfg").read_text()
+    (directory / f"{observer}.cfg").write_text(cfg + "\nPROPERTY Capture\n")
+    emitted = directory / f"{observer}.log"
     command = [os.environ.get("JAVA", "java"), "-XX:+UseParallelGC", "-Xmx1g",
                "-cp", str(check.tlc_jar()), "tlc2.TLC", "-workers", "1", "-seed", "1",
-               "-fp", "0", "-userFile", "edges.log", "JournalEdges"]
+               "-fp", "0", "-userFile", emitted.name, observer]
     result = subprocess.run(command, cwd=directory, timeout=180, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if not check.classify_output(result.stdout, result.returncode, "pass"):
         raise RuntimeError(result.stdout[-6000:])
     match = re.search(r"([\d,]+) distinct states found", result.stdout)
-    if not match or int(match[1].replace(",", "")) != 37_040:
-        raise RuntimeError("Review the changed PooledExecution state space")
+    if not match or int(match[1].replace(",", "")) != expected_states:
+        raise RuntimeError(f"Review the changed {model} state space")
     # The observer emits only nested tuples, fixed strings and small integers.
     # Use a strict JSON decoder. No expression from TLC is executed as code.
-    edges = set()
-    with (directory / "edges.log").open() as log:
+    with emitted.open() as log:
         for line in log:
-            origin, target = json.loads(line.replace("<<", "[").replace(">>", "]"))
-            edges.add((json.dumps(origin), json.dumps(target)))
-    return edges
+            yield json.loads(line.replace("<<", "[").replace(">>", "]"))
+
+
+def capture(directory):
+    return {(json.dumps(origin), json.dumps(target)) for origin, target in
+            observe(directory, "PooledExecution", "JournalEdges", 37_040)}
+
+
+def check_polls(rows):
+    """The Rust test embeds the reviewed projection. Reject any difference."""
+    actual = sorted(set(map(tuple, rows)))
+    expected = json.loads((HERE / "finality-observations.json").read_text())
+    if len(actual) != 13 or list(map(list, actual)) != expected:
+        raise RuntimeError(f"Review the changed Finality projection: {actual}")
+    return len(actual)
+
+
+def replay_polls(directory, binary):
+    count = check_polls(observe(directory, "Finality", "FinalityObservations", 752))
+    os.environ["ENGINE_TLC_POLL_RESULTS"] = str(directory)
+    os.environ.pop("ENGINE_TEST_FINALITY_OBSERVATION", None)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "engine-executors", "--lib",
+         "finality::tests::observations::projected_polls", "--", "--exact", "--ignored"]
+    ])
+    if (directory / "polls").read_text() != str(count):
+        raise RuntimeError("Rust did not confirm every finality poll")
+    return count
 
 
 def paths(edges):
@@ -92,6 +120,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
+        polls = replay_polls(directory, binary)
+        print(f"{polls} finality observations matched in both stores", flush=True)
         edges = capture(directory)
         states = {state for edge in edges for state in edge}
         digest = hashlib.sha256(json.dumps(sorted(edges)).encode()).hexdigest()
@@ -114,7 +144,8 @@ def main():
         raise RuntimeError("Sources changed during replay")
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
-                  projection_sha256=digest, source_sha256=sources, passed=True)
+                  projection_sha256=digest, source_sha256=sources, passed=True,
+                  finality={"model": "Finality", "states": 752, "observations": polls})
     report.parent.mkdir(exist_ok=True)
     report.write_text(json.dumps(result, indent=2) + "\n")
 

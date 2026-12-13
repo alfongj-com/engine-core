@@ -10,8 +10,10 @@ decisions cannot erase prior events or reopen execution. The
 [journal matrix tests](pools.md#journal-transition-tests) apply the reference
 decisions to actual SQLite and Redis. [Model replay](pools.md#replay-the-journal)
 also exercises every distinct durable change in the two-intent pool model
-through the Rust journal. Other tests exercise signed transactions, HTTP and
-local chains.
+through the Rust journal. [Receipt replay](finality.md#replay-finalized-receipts)
+feeds every distinct completed poll in the finalized EVM model through the
+production confirmation worker. Other tests exercise signed transactions,
+HTTP and local chains.
 
 ## What is checked
 

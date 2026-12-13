@@ -191,7 +191,7 @@
     },
     {
       "path": "executors/src/eoa/store/tests.rs",
-      "sha256": "270ba90ec0776988f7670d1515a48dee615e066b8dc488c7825b18c0da956a78",
+      "sha256": "edf2610cfbfbc2ed5d5c84f41d4db0dbe6d20548ca68c897c9c87caeff6fcd31",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -358,7 +358,7 @@
     },
     {
       "path": "executors/src/finality_tests.rs",
-      "sha256": "b12fbfee8e11097d5f94936b4563bc57ec3d4adb549f349df3c1906fd77d4341",
+      "sha256": "6466c406655526a0ce3c91281a6c16af24afe03fe6f90f750a4cc1831d2c4dd3",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -1353,6 +1353,15 @@
       "sha256": "aa26e3f0bab0539086b6127808cd106901d2432f243465d4ede3bc231594c1ab",
       "models": [
         "QueueDeadline"
+      ]
+    },
+    {
+      "path": "executors/src/finality_observations.rs",
+      "sha256": "d5cd644ce33f9993c560813e2ce1ddb8dbc1ab6251a9bca839e96b026943a0a1",
+      "models": [
+        "Finality",
+        "PooledExecution",
+        "CheckpointRace"
       ]
     }
   ],

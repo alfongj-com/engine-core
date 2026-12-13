@@ -99,6 +99,7 @@ struct State {
     block_overrides: std::collections::BTreeMap<u64, B256>,
     unsupported: bool,
     calls: Vec<String>,
+    scripted: Option<std::collections::VecDeque<(&'static str, u64, B256)>>,
 }
 struct Fixture {
     state: Arc<Mutex<State>>,
@@ -136,6 +137,7 @@ impl Fixture {
             block_overrides: Default::default(),
             unsupported: false,
             calls: vec![],
+            scripted: None,
         }));
         let remote = state.clone();
         let task = tokio::spawn(async move {
@@ -180,7 +182,15 @@ impl Fixture {
                         "eth_getBalance" => json!({"result":"0xde0b6b3a7640000"}),
                         "eth_getBlockByNumber" => {
                             let tag = request["params"][0].as_str().unwrap();
-                            if tag == "finalized" && state.unsupported {
+                            if let Some(replies) = &mut state.scripted {
+                                let (expected, number, hash) =
+                                    replies.pop_front().expect("unexpected finality read");
+                                assert_eq!(tag, expected);
+                                let mut block: Block = Block::default();
+                                block.header.number = number;
+                                block.header.hash = hash;
+                                json!({"result": block})
+                            } else if tag == "finalized" && state.unsupported {
                                 json!({"error":{"code":-32602,"message":"finalized unsupported"}})
                             } else {
                                 let n = if tag == "finalized" || tag == "latest" {
@@ -291,10 +301,10 @@ fn assert_nack<T, E>(result: Result<T, JobError<E>>) {
     );
 }
 
-#[tokio::test]
-#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
-async fn eoa_provisional_revert_or_orphan_retains_nonce_and_sending_capacity_until_finality() {
-    let f = Fixture::new().await;
+#[path = "finality_observations.rs"]
+mod observations;
+
+async fn submitted_eoa(f: &Fixture) -> (EoaExecutorWorker<TestChain>, EoaTransactionRequest) {
     let store = EoaExecutorStore::new(
         f.redis.clone(),
         Some(f.namespace.clone()),
@@ -365,6 +375,16 @@ async fn eoa_provisional_revert_or_orphan_retains_nonce_and_sending_capacity_unt
         .query_async(&mut f.redis.clone())
         .await
         .unwrap();
+    (worker, request)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn eoa_provisional_revert_or_orphan_retains_nonce_and_sending_capacity_until_finality() {
+    let f = Fixture::new().await;
+    let (worker, _) = submitted_eoa(&f).await;
+    let data_key = worker.store.transaction_data_key_name("intent");
+    let attempt_key = worker.store.transaction_attempts_list_name("intent");
     f.state.lock().unwrap().receipt = Some(receipt(false));
     for phase in 0..4 {
         if phase == 1 {

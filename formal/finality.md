@@ -1,4 +1,4 @@
-# Finality gate: observations versus chain state
+# Finality and chain observations
 
 ## Claim
 
@@ -30,7 +30,30 @@ boundary configurations.
 | `ReadCanonical`, `ReadHead` | `assess_receipt_finality`: compare receipt block hash and read finalized/explicit depth head. |
 | `RecheckCanonical`, `RecheckCheckpoint` | Re-read the canonical receipt block and selected checkpoint before accepting the evidence. |
 | `Commit` | Consumer of `FinalityAssessment::Finalized`: terminal success or execution failure, with policy/evidence retained. |
-| `Crash` | Discard local observations; recover the same durable identity and reconcile again. Identity persistence is delegated to the separate recovery models. |
+| `Crash` | Discard local observations and reconcile the same durable identity. Identity persistence is delegated to the separate recovery models. |
+
+## Replay finalized receipts
+
+`python3 formal/replay.py` rechecks the positive finalized-policy configuration
+with [an observer](FinalityObservations.tla). It extracts every distinct
+completed poll across 752 model states. The [13 rows](finality-observations.json)
+encode the receipt block, first canonical read, finalized head, second
+canonical read, checkpoint recheck and decision. A missing receipt, orphaned
+block or lagging head stops the worker early. The projection collapses reads
+that would be skipped. A changed or missing row fails the check.
+
+The [executor test](../executors/src/finality_observations.rs) supplies the
+observations to a loopback JSON-RPC server. It runs the production EOA
+confirmation flow from a submitted intent with a durable nonce and hash.
+For both terminal rows it first shows provisional inclusion with the
+opposite result, then removes the receipt before re-inclusion. Each poll
+checks the RPC sequence, nonce, attempt retention, Redis status and expiry,
+SQLite replay binding, checkpoint and exact terminal evidence.
+
+The fixture uses a synthetic attempt, one signer, one height and a fixed
+candidate nonce count. It does not exercise signing, prove RPC honesty, or
+replay every scheduling or crash interleaving. Depth, catastrophic rollback
+and Solana have separate checks.
 
 The model collapses block heights to a checkpoint that either covers the
 receipt or does not. It does not model the arithmetic for a configured depth;

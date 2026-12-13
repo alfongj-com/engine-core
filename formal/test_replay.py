@@ -10,6 +10,16 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_poll_capture_rejects_omission_and_changed_outcome_despite_same_size(self):
+        rows = json.loads((replay.HERE / "finality-observations.json").read_text())
+        self.assertEqual(13, replay.check_polls(rows + rows))
+        with self.assertRaises(RuntimeError):
+            replay.check_polls(rows[1:])
+        winner = next(row for row in rows if row[-1] == "success")
+        winner[-1] = "revert"
+        with self.assertRaises(RuntimeError):
+            replay.check_polls(rows)
+
     def test_branches_merge_and_cyclic_edges_survive_prefix_removal(self):
         a, b, c, d = map(vertex, ["ready", "b", "c", "d"])
         edges = {(a, b), (a, c), (c, d), (b, d), (d, b)}
