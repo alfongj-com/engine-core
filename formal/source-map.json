@@ -447,9 +447,10 @@
     {
       "path": "executors/src/solana_executor/rpc_cache.rs",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "StatusFanout"
       ],
-      "sha256": "ea37a1527c49a77c7b28eaa9df72568ee42f15699dfed119b927ee68b88b5d11"
+      "sha256": "acc3963a3a3390a18a4f21a8b543ad6d557427a76c2e7a73d70621e4da94dd78"
     },
     {
       "path": "executors/src/solana_executor/rpc_cache_tests.rs",
@@ -563,14 +564,15 @@
     },
     {
       "path": "server/src/config.rs",
-      "sha256": "28677f150c209fb26101421959b2de0675f01c2eefbd274909f77521f490e195",
+      "sha256": "e08a8b86c2be94e2664a8302e658c501586b2a3ac9845e9299a0d8baefb3ae40",
       "models": [
         "DisasterRecovery",
         "Finality",
         "QueueDeadline",
         "SolanaRecovery",
         "WorkerSlots",
-        "ServiceDrain"
+        "ServiceDrain",
+        "StatusFanout"
       ]
     },
     {
@@ -646,13 +648,14 @@
     },
     {
       "path": "server/src/queue/manager.rs",
-      "sha256": "57fd6f49a08b477f75a052b92dd769e01a0b4afb61202b67f2058ea76ca4ff2b",
+      "sha256": "3c5ec392ae1812b240a1522844fa48dc2f3289ad154aaed06184938af6ecbe0f",
       "models": [
         "SolanaRecovery",
         "Admission",
         "WorkerGeneration",
         "WorkerSlots",
-        "ServiceDrain"
+        "ServiceDrain",
+        "StatusFanout"
       ]
     },
     {
@@ -680,14 +683,15 @@
     },
     {
       "path": "server/tests/api_safety.rs",
-      "sha256": "218963f2a9fc42796ff17459c786fb0bdbe99a7b5ef6648f61bedf78acb75ce7",
+      "sha256": "af676b47bc4ad0c4279af28c5c5b908120797f74a32f699afbc73f69d0394ae1",
       "models": [
         "Admission",
         "DisasterRecovery",
         "SolanaRecovery",
         "IntentCancellation",
         "ReceiptProbe",
-        "QueueLease"
+        "QueueLease",
+        "StatusFanout"
       ]
     },
     {
@@ -846,7 +850,7 @@
         "SharedRead",
         "StatusFanout"
       ],
-      "sha256": "0a71682c5fa9146a31923491aa6cbf447bb021fa612aa6aac9f4ae450459f53a"
+      "sha256": "7ac98e14f7581e40430f693ca7473eefa079df48c3f8a7a07a5bd68accb489ba"
     },
     {
       "path": "executors/src/solana_executor/status_batcher_tests.rs",
@@ -855,7 +859,7 @@
         "SharedRead",
         "StatusFanout"
       ],
-      "sha256": "3efcde79b7e70bb163cca0dc9c201c4e76ac4535d0d848ee70f7b5cbcc6f76b8"
+      "sha256": "7be5d56cbcd72d301ae3f6ad0e567cc3acf2e7e5a4598a115280e74f25c5585b"
     },
     {
       "path": "server/src/http/error.rs",
@@ -1299,13 +1303,14 @@
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "959fd40b16b2591b850b5efd28c0bd461d40b95fecd9431814047bd538ac7e07",
+      "sha256": "dcdc9e3430829aed151f7c3e305aed8985fe9ce12188eebc443d900d107eec0b",
       "models": [
         "PoolAssignment",
         "PooledExecution",
         "Finality",
         "SolanaRecovery",
-        "PoolRotation"
+        "PoolRotation",
+        "StatusFanout"
       ]
     },
     {
@@ -1372,12 +1377,13 @@
     },
     {
       "path": "executors/src/solana_executor/mod.rs",
-      "sha256": "a7450afd989a9dac44e91138e0c3176e07cc3d267c6203fd3cf1f2f99b58e6fa",
+      "sha256": "b681119f408ad8f880799eb02d48c545975ac7d57ff2b6dc7f09011120610823",
       "models": [
         "SharedRead",
         "SolanaRecovery",
         "Finality",
-        "SolanaAttemptCAS"
+        "SolanaAttemptCAS",
+        "StatusFanout"
       ]
     },
     {
@@ -1452,11 +1458,12 @@
     },
     {
       "path": "executors/src/solana_executor/finality.rs",
-      "sha256": "4a375c56a35642ab50f8722069510411252877b33313f34056e0a8af1f53b885",
+      "sha256": "983ff433cdc98faf5ab791730acfcd512bd7a112aa758cc8e319d8a0e08b9b96",
       "models": [
         "SolanaRecovery",
         "Finality",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "StatusFanout"
       ]
     },
     {
@@ -1739,9 +1746,10 @@
     },
     {
       "path": "server/configuration/server_base.yaml",
-      "sha256": "e620caa5c5f4a7281dd75f3e9aad97fe284490a9d7d200d87ca203e3922add12",
+      "sha256": "cf6fca5a846d264748adde5ad1d1b0fc6f6750a8285337388926480ebcafb936",
       "models": [
-        "ServiceDrain"
+        "ServiceDrain",
+        "StatusFanout"
       ]
     },
     {
@@ -1775,7 +1783,7 @@
     },
     {
       "path": "executors/src/solana_executor/fanout_observations.rs",
-      "sha256": "c80bc75aebe8b7a0c0a29dca55a21beff52ca120cd52cbf50b09c7b2a3a90749",
+      "sha256": "78716f4d2d56543e688a95d282fdde1f160a5743ef40bfd8ec8d32d3b52460dc",
       "models": [
         "StatusFanout"
       ]

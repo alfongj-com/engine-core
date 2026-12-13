@@ -1,3 +1,4 @@
+use super::StatusBatchWindow;
 use engine_core::{error::EngineError, execution_options::solana::SolanaChainId};
 use moka::future::Cache;
 use serde_json::Value;
@@ -217,7 +218,7 @@ pub struct SolanaRpcCache {
     cache: Cache<RpcCacheKey, Arc<RpcClient>>,
     verified_clusters: Cache<RpcCacheKey, ()>,
     urls: SolanaRpcUrls,
-    status_batching_enabled: bool,
+    status_window: Option<StatusBatchWindow>,
 }
 
 #[derive(Clone)]
@@ -236,12 +237,19 @@ impl SolanaRpcCache {
     /// Configure status coalescing before creating any cached clients. Disabling
     /// it retains the same bounded transport, history requests and finality gates.
     pub fn new_with_status_batching(urls: SolanaRpcUrls, enabled: bool) -> Self {
-        let cache = Cache::new(3);
+        Self::new_with_status_window(urls, enabled.then(StatusBatchWindow::default))
+    }
 
+    /// A longer window reduces calls at the cost of holding more workers.
+    /// None disables both status batching and shared blockhash reads.
+    pub fn new_with_status_window(
+        urls: SolanaRpcUrls,
+        status_window: Option<StatusBatchWindow>,
+    ) -> Self {
         Self {
-            cache,
+            cache: Cache::new(3),
             urls,
-            status_batching_enabled: enabled,
+            status_window,
             verified_clusters: Cache::builder()
                 .max_capacity(3)
                 .time_to_live(Duration::from_secs(300))
@@ -272,7 +280,7 @@ impl SolanaRpcCache {
                 Arc::new(client_with_transport(
                     BoundedRpcSender::new(rpc_url).with_chain_id(chain_id),
                     chain_id,
-                    self.status_batching_enabled,
+                    self.status_window,
                 ))
             })
             .await
@@ -323,13 +331,14 @@ impl SolanaRpcCache {
 pub(super) fn client_with_transport(
     transport: BoundedRpcSender,
     chain_id: SolanaChainId,
-    batching_enabled: bool,
+    status_window: Option<StatusBatchWindow>,
 ) -> RpcClient {
-    if batching_enabled {
+    if let Some(window) = status_window {
         RpcClient::new_sender(
             super::status_batcher::CoalescingRpcSender::new(
                 transport,
                 MetricChain::Solana(chain_id),
+                window,
             ),
             RpcClientConfig::default(),
         )

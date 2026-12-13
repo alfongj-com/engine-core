@@ -338,6 +338,23 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn history_windows_are_bounded_and_exact() {
+        use solana_finality::StatusBatchWindow;
+        let ms: u64 = kani::any();
+        match StatusBatchWindow::from_millis(ms) {
+            None => assert!(ms == 0 || ms > 25, "all permitted windows"),
+            Some(window) => {
+                assert!(ms > 0 && ms < 26, "bounded history window");
+                assert!(
+                    window.duration().as_nanos() == u128::from(ms) * 1_000_000,
+                    "history milliseconds"
+                );
+            }
+        }
+        assert!(StatusBatchWindow::default().duration().as_nanos() == 5_000_000);
+    }
+
+    #[kani::proof]
     fn confirmed_polls_respect_bounds_and_configuration() {
         use std::time::Duration;
         let seconds: u64 = kani::any();

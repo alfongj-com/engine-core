@@ -259,9 +259,11 @@ impl QueueManager {
             mainnet: solana_config.mainnet.http_url.clone(),
             local: solana_config.local.http_url.clone(),
         };
-        let solana_rpc_cache = Arc::new(SolanaRpcCache::new_with_status_batching(
+        let solana_rpc_cache = Arc::new(SolanaRpcCache::new_with_status_window(
             solana_rpc_urls,
-            solana_config.status_batching_enabled,
+            solana_config
+                .status_batching_enabled
+                .then_some(solana_config.status_batch_window),
         ));
         let solana_storage = SolanaTransactionStorage::new(
             redis_client.get_connection_manager().await?,

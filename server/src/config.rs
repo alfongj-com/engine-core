@@ -1,4 +1,5 @@
 use engine_core::chain::RpcEndpointConfig;
+use engine_executors::solana_executor::StatusBatchWindow;
 use std::{collections::BTreeMap, env};
 
 use config::{Config, File};
@@ -44,6 +45,13 @@ pub struct SolanaConfig {
         deserialize_with = "deserialize_status_batching_enabled"
     )]
     pub status_batching_enabled: bool,
+    /// How long to collect status queries for a partial batch (1–25 ms).
+    #[serde(
+        default,
+        rename = "status_batch_window_ms",
+        deserialize_with = "deserialize_status_window"
+    )]
+    pub status_batch_window: StatusBatchWindow,
     pub devnet: SolanRpcConfigData,
     pub mainnet: SolanRpcConfigData,
     #[serde(default = "default_local_rpc_config")]
@@ -189,22 +197,33 @@ fn default_solana_confirmation_poll_interval_seconds() -> u64 {
 
 /// Parse either YAML integers or the corresponding environment variable.
 /// An untagged number rejects booleans and fractions before conversion.
-fn queue_number<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-    min: u64,
-    max: u64,
-    name: &str,
-) -> Result<u64, D::Error> {
+fn config_integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Number {
         Integer(u64),
         Text(String),
     }
-    let value = match Number::deserialize(deserializer)? {
-        Number::Integer(n) => n,
-        Number::Text(s) => s.parse().map_err(serde::de::Error::custom)?,
-    };
+    match Number::deserialize(deserializer)? {
+        Number::Integer(n) => Ok(n),
+        Number::Text(s) => s.parse().map_err(serde::de::Error::custom),
+    }
+}
+
+fn deserialize_status_window<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<StatusBatchWindow, D::Error> {
+    StatusBatchWindow::from_millis(config_integer(d)?)
+        .ok_or_else(|| serde::de::Error::custom("status_batch_window_ms must be between 1 and 25"))
+}
+
+fn queue_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+    min: u64,
+    max: u64,
+    name: &str,
+) -> Result<u64, D::Error> {
+    let value = config_integer(deserializer)?;
     if !(min..=max).contains(&value) {
         return Err(serde::de::Error::custom(format!(
             "{name} must be between {min} and {max}"
@@ -465,6 +484,35 @@ mod throughput_config_tests {
             config::Value::from(""),
         ] {
             assert!(configured(Some(("solana.status_batching_enabled", value))).is_err());
+        }
+    }
+
+    #[test]
+    fn solana_history_window_is_bounded_for_yaml_and_environment() {
+        const KEY: &str = "solana.status_batch_window_ms";
+        let default = configured(None).unwrap().solana.status_batch_window;
+        assert_eq!(default, StatusBatchWindow::default());
+        assert_eq!(default.duration(), std::time::Duration::from_millis(5));
+        for n in 1..=25u64 {
+            for value in [config::Value::from(n), config::Value::from(n.to_string())] {
+                let actual = configured(Some((KEY, value)))
+                    .unwrap()
+                    .solana
+                    .status_batch_window;
+                assert_eq!(actual.duration(), std::time::Duration::from_millis(n));
+            }
+        }
+        for value in [
+            config::Value::from(true),
+            config::Value::from(1.5f64),
+            config::Value::from(0u64),
+            config::Value::from(26u64),
+            config::Value::from("18446744073709551616"),
+            config::Value::from("25ms"),
+            config::Value::from("-1"),
+            config::Value::from(""),
+        ] {
+            assert!(configured(Some((KEY, value))).is_err());
         }
     }
 

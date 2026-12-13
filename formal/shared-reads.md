@@ -49,8 +49,11 @@ Two workers looking up the same signature still have separate positions.
 callers, two for a duplicate signature. Up to three logical polls can hold
 capacity. Up to two requests of two polls each may be in flight and reply in
 either order. The [Rust coordinator](../executors/src/solana_executor/status_batcher.rs)
-uses 256 permits, four requests, 32 positions per request and a 5 ms
-collection window.
+uses 256 permits, four requests, 32 positions per request and a configurable
+collection window. The default is 5 ms. [Kani](rust/src/lib.rs) checks
+that only integers from 1 to 25 are accepted by [the constructor](../executors/src/solana_executor/finality.rs)
+and that all convert exactly to milliseconds. The model permits arbitrary
+time before dispatch.
 
 - Admission takes a permit. Cancelling a waiter leaves the permit with its
   poll until pruning, reply or shutdown. Dispatch takes a FIFO prefix after
@@ -89,6 +92,8 @@ Each row runs alone, at the outer edges of a 32-signature request and in
 the middle of another full request. The three layouts exercise a short reply,
 an RPC rejection and a missing context for envelope errors. Item errors use
 a malformed entry, a slot beyond the context and conflicting outcome fields.
-That covers 648 HTTP requests and 14,232 positions, including ordinary
+Every layout runs at the minimum (1 ms), default (5 ms) and maximum
+(25 ms) collection times. Across the three windows, that covers
+1,944 HTTP requests and 42,696 positions, including ordinary
 neighboring polls. This projection starts after dispatch. Overlapping
 requests and cancellation before dispatch have separate tests.

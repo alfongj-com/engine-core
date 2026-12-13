@@ -260,10 +260,10 @@ def replay_fanout(directory):
                     "solana_executor::status_batcher::tests::observations::projected_responses",
                     "--", "--exact"], check=True, cwd=ROOT,
                    env=dict(os.environ, ENGINE_TLC_FANOUT=str(directory)))
-    if target.read_text() != "648 14232":
+    if target.read_text() != "1944 42696":
         raise RuntimeError("Rust did not confirm every Solana status position")
     return dict(model="StatusFanout", states=FANOUT_STATES, observations=count,
-                executions=648, positions=14232)
+                executions=1944, positions=42696)
 
 
 WAKE_STATES = 605

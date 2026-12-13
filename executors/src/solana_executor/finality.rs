@@ -42,6 +42,30 @@ pub(super) fn receipt_matches<E: PartialEq>(
         })
 }
 
+/// Collection time before flushing a partial group of history lookups.
+/// Stored once per cache and shared by the cached clients. This never
+/// changes the evidence needed to recognize a finalized transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StatusBatchWindow(std::time::Duration);
+
+impl StatusBatchWindow {
+    pub fn from_millis(ms: u64) -> Option<Self> {
+        (1..=25)
+            .contains(&ms)
+            .then(|| Self(std::time::Duration::from_millis(ms)))
+    }
+
+    pub fn duration(self) -> std::time::Duration {
+        self.0
+    }
+}
+
+impl Default for StatusBatchWindow {
+    fn default() -> Self {
+        Self(std::time::Duration::from_millis(5))
+    }
+}
+
 /// A scheduling hint for a visible, confirmed operation. It can delay an
 /// early poll, never grant a broadcast or establish execution or finality.
 pub(super) fn confirmed_delay(

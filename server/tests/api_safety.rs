@@ -154,6 +154,7 @@ async fn state_with_solana_endpoint(
     };
     let solana_config = SolanaConfig {
         status_batching_enabled: true,
+        status_batch_window: Default::default(),
         local: solana_rpc.clone(),
         devnet: solana_rpc.clone(),
         mainnet: solana_rpc,

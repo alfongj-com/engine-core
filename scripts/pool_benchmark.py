@@ -276,6 +276,8 @@ def arguments():
     parser.add_argument("--clients", type=int, default=64,
                         help="maximum in-flight HTTP requests shared by both chains (1–256, default 64)")
     parser.add_argument("--workers", type=int, default=100)
+    parser.add_argument("--status-batch-ms", type=int, default=5,
+                        help="Solana status collection window in ms, 1–25")
     parser.add_argument("--poll-seconds", type=int, default=1, help="Solana ordinary status interval")
     parser.add_argument("--solana-recipients", type=int, default=1,
                         help="pre-funded Solana destinations, round robin independent of payer (1–64)")
@@ -291,6 +293,8 @@ def arguments():
         parser.error("Use 1–256 concurrent client requests")
     if not 1 <= args.queue_poll_ms <= 1000:
         parser.error("Use a queue poll interval of 1–1000 ms")
+    if not 1 <= args.status_batch_ms <= 25 or (args.chain == "evm" and args.status_batch_ms != 5):
+        parser.error("Use a 1–25 ms status window with --chain solana or both")
     if not 1 <= args.broadcast_concurrency <= 128 or (args.chain == "solana" and args.broadcast_concurrency != 32):
         parser.error("Use 1–128 EVM broadcasts with --chain evm or both")
     if args.batch is not None and (args.require_sustainable or not 1 <= args.batch <= 1_000_000):
@@ -322,7 +326,8 @@ def main():
         report["chain_settings"].update(block_seconds=args.block_seconds, depth=args.depth, window=args.window,
                                         broadcast_concurrency=args.broadcast_concurrency)
     if "solana" in families:
-        report["chain_settings"].update(poll_seconds=args.poll_seconds, solana_recipients=args.solana_recipients,
+        report["chain_settings"].update(poll_seconds=args.poll_seconds, status_batch_ms=args.status_batch_ms,
+                                        solana_recipients=args.solana_recipients,
                                         ledger_shred_limit=SOLANA_LEDGER_SHRED_LIMIT)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     with args.report.open("x") as output:
@@ -333,7 +338,7 @@ def main():
             print(f"Running {args.chain} with {n} signer(s), {workload}", flush=True)
             with local_fixture(binaries, families, n, solana_bin_dir=args.solana_bin_dir,
                                window=args.window, workers=args.workers, block_seconds=args.block_seconds,
-                               depth=args.depth, poll_seconds=args.poll_seconds,
+                               depth=args.depth, poll_seconds=args.poll_seconds, status_batch_ms=args.status_batch_ms,
                                queue_poll_ms=args.queue_poll_ms, broadcast_concurrency=args.broadcast_concurrency,
                                solana_recipients=args.solana_recipients) as fixture:
                 results = trial(fixture, args, rate)

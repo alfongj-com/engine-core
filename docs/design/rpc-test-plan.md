@@ -53,7 +53,7 @@ For instruction-built transactions, budget actual HTTP methods rather than logic
 
 - `3`: initial `getLatestBlockhash`, `sendTransaction`, and successful finalized `getTransaction`.
 - `F`: one `getRecentPrioritizationFees` for automatic fees; zero for manual/omitted fees.
-- `S`: historical status HTTP calls allocated across participating intents. Eligible concurrent singleton polls are coalesced into **at most 32 signatures per request**, with a 5 ms collection window. Partial batches, isolated endpoints and disabled coalescing increase calls; do not assume every batch fills.
+- `S`: historical status HTTP calls allocated across participating intents. Eligible concurrent singleton polls are coalesced into **at most 32 signatures per request**, with a 5 ms default collection window (`APP__SOLANA__STATUS_BATCH_WINDOW_MS` accepts 1–25). Partial batches, isolated endpoints and disabled coalescing increase calls; do not assume every batch fills.
 - `H`: actual finalized `getBlockHeight` calls while status is absent, or `isBlockhashValid` for serialized inputs. These results are **not cached by Engine**; cached RPC clients and genesis checks do not remove height calls. A visible status waiting for finality needs no height lookup. Provider caching can affect latency, but forwarded methods still count toward the gateway budget.
 - `R`: same-wire retransmissions after uncertainty. The original Redis path allows 20 sends including the initial send; schema 3 adds a separate durable allowance of 20 recovery grants shared across all restorations. Lost grants consume credit. There is no unconditional 40-send lifetime bound because the original Redis counter can roll back.
 

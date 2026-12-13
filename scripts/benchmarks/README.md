@@ -49,6 +49,7 @@ Keep all other arguments fixed while changing one setting at a time.
 | `--clients` | Bound total concurrent HTTP submissions across all chains. The default is 64, with a range of 1–256. |
 | `--workers` | Change the worker count for each active family. |
 | `--queue-poll-ms` | Change the queue polling interval. Workers can also wake when a slot opens. |
+| `--status-batch-ms` | Set the Solana history collection window to 1–25 ms. The default is 5. Compare RPC calls and outstanding work together. |
 | `--poll-seconds` | Set the ordinary Solana confirmation interval. |
 | `--solana-recipients` | Spread transfers over multiple writable destinations independently of payer selection. |
 

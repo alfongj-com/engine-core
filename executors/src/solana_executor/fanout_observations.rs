@@ -116,20 +116,24 @@ async fn projected_responses() {
     let rows: Vec<[u8; 5]> = serde_json::from_str(ROWS).unwrap();
     assert_eq!(rows.len(), 216);
     let mut http = Http::new().await;
-    let sender = http.sender();
+    let mut requests = 0;
     let mut positions = 0;
-    for row in rows {
-        for layout in 0..3 {
-            positions += tokio::time::timeout(
-                Duration::from_secs(5),
-                exchange(&mut http, &sender, row, layout),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("poll did not resolve: {row:?} layout {layout}"));
+    for ms in [1, 5, 25] {
+        let sender = http.sender_with_window(StatusBatchWindow::from_millis(ms).unwrap());
+        for &row in &rows {
+            for layout in 0..3 {
+                positions += tokio::time::timeout(
+                    Duration::from_secs(5),
+                    exchange(&mut http, &sender, row, layout),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("poll did not resolve: {row:?} layout {layout}"));
+            }
         }
+        assert_eq!(sender.get_transport_stats().request_count, 648);
+        requests += sender.get_transport_stats().request_count;
     }
-    let requests = sender.get_transport_stats().request_count;
-    assert_eq!((requests, positions), (648, 14_232));
+    assert_eq!((requests, positions), (1_944, 42_696));
     assert!(http.requests.try_recv().is_err());
     if let Some(directory) = std::env::var_os("ENGINE_TLC_FANOUT") {
         std::fs::write(

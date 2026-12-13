@@ -95,6 +95,7 @@ class PoolBenchmark(unittest.TestCase):
         with mock.patch("sys.argv", argv):
             options = arguments()
             self.assertEqual(options.clients, 64)
+            self.assertEqual(options.status_batch_ms, 5)
             self.assertEqual((options.queue_poll_ms, options.broadcast_concurrency), (100, 32))
         for option, value in [("--clients", "0"), ("--clients", "257"),
                               ("--queue-poll-ms", "0"), ("--queue-poll-ms", "1001"),
@@ -106,13 +107,24 @@ class PoolBenchmark(unittest.TestCase):
                 mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
             arguments()
 
+    def test_history_windows_apply_only_to_solana_and_keep_the_transport_bound(self):
+        argv = ["benchmark", "--rate", "20", "--report", "unused.json"]
+        for chain, ms in [("evm", "25"), ("solana", "0"), ("both", "26")]:
+            with self.subTest(chain=chain, ms=ms), mock.patch("sys.argv", argv + [
+                "--chain", chain, "--status-batch-ms", ms
+            ]), mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                arguments()
+        with mock.patch("sys.argv", argv + ["--chain", "solana", "--status-batch-ms", "1"]):
+            self.assertEqual(arguments().status_batch_ms, 1)
+
     def test_trial_controls_match_the_fixture_and_result_file(self):
         with tempfile.TemporaryDirectory() as directory:
             bins = Path(directory)
             (bins / "thirdweb-engine").write_bytes(b"test")
             report_file = bins / "report.json"
             argv = ["benchmark", "--chain", "both", "--rate", "20", "--report", str(report_file),
-                    "--members", "1", "--clients", "256", "--queue-poll-ms", "20", "--broadcast-concurrency", "48"]
+                    "--members", "1", "--clients", "256", "--queue-poll-ms", "20", "--broadcast-concurrency", "48",
+                    "--status-batch-ms", "25"]
             trials = [dict(chain=chain, scheduled=20, accepted=20, verified=True, qualification_failures=[],
                            final={"terminal": 20}, end_to_end_seconds=1, admission_ms={"p99": 1})
                       for chain in ("evm", "solana")]
@@ -127,6 +139,8 @@ class PoolBenchmark(unittest.TestCase):
             self.assertEqual(result["clients"], 256)
             self.assertEqual(result["queue_poll_ms"], 20)
             self.assertEqual(result["chain_settings"]["broadcast_concurrency"], 48)
+            self.assertEqual(fixture.call_args.kwargs["status_batch_ms"], 25)
+            self.assertEqual(result["chain_settings"]["status_batch_ms"], 25)
 
     def test_signed_memo_and_exact_transfer_are_bound_to_the_scheduled_id(self):
         from capacity_faults import b58encode

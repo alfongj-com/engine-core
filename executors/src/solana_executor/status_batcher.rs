@@ -1,5 +1,6 @@
 //! Batch history polls and share overlapping finalized blockhash reads. Each
 //! sender belongs to one endpoint and cluster. No result survives as a cache.
+use super::StatusBatchWindow;
 use super::rpc_cache::BoundedRpcSender;
 use crate::metrics::{
     ExecutorFamily, ExecutorOperation, MetricChain, OperationOutcome, OperationTimer,
@@ -14,7 +15,7 @@ use solana_rpc_client_api::{
     response::{Response, RpcBlockhash},
 };
 use solana_transaction_status_client_types::TransactionStatus;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::AbortHandle,
@@ -26,7 +27,6 @@ use tokio::{
 const MAX_SIGNATURES: usize = 32;
 const MAX_OUTSTANDING: usize = 256;
 const MAX_IN_FLIGHT: usize = 4;
-const COLLECTION_DELAY: Duration = Duration::from_millis(5);
 
 pub(super) struct CoalescingRpcSender {
     transport: Arc<BoundedRpcSender>,
@@ -46,10 +46,14 @@ struct Poll {
 }
 
 impl CoalescingRpcSender {
-    pub(super) fn new(transport: BoundedRpcSender, chain: MetricChain) -> Self {
+    pub(super) fn new(
+        transport: BoundedRpcSender,
+        chain: MetricChain,
+        window: StatusBatchWindow,
+    ) -> Self {
         let transport = Arc::new(transport);
         let (pending, receiver) = mpsc::channel(MAX_OUTSTANDING);
-        let actor = tokio::spawn(coordinate(transport.clone(), receiver)).abort_handle();
+        let actor = tokio::spawn(coordinate(transport.clone(), receiver, window)).abort_handle();
         Self {
             transport,
             finalized_blockhash: SharedRead::default(),
@@ -199,7 +203,11 @@ impl RpcSender for CoalescingRpcSender {
     }
 }
 
-async fn coordinate(transport: Arc<BoundedRpcSender>, mut receiver: mpsc::Receiver<Poll>) {
+async fn coordinate(
+    transport: Arc<BoundedRpcSender>,
+    mut receiver: mpsc::Receiver<Poll>,
+    window: StatusBatchWindow,
+) {
     let mut pending = Vec::with_capacity(MAX_SIGNATURES);
     let mut deadline = None;
     let mut in_flight = FuturesUnordered::new();
@@ -224,7 +232,7 @@ async fn coordinate(transport: Arc<BoundedRpcSender>, mut receiver: mpsc::Receiv
             poll = receiver.recv(), if pending.len() < MAX_SIGNATURES => {
                 let Some(poll) = poll else { break; };
                 if !poll.reply.is_closed() {
-                    if pending.is_empty() { deadline = Some(Instant::now() + COLLECTION_DELAY); }
+                    if pending.is_empty() { deadline = Some(Instant::now() + window.duration()); }
                     pending.push(poll);
                 }
                 while pending.len() < MAX_SIGNATURES {
@@ -232,7 +240,7 @@ async fn coordinate(transport: Arc<BoundedRpcSender>, mut receiver: mpsc::Receiv
                         Ok(poll) => {
                             if !poll.reply.is_closed() {
                                 if pending.is_empty() {
-                                    deadline = Some(Instant::now() + COLLECTION_DELAY);
+                                    deadline = Some(Instant::now() + window.duration());
                                 }
                                 pending.push(poll);
                             }

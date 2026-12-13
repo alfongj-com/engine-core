@@ -2,6 +2,7 @@ use super::*;
 use crate::solana_executor::rpc_cache::{SolanaRpcCache, SolanaRpcUrls};
 use engine_core::execution_options::solana::SolanaChainId;
 use solana_signature::Signature;
+use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -100,9 +101,14 @@ impl Http {
             .unwrap()
     }
     fn sender(&self) -> Arc<CoalescingRpcSender> {
+        self.sender_with_window(StatusBatchWindow::default())
+    }
+
+    fn sender_with_window(&self, window: StatusBatchWindow) -> Arc<CoalescingRpcSender> {
         Arc::new(CoalescingRpcSender::new(
             BoundedRpcSender::new(self.url.clone()),
             MetricChain::Solana(SolanaChainId::SolanaLocal),
+            window,
         ))
     }
 }
@@ -309,7 +315,7 @@ async fn only_four_http_batches_run_while_later_polls_wait() {
         exchanges.push(http.next().await);
     }
     replies.push(enqueue(&sender, signature(9)));
-    tokio::time::sleep(COLLECTION_DELAY * 3).await;
+    tokio::time::sleep(StatusBatchWindow::default().duration() * 3).await;
     assert!(
         http.requests.try_recv().is_err(),
         "fifth batch escaped the HTTP bound"
@@ -446,6 +452,7 @@ async fn timeout_and_actor_shutdown_fail_all_waiters() {
     let sender = Arc::new(CoalescingRpcSender::new(
         BoundedRpcSender::new_with_timeout(http.url.clone(), Duration::from_millis(30)),
         MetricChain::Unknown,
+        StatusBatchWindow::default(),
     ));
     let pending = spawn_polls(sender.clone(), vec![signature(1), signature(2)]);
     let unanswered = http.next().await;
@@ -539,6 +546,38 @@ async fn endpoint_cluster_and_history_configuration_never_share_batches() {
 }
 
 #[tokio::test]
+async fn the_cached_client_uses_its_configured_collection_window() {
+    let mut http = Http::new().await;
+    for millis in [1, 5, 13, 25] {
+        let window = StatusBatchWindow::from_millis(millis).unwrap();
+        let cache = SolanaRpcCache::new_with_status_window(
+            SolanaRpcUrls {
+                devnet: http.url.clone(),
+                mainnet: http.url.clone(),
+                local: http.url.clone(),
+            },
+            Some(window),
+        );
+        let client = cache.get_or_create(SolanaChainId::SolanaLocal).await;
+        let start = Instant::now();
+        let pending = tokio::spawn(async move {
+            let signatures = [Signature::from([1; 64])];
+            client
+                .get_signature_statuses_with_history(&signatures)
+                .await
+        });
+        let exchange = http.next().await;
+        assert!(start.elapsed() >= Duration::from_millis(millis));
+        assert_eq!(
+            exchange.request["params"],
+            json!([[signature(1)],{"searchTransactionHistory":true}])
+        );
+        exchange.reply(statuses(vec![Value::Null]));
+        assert!(finish(pending).await.unwrap().value[0].is_none());
+    }
+}
+
+#[tokio::test]
 async fn disabled_coalescing_keeps_singleton_history_requests_and_provisional_status() {
     let mut http = Http::new().await;
     let cache = SolanaRpcCache::new_with_status_batching(
@@ -592,7 +631,7 @@ async fn disabled_coalescing_retains_transport_timeout_redaction_and_no_hidden_r
     let client = Arc::new(crate::solana_executor::rpc_cache::client_with_transport(
         BoundedRpcSender::new_with_timeout(http.url.clone(), Duration::from_millis(30)),
         SolanaChainId::SolanaLocal,
-        false,
+        None,
     ));
     let polling = client.clone();
     let pending = tokio::spawn(async move {
