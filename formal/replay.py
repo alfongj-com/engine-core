@@ -42,6 +42,9 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/PoolRotationObservations.tla", "formal/rotation-observations.json",
           "core/src/recovery/rotation_observations.rs", "core/src/pools/file.rs",
           "core/src/recovery/activity.rs",
+          "formal/tla/LaneOrder.tla", "formal/tla/LaneOrder.cfg", "formal/LaneOrderObservations.tla",
+          "twmq/src/multilane.rs", "twmq/src/enqueue.rs", "twmq/tests/redis/multilane_batch_pop.rs",
+          "twmq/tests/redis/main.rs", "twmq/tests/redis/fixtures.rs",
           "formal/tla/WorkerGeneration.tla", "formal/tla/WorkerGeneration.cfg",
           "formal/WorkerGenerationObservations.tla", "formal/generation-observations.json",
           "twmq/src/generation.rs", "twmq/src/generation_tests.rs", "twmq/src/lib.rs",
@@ -129,6 +132,33 @@ DEPTH_POLL_STATES = 98
 
 def check_depth(rows):
     return check_projection(rows, "DepthPoll", "depth-observations.json", 73)
+
+
+LANE_STATES = 6_264
+LANE_DIGEST = "8f123509e124f5850fdf9714e060c57a32c9b677130dda905620942f69847b26"
+
+
+def check_lane_order(rows):
+    """Include both the current batch and its effect on the next caller."""
+    ordered = sorted(rows)
+    payload = json.dumps(ordered, separators=(",", ":")).encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    if len(ordered) != 1_134 or digest != LANE_DIGEST:
+        raise RuntimeError(f"Review the changed lane schedules ({len(ordered)} rows, {digest})")
+    return ordered
+
+
+def replay_lane_order(directory, binary):
+    expected = check_lane_order(observe(directory, "LaneOrder", "LaneOrderObservations", LANE_STATES))
+    os.environ["ENGINE_TLC_LANES"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "twmq", "--test", "redis",
+         "multilane_batch_pop::projected_lane_turns", "--", "--exact", "--ignored"]
+    ])
+    if json.loads((directory / "lanes.json").read_text()) != expected:
+        raise RuntimeError("Redis disagrees with the modeled loan sequence or next lane order")
+    return dict(model="LaneOrder", states=LANE_STATES, observations=len(expected),
+                projection_sha256=LANE_DIGEST)
 
 
 GENERATION_STATES = 374
@@ -378,6 +408,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
+        lanes = replay_lane_order(directory, binary)
+        print(f"{lanes['observations']} lane schedules matched Redis", flush=True)
         leases = replay_generation(directory, binary)
         print(f"{leases} lease decisions matched Redis across worker generations", flush=True)
         sent = replay_dispatch(directory, binary)
@@ -419,7 +451,7 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
-                  checkpoints=fences,
+                  checkpoints=fences, lanes=lanes,
                   generation={"model": "WorkerGeneration", "states": GENERATION_STATES,
                               "observations": leases, "replaced": 7},
                   dispatch={"model": "EoaDispatch", "states": DISPATCH_STATES, "observations": sent,

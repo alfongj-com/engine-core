@@ -1,6 +1,6 @@
 """Checks for the path reduction in the journal conformance runner."""
 import json
-from itertools import product
+from itertools import permutations, product
 import unittest
 
 import replay
@@ -11,6 +11,25 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_lane_schedule_pins_each_limit_and_following_order(self):
+        lanes = [1, 2, 3]
+        rows = []
+        for order, ready, limit in product(permutations(lanes), product(range(3), repeat=3), range(7)):
+            jobs = [10 * lane + depth for depth in (1, 2) for lane in order if ready[lane - 1] >= depth]
+            turns = list(order)
+            for job in jobs[:limit]:
+                lane = job // 10
+                turns.remove(lane)
+                turns.append(lane)
+            rows.append([order, ready, limit, jobs[:limit], turns])
+        self.assertEqual(1_134, len(replay.check_lane_order(reversed(rows))))
+        with self.assertRaises(RuntimeError):
+            replay.check_lane_order(rows[:-1] + [rows[0]])
+        rows[0][-1].reverse()
+        with self.assertRaises(RuntimeError):
+            replay.check_lane_order(rows)
+
+
     def test_only_expired_or_known_earlier_lease_generations_allow_a_new_pop(self):
         rows = json.loads((replay.HERE / "generation-observations.json").read_text())
         self.assertEqual(60, replay.check_generation(rows + rows))

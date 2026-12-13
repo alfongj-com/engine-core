@@ -2986,5 +2986,53 @@
     "config": "QueueLease_reset_reuse.cfg",
     "expected": "invariant:NoResetReuse",
     "kind": "witness"
+  },
+  {
+    "module": "LaneOrder",
+    "config": "LaneOrder.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "LaneOrder",
+    "config": "LaneOrder_extra.cfg",
+    "expected": "invariant:WithinBudget",
+    "kind": "fault"
+  },
+  {
+    "module": "LaneOrder",
+    "config": "LaneOrder_lifo.cfg",
+    "expected": "invariant:FairPrefix",
+    "kind": "fault"
+  },
+  {
+    "module": "LaneOrder",
+    "config": "LaneOrder_tie.cfg",
+    "expected": "invariant:NextTurn",
+    "kind": "fault"
+  },
+  {
+    "module": "LaneOrder",
+    "config": "LaneOrder_first.cfg",
+    "expected": "invariant:NextTurn",
+    "kind": "fault"
+  },
+  {
+    "module": "LaneOrder",
+    "config": "LaneOrder_stop.cfg",
+    "expected": "invariant:WorkConserving",
+    "kind": "fault"
+  },
+  {
+    "module": "LaneOrder",
+    "config": "LaneOrder_repeat.cfg",
+    "expected": "invariant:NoSkippedLane",
+    "kind": "fault"
+  },
+  {
+    "module": "LaneOrder",
+    "config": "LaneOrder_partial.cfg",
+    "expected": "invariant:NoPartialRound",
+    "kind": "witness"
   }
 ]

@@ -253,9 +253,10 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             end
         end
 
-        -- Step 2: Efficient lane processing
-        local lanes_with_scores = redis.call('ZRANGE', lanes_zset_name, 0, -1, 'WITHSCORES')
-        local total_lanes = #lanes_with_scores / 2
+        -- Step 2: Iterate in service order. Existing timestamp scores are
+        -- also a valid initial ordering, including ties broken by lane ID.
+        local lanes = redis.call('ZRANGE', lanes_zset_name, 0, -1)
+        local total_lanes = #lanes
 
         if total_lanes == 0 then
             return {result_jobs, cancelled_jobs, timed_out_jobs}
@@ -265,13 +266,27 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         -- without altering lane scheduling scores so round-robin order is preserved.
         if batch_size == 0 then
             for i = 1, total_lanes do
-                local lane_id = lanes_with_scores[i * 2 - 1]
+                local lane_id = lanes[i]
                 cleanup_lane_leases(lane_id)
                 process_delayed_jobs(lane_id)
             end
             return {result_jobs, cancelled_jobs, timed_out_jobs}
         end
 
+        -- Move a served lane behind all the other lanes. Wall time alone
+        -- gives equal scores to polls in the same second, letting the first
+        -- lane win every small batch. Use exact, increasing integer ranks.
+        local turn = tonumber(redis.call('ZSCORE', lanes_zset_name, lanes[total_lanes]))
+        if not turn or turn < 0 or turn >= 1000000000000 then
+            -- Preserve the sorted order and leave ample floating-point
+            -- headroom. No rebase key or external maintenance is needed.
+            for i, lane_id in ipairs(lanes) do
+                redis.call('ZADD', lanes_zset_name, i, lane_id)
+            end
+            turn = total_lanes
+        end
+        turn = math.floor(turn)
+        local served = {}
         local next_lane = {}
         for i = 1, total_lanes - 1 do
             next_lane[i] = i + 1
@@ -284,14 +299,10 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local remaining_lanes = total_lanes
 
         while jobs_popped < batch_size and remaining_lanes > 0 do
-            local lane_id = lanes_with_scores[curr * 2 - 1]
-            -- Two polls can share an integer timestamp. Only a visit
-            -- inside this script may suppress the lane's housekeeping.
-            if lanes_with_scores[curr * 2] then
+            local lane_id = lanes[curr]
+            if not served[lane_id] then
                 cleanup_lane_leases(lane_id)
                 process_delayed_jobs(lane_id)
-                redis.call('ZADD', lanes_zset_name, now, lane_id)
-                lanes_with_scores[curr * 2] = false
             end
 
             -- Try to pop a job from this lane
@@ -300,6 +311,7 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             if job_result then
                 table.insert(result_jobs, {lane_id, job_result[1], job_result[2], job_result[3], job_result[4], job_result[5], job_result[6]})
                 jobs_popped = jobs_popped + 1
+                served[lane_id] = turn + jobs_popped
                 prev = curr
                 curr = next_lane[curr]
             else
@@ -324,6 +336,10 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             end
         end
 
+        -- Only the last turn matters. Update a hot lane once per batch.
+        for lane_id, score in pairs(served) do
+            redis.call('ZADD', lanes_zset_name, 'XX', score, lane_id)
+        end
         return {result_jobs, cancelled_jobs, timed_out_jobs}
         "#,
     )

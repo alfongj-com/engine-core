@@ -716,24 +716,27 @@
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "6f9fe656ed9df604b562ee6fb648f7271b8bef817ee6cbea4dc3a8463fee4c96",
+      "sha256": "9583d3fed56e911ca58443069315e923b9cc2b4829b104b57b36b6ec4725835c",
       "models": [
         "QueueLease",
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "LaneOrder"
       ]
     },
     {
       "path": "twmq/src/multilane_diagnostic_tests.rs",
       "sha256": "45af6e318ef61060998bc51c887c20f715e534e89aa22708d028b498a2341a06",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "LaneOrder"
       ]
     },
     {
       "path": "twmq/src/multilane_lease_tests.rs",
       "sha256": "89bc033adb8492578f21e80db99306b2a3fc971c40874f364d1aa293ead21d6a",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "LaneOrder"
       ]
     },
     {
@@ -1672,16 +1675,18 @@
     },
     {
       "path": "twmq/tests/redis/multilane_batch_pop.rs",
-      "sha256": "085001a38507e9a7b074e6f165785b2b2029907faff2725b341004614431fa94",
+      "sha256": "0b350bf3ed5dd9f290633c685e2bd2748a6dddd5e6939646e06f632559bdfe2e",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "LaneOrder"
       ]
     },
     {
       "path": "twmq/src/enqueue.rs",
       "sha256": "97f0a27c1e6c6686b73db348802abafea8da6629058b24af01f28c18199e541d",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "LaneOrder"
       ]
     }
   ],

@@ -21,6 +21,12 @@ The tests check borrowing order. Concurrent handlers can finish out of
 order and an unlimited stream of explicit `First` retries can still delay
 other work.
 
+A second issue affected different lanes across short batches. Two
+borrowers in the same second could leave identical scheduling scores.
+Redis then selected by name again. The queue now ranks lanes by their
+last successful borrow. [LaneOrder](../formal/queue.md#laneorder)
+checks the next caller's order as well as the jobs returned now.
+
 The [server](../server/src/queue/manager.rs) uses ordinary queues. The
 multilane tests cover users of the standalone library. This change
 contributes no speedup to the server benchmarks.

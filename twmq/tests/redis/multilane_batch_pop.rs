@@ -143,3 +143,134 @@ async fn multilane_test_batch_pop_empty_queue() {
     assert_eq!(q.count(JobStatus::Pending, None).await.unwrap(), 0);
     cleanup(&q).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn small_batches_rotate_the_lane_even_with_equal_old_scores() {
+    let q = fixture(0, 3, 10).await;
+    // A legacy deployment can leave several busy lanes with the same
+    // last-served second. No throughput or clock assumption is needed.
+    let mut conn = q.redis.clone();
+    let _: usize = conn
+        .zadd_multiple(
+            q.lanes_zset_name(),
+            &[
+                (2_000_000_000, "lane_0"),
+                (2_000_000_000, "lane_1"),
+                (2_000_000_000, "lane_2"),
+            ],
+        )
+        .await
+        .unwrap();
+    let mut sequence = Vec::new();
+    for size in [1, 2, 1, 3, 2, 4, 1, 5, 2, 2, 3, 4] {
+        let batch = pop(&q, size, 5).await;
+        assert_eq!(batch.len(), size);
+        sequence.extend(batch);
+        assert!(pop(&q, 0, 5).await.is_empty());
+    }
+    let expected: Vec<_> = (0..10)
+        .flat_map(|i| (0..3).map(move |l| (format!("lane_{l}"), l * 10 + i)))
+        .collect();
+    assert_eq!(sequence, expected);
+    cleanup(&q).await;
+}
+
+// One row per sorted order, ready-count vector and pop limit. The replay
+// runner compares both outputs directly to TLC, including zero-size polls.
+type Observation = ([u32; 3], [u32; 3], usize, Vec<u32>, Vec<u32>);
+
+async fn observe(q: &Lanes, order: [u32; 3], ready: [u32; 3], limit: usize) -> Observation {
+    let mut conn = q.redis.clone();
+    let mut ranks = redis::pipe();
+    for (place, lane) in order.iter().copied().enumerate() {
+        let count = ready[lane as usize - 1];
+        let name = lane.to_string();
+        for index in 1..=count.max(1) {
+            let data = 10 * lane + index;
+            let mut job = q.clone().job_for_lane(&name, data).id(data.to_string());
+            if count == 0 {
+                // Preserve the idle lane in the index without making it ready.
+                job = job.delay(Duration::from_secs(3600));
+            }
+            job.push().await.unwrap();
+        }
+        let score = match (order, limit) {
+            ([1, 2, 3], _) => 1_700_000_000,            // tied legacy scores
+            (_, 1 | 4) => (1_u64 << 50) + place as u64, // force rank compaction
+            _ => place as u64,
+        };
+        ranks.zadd(q.lanes_zset_name(), lane, score).ignore();
+    }
+    ranks.query_async::<()>(&mut conn).await.unwrap();
+    let batch = q.pop_batch_jobs(limit).await.unwrap();
+    let actual: Vec<_> = batch
+        .iter()
+        .map(|(lane, job)| {
+            assert_eq!(lane, &(job.data() / 10).to_string());
+            assert_eq!(job.id(), job.data().to_string());
+            assert_eq!(job.attempts(), 1);
+            *job.data()
+        })
+        .collect();
+    let next: Vec<u32> = conn.zrange(q.lanes_zset_name(), 0, -1).await.unwrap();
+
+    // Also check the ordinary Redis-only run independently of TLC.
+    let mut expected = Vec::new();
+    let mut turns = order.to_vec();
+    for round in 1..=2 {
+        for lane in order {
+            if ready[lane as usize - 1] >= round && expected.len() < limit {
+                expected.push(10 * lane + round);
+                turns.retain(|l| *l != lane);
+                turns.push(lane);
+            }
+        }
+    }
+    assert_eq!(
+        actual, expected,
+        "order {order:?} ready {ready:?} limit {limit}"
+    );
+    assert_eq!(next, turns, "order {order:?} ready {ready:?} limit {limit}");
+    cleanup(q).await;
+    (order, ready, limit, actual, next)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn projected_lane_turns() {
+    // Each of the six orders uses a distinct queue. Interleave the
+    // independent fixtures without reordering a lane's own submissions.
+    let orders = [
+        [1, 2, 3],
+        [1, 3, 2],
+        [2, 1, 3],
+        [2, 3, 1],
+        [3, 1, 2],
+        [3, 2, 1],
+    ];
+    let runs = orders.into_iter().map(|order| async move {
+        let q = fixture(0, 0, 0).await;
+        let mut rows = Vec::new();
+        for counts in 0..27 {
+            let ready = [counts / 9, counts / 3 % 3, counts % 3];
+            for limit in 0..=6 {
+                rows.push(observe(&q, order, ready, limit).await);
+            }
+        }
+        rows
+    });
+    let rows: Vec<_> = futures::future::join_all(runs)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(rows.len(), 1134);
+    if let Some(directory) = std::env::var_os("ENGINE_TLC_LANES") {
+        std::fs::write(
+            std::path::PathBuf::from(directory).join("lanes.json"),
+            serde_json::to_vec(&rows).unwrap(),
+        )
+        .unwrap();
+    }
+}

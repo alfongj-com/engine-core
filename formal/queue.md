@@ -5,8 +5,8 @@
 [QueueLease.tla](tla/QueueLease.tla) checks **finite safety properties of a hand-written
 abstraction**, not the Rust program, Redis, or external transaction delivery.
 The checked actions follow the single-queue implementation; a single Multilane
-lane uses the same lease and completion contract. Lane fairness and the lane
-scheduler are outside the model.
+lane uses the same lease and completion contract. The separate [LaneOrder](#laneorder) model checks service order across
+a fixed set of lanes.
 
 The model has one reusable job ID, up to two admissions, two lease issuances,
 two concurrent completion callers, two physical Redis sessions, and two
@@ -21,6 +21,44 @@ step.
 
 There is **no lease-renewal operation in current twmq**. Expiry and reborrow
 create a fresh lease key; this model makes no claim about a future renewal API.
+
+## LaneOrder
+
+A caller can borrow one job at a time or request a larger batch.
+For three continuously ready lanes in order A, B, C, a batch of four
+takes A, B, C, A. The next borrower starts at B. If B has no ready
+jobs, other lanes can fill the batch. A poll with no free slots
+performs housekeeping without changing service order.
+
+The [multilane pop](../twmq/src/multilane.rs) used whole-second
+timestamps as ranks. Busy lanes could tie and the first ID in Redis
+would repeatedly win short batches. The script now uses an increasing
+integer for each successful borrow. It writes only the last rank for
+each served lane, and tracks visits separately for each poll. Existing
+scores sort normally on upgrade. Near a trillion turns it renumbers
+the current sorted lanes before assigning new ranks.
+
+[LaneOrder](tla/LaneOrder.tla) expands one atomic script into a private
+sequence of choices and checks the result against independent rounds of
+oldest-first jobs. It checks the exact batch prefix, capacity, conservation
+of jobs, who gets the next turn and the first opportunity for each ready
+lane. Six mutants model reversing the list, exceeding the budget, breaking
+on an empty lane, repeating a lane, tying ranks or retaining the first rank
+of a lane that served twice. A witness crosses a partial final round.
+
+The [observer](LaneOrderObservations.tla) exports all six initial orders,
+zero through two ready jobs per lane and zero through six slots.
+[Redis replay](../twmq/tests/redis/multilane_batch_pop.rs) uses public
+push and pop methods, checks the borrowed jobs and reads back the next
+sorted order. [The runner](replay.py) compares all 1,134 projections.
+Cases cover tied timestamps, rank compaction and lanes kept alive by
+future work. Larger examples check FIFO and sparse workloads.
+
+The model starts after housekeeping and keeps all three lanes indexed.
+It abstracts the linked-list implementation and numerical ranks, lease
+expiry, delayed promotion and removal of unused lanes. It does not give
+a waiting-time bound with changing membership, explicit front insertion
+or competing work. The server uses ordinary queues for EVM and Solana.
 
 ## WorkerGeneration
 
