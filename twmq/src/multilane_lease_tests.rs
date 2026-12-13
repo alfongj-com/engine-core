@@ -2,6 +2,9 @@ use super::*;
 use crate::lease_tests::{Handler, cleanup, redis_url};
 use crate::{IdempotencyMode, job::JobStatus};
 
+#[path = "deadline_observations.rs"]
+mod deadlines;
+
 async fn queue() -> Arc<MultilaneQueue<Handler>> {
     let name = format!("multilane-regression:{}", nanoid::nanoid!());
     Arc::new(

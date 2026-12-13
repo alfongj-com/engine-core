@@ -184,6 +184,28 @@ discarded fractions. Job timestamps and Redis leases still use integer
 seconds. Floating-point parsing, clock skew, backwards jumps, network
 stalls and time to the next poll remain outside the proofs.
 
+### Replay the delayed queues
+
+The [observer](QueueDeadlineObservations.tla) records all **13,760** distinct
+polls. It records the starting tick, delay, writer generation, poll tick,
+reader generation, cancellation flag, stored deadline and resulting phase.
+It omits the previous reader, which cannot affect the current poll.
+The [runner](replay.py) checks the complete sorted table and its digest.
+
+The [Redis test](../twmq/src/deadline_observations.rs) maps the four model
+boundaries in each second to milliseconds 0, 1, 501 and 999. Each intervening
+tick falls half a millisecond before the next boundary. This preserves order,
+whole seconds and rounding direction. A new wait is the difference between
+the mapped target and start. The test uses the real score calculation.
+Old scores and old clock readings use whole seconds.
+
+It seeds delayed IDs, then executes both production pop scripts with zero
+available slots. Each ID must appear exactly once in the modeled location,
+either delayed, ready or cancelled. It repeats the table near the current
+epoch and just below the precision cutoff. That gives **55,040** decisions.
+The test isolates promotion and cancellation. Admission, lease acquisition
+and cancellation hooks have separate checks.
+
 ## Admission, reset and deferred cancellation
 
 A producer's lease protects the commands in its completion pipeline.

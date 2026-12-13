@@ -11,6 +11,26 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_deadlines_cover_carries_cancellations_and_both_reader_generations(self):
+        def deadlines():
+            for start in range(8):
+                for delay, old in [*((n, 0) for n in range(18)), (8, 1), (16, 1)]:
+                    due = delay if old else start + delay
+                    for now in range(start, 25):
+                        for legacy, step in enumerate([2, 8]):
+                            ready = now - now % step >= due
+                            for cancel in range(2):
+                                yield [start, delay, old, now, legacy, cancel, due + due % 2,
+                                       "cancelled" if cancel else "ready" if ready else "delayed"]
+
+        rows = list(deadlines())
+        self.assertEqual(13_760, len(replay.check_deadlines(rows + rows)))
+        with self.assertRaises(RuntimeError):
+            replay.check_deadlines(rows[:-1])
+        rows[1][-1] = "ready"
+        with self.assertRaises(RuntimeError):
+            replay.check_deadlines(rows)
+
     def test_lane_schedule_pins_each_limit_and_following_order(self):
         lanes = [1, 2, 3]
         rows = []

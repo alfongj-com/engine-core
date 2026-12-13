@@ -42,6 +42,9 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/PoolRotationObservations.tla", "formal/rotation-observations.json",
           "core/src/recovery/rotation_observations.rs", "core/src/pools/file.rs",
           "core/src/recovery/activity.rs",
+          "formal/tla/QueueDeadline.tla", "formal/tla/QueueDeadline.cfg",
+          "formal/QueueDeadlineObservations.tla", "twmq/src/deadline_observations.rs",
+          "twmq/src/deadline.rs", "twmq/src/requeue.rs", "twmq/src/multilane_lease_tests.rs",
           "formal/tla/LaneOrder.tla", "formal/tla/LaneOrder.cfg", "formal/LaneOrderObservations.tla",
           "twmq/src/multilane.rs", "twmq/src/enqueue.rs", "twmq/tests/redis/multilane_batch_pop.rs",
           "twmq/tests/redis/main.rs", "twmq/tests/redis/fixtures.rs",
@@ -132,6 +135,33 @@ DEPTH_POLL_STATES = 98
 
 def check_depth(rows):
     return check_projection(rows, "DepthPoll", "depth-observations.json", 73)
+
+
+DEADLINE_STATES = 24_174
+DEADLINE_DIGEST = "29d06d300610b04a7919cc280a35e8c3b1189133596f9b51da0f4c8f220bb89a"
+
+
+def check_deadlines(rows):
+    """Collapse repeated polls from different previous readers."""
+    table = [list(row) for row in sorted(set(map(tuple, rows)))]
+    digest = hashlib.sha256(json.dumps(table, separators=(",", ":")).encode()).hexdigest()
+    if len(table) != 13_760 or digest != DEADLINE_DIGEST:
+        raise RuntimeError(f"Review the changed queue deadlines ({len(table)} rows, {digest})")
+    return table
+
+
+def replay_deadlines(directory, binary):
+    expected = check_deadlines(observe(directory, "QueueDeadline", "QueueDeadlineObservations",
+                                       DEADLINE_STATES))
+    os.environ["ENGINE_TLC_DEADLINES"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "twmq", "--lib",
+         "multilane::lease_tests::deadlines::projected_deadlines", "--", "--exact", "--ignored"]
+    ])
+    if json.loads((directory / "deadlines.json").read_text()) != expected:
+        raise RuntimeError("Real queue clocks disagree with the modeled polls")
+    return dict(model="QueueDeadline", states=DEADLINE_STATES, observations=len(expected),
+                executions=4 * len(expected), projection_sha256=DEADLINE_DIGEST)
 
 
 LANE_STATES = 6_264
@@ -408,6 +438,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
+        deadlines = replay_deadlines(directory, binary)
+        print(f"{deadlines['executions']} Redis deadline decisions matched", flush=True)
         lanes = replay_lane_order(directory, binary)
         print(f"{lanes['observations']} lane schedules matched Redis", flush=True)
         leases = replay_generation(directory, binary)
@@ -451,7 +483,7 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
-                  checkpoints=fences, lanes=lanes,
+                  checkpoints=fences, deadlines=deadlines, lanes=lanes,
                   generation={"model": "WorkerGeneration", "states": GENERATION_STATES,
                               "observations": leases, "replaced": 7},
                   dispatch={"model": "EoaDispatch", "states": DISPATCH_STATES, "observations": sent,

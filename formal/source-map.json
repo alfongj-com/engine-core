@@ -746,7 +746,7 @@
     },
     {
       "path": "twmq/src/multilane_lease_tests.rs",
-      "sha256": "ebc9ef8de48be2b85a995b616a835bc8d4caf598f41c36779c7ec0d55ad2a9e7",
+      "sha256": "c1868d461b9d1cc27bde0f313a7a7a1d3e26d5cd0bf735866df5fbb232ece60a",
       "models": [
         "QueueLease",
         "LaneOrder",
@@ -1735,6 +1735,13 @@
       "sha256": "0c7dd8d895d3e2a76b64db6c6f5c0f5197548cfcf17945dd4c61033ace3557a9",
       "models": [
         "ServiceDrain"
+      ]
+    },
+    {
+      "path": "twmq/src/deadline_observations.rs",
+      "sha256": "b70f937e2f7d4a3c4ee99a56e06d19df552a3b606bcd667710281ec9c2260155",
+      "models": [
+        "QueueDeadline"
       ]
     }
   ],

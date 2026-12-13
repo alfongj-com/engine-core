@@ -49,7 +49,7 @@ and local chains.
 | Lane order | Oldest-first service, bounded batches and the next turn, with 1,134 Redis replays | [LaneOrder](queue.md#laneorder) |
 | Worker lifecycle | A lost reply or handler panic preserves recovery. Graceful stop joins active handlers and waits for owned journal work. | [WorkerSlots and ServiceDrain](queue.md#shutdown-correspondence) |
 | Queue ownership | Stale leases cannot commit. [Queue retries](queue.md#queue-retries) invalidate competing watches. Aborted EXEC, exclusive sessions, ID reuse and cancellation are checked. | [Queue model and Redis regressions](queue.md) |
-| Delayed retries | Whole and fractional scores share a clock. Eligible polls respect cancellation and the deadline. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
+| Delayed retries | Whole and fractional scores share a clock. [55,040 Redis decisions](queue.md#replay-the-delayed-queues) check cancellation and promotion. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
 | EVM request reads | Missing or inconsistent data leaves reservations in place. All 136 observed pairs run through real Redis. | [EoaHydration](eoa.md#eoahydration) |
 | EVM batch reservations | Ownership, pending membership and nonce availability are checked together. Retries preserve existing reservations. | [EoaClaim and 384 Redis inputs](eoa.md#eoaclaim) |
 | ERC-4337 send | A build failure can close only an unsigned request. A stale worker cannot override a recorded attempt or replace a retained rejection. | [UserOpSend and process tests](user-operations.md) |
