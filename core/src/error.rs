@@ -76,8 +76,9 @@ pub enum SolanaRpcErrorKind {
     RpcError {
         code: i64,
         message: String,
+        // Keep the large simulation payload off successful Engine futures.
         /// Structured error data from Solana RPC
-        data: SolanaRpcResponseErrorData,
+        data: Box<SolanaRpcResponseErrorData>,
     },
 
     /// JSON serialization/deserialization error
@@ -714,13 +715,13 @@ impl SolanaRpcErrorToEngineError for solana_rpc_client_api::client_error::Error 
                         SolanaRpcErrorKind::RpcError {
                             code: *code,
                             message: "RPC provider error details withheld".into(),
-                            data: structured_data,
+                            data: Box::new(structured_data),
                         }
                     }
                     RpcError::RpcRequestError(_) => SolanaRpcErrorKind::RpcError {
                         code: -32600,
                         message: "RPC provider error details withheld".into(),
-                        data: SolanaRpcResponseErrorData::Empty,
+                        data: Box::new(SolanaRpcResponseErrorData::Empty),
                     },
                     RpcError::ParseError(_) => SolanaRpcErrorKind::SerdeJson {
                         message: "RPC provider error details withheld".into(),
@@ -998,6 +999,39 @@ mod rpc_redaction_tests {
             );
         }
         assert!(!rpc_error_diagnostic(&error()).contains("provider-secret-echo"));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_rare_solana_failure_does_not_inflate_every_engine_result() {
+        assert!(size_of::<EngineError>() < 128);
+        assert!(size_of::<SolanaRpcErrorKind>() < 80);
+    }
+
+    #[test]
+    fn solana_diagnostics_round_trip_the_existing_json_shape() {
+        use serde_json::json;
+        for data in [
+            json!({"type":"EMPTY"}),
+            json!({"type":"NODE_UNHEALTHY", "num_slots_behind":47}),
+            json!({
+                "type":"SEND_TRANSACTION_PREFLIGHT_FAILURE",
+                "err":"InstructionError",
+                "logs":["example"],
+                "accounts":[null],
+                "units_consumed":1234,
+                "return_data":{"value":"AQI="}
+            }),
+        ] {
+            let old = json!({
+                "type":"SOLANA_RPC_ERROR",
+                "chain_id":"LOCAL",
+                "message":"failed",
+                "kind":{"type":"RPC_ERROR","code":-32002,"message":"withheld","data":data}
+            });
+            let parsed: EngineError = serde_json::from_value(old.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), old);
+        }
     }
 
     #[test]

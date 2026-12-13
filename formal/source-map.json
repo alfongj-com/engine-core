@@ -777,9 +777,10 @@
       "models": [
         "DisasterRecoveryProjection",
         "EoaRecovery",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "SolanaRecovery"
       ],
-      "sha256": "103edf434760a66355f05bfcb9f57b416a7da9bf8bb473d307e7e4f98969ba80"
+      "sha256": "0d9132334795572ec945f056dfe6d9b34632d429ebabb8ae0f3f39fa460a9b67"
     },
     {
       "path": "core/src/recovery/projection.rs",
