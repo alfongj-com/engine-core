@@ -26,7 +26,8 @@ Accepting an arbitrary one-checkpoint lag would weaken rollback detection.
 3. Compare-and-swap the recorded predecessor to the target. An ambiguous response
    leaves the pending record intact. Only the exact predecessor or target from
    that record is admissible; an absent or different token stops execution.
-4. Verify the target, unchanged Redis process and primary role. Commit a
+4. Read back the target, process and primary role after the script in the
+   same Redis transaction. Check all four replies. Commit a
    compare-and-delete of the pending record in SQLite, then check continuity again before returning permission.
 
 Startup or the next health check may finish a pending transition. It does not

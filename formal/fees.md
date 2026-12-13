@@ -34,7 +34,10 @@ cargo kani setup
 python3 formal/rust/check.py --output-dir formal/rust/results
 ```
 
-The runner pins the verifier version, checks the full inventory of twelve harnesses (five for fees, six for [execution policy](pools.md) and one for [dispatch](group-commit.md#eoadispatch)), and records source hashes, commands, checks and timings. Defaults: three parallel harnesses and a 300-second timeout per harness. Generated logs/results and build products are ignored.
+The [runner](rust/check.py) pins the verifier and checks the full harness
+inventory, including all five fee proofs. It records source hashes, commands,
+checks and timings. It defaults to three parallel harnesses with a 300-second
+timeout per harness. Generated logs, results and build products are ignored.
 
 Two negative controls mutate temporary copies of the **production** module: remove the cap, and replace saturating multiplication with wrapping multiplication. They must produce the specific cap and nondecrease assertion failures. Installation errors, compilation errors, timeouts, missing JSON and unrelated failures are rejected. The working production file is never mutated by the runner.
 

@@ -77,9 +77,24 @@ durable checkpoints, terminal records and halts intact.
 | Step | Production decision |
 | --- | --- |
 | Read | [The executor](../executors/src/finality.rs) checks the prior checkpoint against the current network and policy. |
-| Compare | [The journal](../core/src/recovery.rs) compares the whole observed record under its write lock. A stale comparison must retry. Matching heights can share evidence only for the same policy and checkpoint hash. Lower candidates wait. The journal persists a policy or equal-height hash conflict. |
+| Compare | [The journal](../core/src/recovery/chain_checkpoint.rs) compares the whole observed record under its write lock. A stale comparison must retry. Matching heights can share evidence only for the same policy and checkpoint hash. Lower candidates wait. The journal persists a policy or equal-height hash conflict. |
 | Settle | [Terminal reconciliation](../core/src/recovery/terminal.rs) rechecks the chain halt through `attempt_identity_matches` inside the transaction. Another worker can fence the chain between authorization and settlement. |
 | Detect, Restart | Contradictory canonical history stops settlement. The [race regression](../core/src/recovery/tests.rs) reopens the database, requires the affected chain to remain halted and checks another chain is still usable. |
+
+Several workers may share a journal turn. The planner classifies a candidate
+from the **prior the worker actually checked**. It reserves a separate
+serial turn for a possible halt, even when the proposal will turn out to be
+stale. Inside each SQLite savepoint the complete durable prior must match.
+On mismatch the only result is a retry. On a match, classification from the
+prior is identical to classification from the current record.
+
+This gives an ordered sequence of `Compare` steps with no intervening
+point of visibility inside a group. [JournalGroup](group-commit.md#journalgroup)
+models the common durability barrier. The [group tests](../core/src/recovery/group_tests.rs)
+hold the owner before acknowledgement, disconnect a caller, reopen the
+journal and check both chains. A fork test also queues a broadcast behind a
+conflicting checkpoint. These checks cover different parts of the protocol.
+There is no machine-checked composition of the two models.
 
 Fault cases omit the comparison, accept a rollback, ignore a policy or fork,
 settle without evidence or after a halt, or clear a halt on restart.
@@ -94,11 +109,12 @@ Kani imports [the EVM decisions](../core/src/finality/decision.rs) and
 [Solana receipt checks](../executors/src/solana_executor/finality.rs).
 The [proofs](rust/src/lib.rs) check receipt coverage over all 64-bit heights
 and depths using a wider sum. They check checkpoint decisions with arbitrary
-heights, policies, hash agreement and comparison results. The Solana check
+heights, policies, hash agreement and comparison results, including the rule
+that a plan eligible for grouping can never halt a chain. The Solana check
 ranges over both slots, context, commitment, metadata presence, signature
 match, and independent errors from every status and receipt field. Optional
 error codes represent equality classes. The proof assumes correct parsing,
-SDK commitment semantics and error conversion. Five mutations must expose
+SDK commitment semantics and error conversion. Six mutations must expose
 the specified broken decisions.
 
 ## Assumptions and gaps

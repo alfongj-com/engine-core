@@ -134,6 +134,8 @@ def main():
              "depth_qualifies_only_covered_heights", "qualified boundary"),
             ("stale_checkpoint", EVM_FINALITY, "if !observation_current {", "if false {",
              "checkpoint_cas_is_monotone_and_fences_conflicts", "checkpoint decision"),
+            ("shared_chain_halt", EVM_FINALITY, "matches!(self, Self::Halt)", "false",
+             "checkpoint_cas_is_monotone_and_fences_conflicts", "checkpoint halt isolation"),
             ("ignore_fork", EVM_FINALITY, "&& !prior.same_hash", "&& false",
              "checkpoint_cas_is_monotone_and_fences_conflicts", "checkpoint decision"),
             ("provisional_receipt", SOLANA_FINALITY, "rooted && finalized", "rooted || finalized",

@@ -476,3 +476,241 @@ async fn disjoint_phases_share_one_checkpoint_but_a_range_fences_every_id() {
     drop(j);
     f.cleanup(&[]).await;
 }
+
+fn point(height: u8) -> crate::finality::FinalityEvidence {
+    crate::finality::FinalityEvidence {
+        block_number: 1,
+        block_hash: B256::repeat_byte(1),
+        checkpoint_number: height.into(),
+        checkpoint_hash: B256::repeat_byte(height),
+        policy: crate::finality::FinalityPolicy::Finalized,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn checkpoint_guards_see_prior_savepoints_and_wait_for_the_common_ack() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    assert!(j.commit_checkpoint(1, None, point(10)).await.unwrap());
+    let serial = j.serial.lock().await;
+    let (entered, paused) = oneshot::channel();
+    let (resume, resumed) = oneshot::channel();
+    *j.before_ack.lock().unwrap() = Some((entered, resumed));
+    let propose = |chain, old, next| {
+        let j = j.clone();
+        tokio::spawn(async move { j.commit_checkpoint(chain, old, point(next)).await })
+    };
+    let reuse = propose(1, Some(point(10)), 10);
+    queued(&j.group, 1).await;
+    let advance = propose(1, Some(point(10)), 11);
+    queued(&j.group, 2).await;
+    let stale = propose(1, Some(point(10)), 12);
+    let peer = propose(2, None, 20);
+    let admission = submit(&j, "tx", request("tx"));
+    queued(&j.group, 5).await;
+    drop(serial);
+    tokio::time::timeout(Duration::from_secs(5), paused)
+        .await
+        .unwrap()
+        .unwrap();
+    for task in [&reuse, &advance, &stale, &peer] {
+        assert!(!task.is_finished());
+    }
+    assert!(!admission.is_finished());
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert_eq!(
+        (state.admissions, state.checkpoint, state.projection_pending),
+        (1, 2, true)
+    );
+    advance.abort();
+    assert!(advance.await.is_err());
+    resume.send(()).unwrap();
+    assert!(reuse.await.unwrap().unwrap());
+    assert!(!stale.await.unwrap().unwrap());
+    assert!(peer.await.unwrap().unwrap());
+    admission.await.unwrap().unwrap();
+    j.drain_mutations().await;
+    drop(j);
+    let j = f.open().await;
+    assert_eq!(j.load_checkpoint(1).await.unwrap(), Some(point(11)));
+    assert_eq!(j.load_checkpoint(2).await.unwrap(), Some(point(20)));
+    assert_eq!(RecoveryJournal::status(&f.path).unwrap().checkpoint, 2);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn checkpoint_fork_takes_an_exclusive_turn_and_blocks_a_waiting_broadcast() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    admit(&j, "eoa", "tx", request("tx")).await;
+    assert!(j.commit_checkpoint(31337, None, point(10)).await.unwrap());
+    let fork = |height| crate::finality::FinalityEvidence {
+        checkpoint_hash: B256::repeat_byte(99),
+        ..point(height)
+    };
+    // Suspected conflict with a stale observation can neither halt nor
+    // overwrite the durable winner.
+    assert!(
+        !j.commit_checkpoint(31337, Some(point(9)), fork(9))
+            .await
+            .unwrap()
+    );
+    assert_eq!(j.load_checkpoint(31337).await.unwrap(), Some(point(10)));
+    let serial = j.serial.lock().await;
+    let halt = tokio::spawn({
+        let j = j.clone();
+        async move { j.commit_checkpoint(31337, Some(point(10)), fork(10)).await }
+    });
+    // Wait until the conflicting comparison owns the one lane, parked on
+    // the serial lock. Its proposal must not enter the ordinary group.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                biased;
+                permit = j.fairness.acquire() => drop(permit),
+                _ = std::future::ready(()) => break,
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(j.group.waiting.lock().unwrap().is_empty());
+    let send = tokio::spawn({
+        let j = j.clone();
+        async move { j.before_broadcast_batch(vec![wire("tx", 1)]).await }
+    });
+    queued(&j.group, 1).await;
+    drop(serial);
+    assert!(matches!(
+        halt.await.unwrap(),
+        Err(RecoveryError::RecoveryRequired(_))
+    ));
+    assert!(matches!(
+        send.await.unwrap(),
+        Err(RecoveryError::RecoveryRequired(_))
+    ));
+    j.drain_mutations().await;
+    drop(j);
+    let j = f.open().await;
+    assert!(j.check_chain_healthy(31337).await.is_err());
+    j.check_chain_healthy(1).await.unwrap();
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert_eq!(
+        (state.checkpoint, state.attempts, state.projection_pending),
+        (3, 0, false)
+    );
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[test]
+fn a_turn_serves_its_own_prefix_then_at_most_one_disjoint_scoped_neighbor() {
+    use crate::execution_options::solana::SolanaChainId;
+    use fairness::ChainScope::{Evm, Solana, Unknown};
+    let group = Group::default();
+    let local = Solana(SolanaChainId::SolanaLocal);
+    let add = |chain, operation, bytes| {
+        group
+            .waiting
+            .lock()
+            .unwrap()
+            .entry(chain)
+            .or_default()
+            .push_back(Entry {
+                operation,
+                bytes,
+                apply: Box::new(|_| Ok(Change::Unchanged(()))),
+                reply: oneshot::channel().0,
+            });
+    };
+    let take = |chain| {
+        group
+            .take(chain)
+            .into_iter()
+            .map(|entry| entry.bytes)
+            .collect::<Vec<_>>()
+    };
+    add(Unknown, Operation::Admission("busy".into()), 1);
+    add(
+        Evm(1),
+        Operation::Broadcast(vec!["head".into(), "tail".into()]),
+        2,
+    );
+    add(Evm(1), Operation::Admission("a".into()), 3);
+    add(Evm(2), Operation::Admission("b".into()), 4);
+    add(Evm(2), Operation::Terminal("tail".into()), 5);
+    add(Evm(2), Operation::Admission("c".into()), 6);
+    add(local, Operation::Admission("sol".into()), 7);
+    assert!(take(Evm(3)).is_empty());
+    // Stop at the last-member conflict. Do not skip it to reach "c" or Solana.
+    assert_eq!(take(Evm(1)), [2, 3, 4]);
+    add(Evm(1), Operation::Admission("sol".into()), 8);
+    assert_eq!(take(Evm(1)), [8, 5, 6]);
+    add(Evm(1), Operation::Admission("sol".into()), 9);
+    add(Evm(1), Operation::Admission("d".into()), 10);
+    // Same phase, same ID, different chain. The peer has to wait.
+    assert_eq!(take(local), [7]);
+    add(local, Operation::Admission("e".into()), 11);
+    assert_eq!(take(Unknown), [1]);
+    // Wrap to the first scoped queue. Never mix with the unscoped fallback.
+    add(Unknown, Operation::Admission("pending".into()), 12);
+    assert_eq!(take(local), [11, 9, 10]);
+    assert_eq!(take(Unknown), [12]);
+    assert!(group.waiting.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn scoped_peers_share_one_durable_turn_and_keep_independent_replies() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let serial = j.serial.lock().await;
+    let (entered, paused) = oneshot::channel();
+    let (resume, resumed) = oneshot::channel();
+    *j.before_ack.lock().unwrap() = Some((entered, resumed));
+    let reserve = |chain, id: &'static str| {
+        let j = j.clone();
+        tokio::spawn(fairness::scope(
+            fairness::ChainScope::Evm(chain),
+            async move {
+                let mut payload = request(id);
+                payload["chainId"] = json!(chain);
+                let fingerprint = admission_fingerprint("eoa", &payload)?;
+                j.reserve_admission("eoa", id, &fingerprint, payload).await
+            },
+        ))
+    };
+    let a = reserve(1, "a");
+    let b = reserve(10, "b");
+    queued(&j.group, 2).await;
+    drop(serial);
+    tokio::time::timeout(Duration::from_secs(5), paused)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert_eq!(
+        (state.admissions, state.checkpoint, state.projection_pending),
+        (2, 1, true)
+    );
+    assert!(!a.is_finished() && !b.is_finished());
+    a.abort();
+    assert!(a.await.is_err());
+    resume.send(()).unwrap();
+    assert_eq!(b.await.unwrap().unwrap().payload["chainId"], 10);
+    j.drain_mutations().await;
+    assert_eq!(
+        j.admission("eoa", "a").await.unwrap().unwrap().payload["chainId"],
+        1
+    );
+    assert_eq!(RecoveryJournal::status(&f.path).unwrap().checkpoint, 1);
+    drop(j);
+    f.cleanup(&[]).await;
+}

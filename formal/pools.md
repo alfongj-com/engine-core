@@ -145,6 +145,33 @@ Twelve faults violate replay ownership, wire identity, negative outcomes,
 finality or the halt. Four witnesses require independent EVM settlement,
 Solana settlement, a replacement win and a late landing after quarantine.
 
+## PoolStatus
+
+The [status route](../server/src/http/routes/pools/status.rs) reads a
+[snapshot](../core/src/recovery/inventory.rs) of the admission, the last
+authorized EVM hash and the first terminal witness under the same connection
+lock. It checks continuity **after** taking that snapshot. A result waiting
+for publication cannot escape on the strength of an earlier health check.
+
+[PoolStatus](tla/PoolStatus.tla) explores one authenticated read racing
+admission, one signed attempt, an optional EVM replacement, unsigned
+rejection, success, revert, quarantine and loss of continuity. An ID owned
+by another pool stays hidden. Only a winning receipt can produce an
+execution outcome. Its hash takes precedence over a later authorized
+replacement. A caller that captures a pending change can receive it after
+a successful repair. A different transaction can also commit between the
+health check and delivery. The response still describes the earlier snapshot.
+
+Ten faults violate visibility, pool scope, phase, outcome or wire attribution.
+Witnesses require the first wire to win after replacement, a repaired
+Solana revert and an attempted response overtaken by a terminal write.
+The [publication regression](../core/src/recovery/projection_tests.rs)
+pauses the terminal write before its acknowledgement. It checks the earlier
+winning hash and repeats with the Redis marker removed, when both writer
+and reader must fail. The model assumes a valid journal and the separate
+[health protocol](group-commit.md#healthsnapshot). It omits authentication,
+JSON parsing, redaction and ordering across independent HTTP requests.
+
 ## Check the boundary
 
 ```sh
@@ -157,7 +184,10 @@ python3 scripts/local_pool.py --chain both --check-restart
 The [local exercise](../scripts/local_pool.py) uses real Redis, SQLite, Anvil
 and a Solana test validator. It races same-ID requests, tries conflicting
 payloads, kills the server with active assignments, removes keys, doubles
-membership and retires the old keys after finality. It compares retained
+membership and retires the old keys after finality. The mixed restart case
+also submits two amounts on each chain twice for one new ID. It requires
+one winning payload, identical replies to its two callers, six conflicts,
+one durable outcome and the balance delta on just the winning chain. It compares retained
 signed bytes against each winning chain transaction and checks the intended
 recipient, amount, fees and balances. On Solana it also decodes the signed
 instructions and ID memo independently of the engine. The test checks

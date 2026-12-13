@@ -17,7 +17,7 @@ restart are nondeterministic. Every positive configuration is checked with
 
 | Model transition | Implementation and regression |
 |---|---|
-| Stage | [Group::take and execute](../core/src/recovery/group.rs) detach a same-chain FIFO prefix before checking continuity. SQLite savepoints see earlier accepted operations. Conflicts roll back only the submitting caller, including its full nonce range. A storage error rolls back the outer transaction and latches the gate. |
+| Stage | [Group::take and execute](../core/src/recovery/group.rs) detach bounded FIFO prefixes before checking continuity. SQLite savepoints see earlier accepted operations. Conflicts roll back only the submitting caller, including its full nonce range. A storage error rolls back the outer transaction and latches the gate. |
 | Bind | [Broadcast::bind](../core/src/recovery/broadcast.rs) checks kind, exact canonical admission, replay ownership, chain halt and persisted attempt. Solana permits only the original wire. EVM replacements still share one nonce. [Executor validation](../executors/src/recovery.rs) checks the signed payload before the journal grant. |
 | Commit, publish, observe, acknowledge and recheck | Changed groups produce one pending update through the [existing checkpoint protocol](disaster-recovery.md). The reply senders stay with the owner until completion. An exact retry can skip writes only after a fresh health check. |
 | TerminalConflict | [Receipt attribution](../core/src/recovery/terminal.rs) checks replay key and hash in the authority transaction. An unrelated EOA receipt remains submitted. Contradictory matching evidence commits a durable halt, preserving both witnesses and suppressing all grants in the group. |
@@ -39,13 +39,38 @@ witnesses require distinct phases to share a checkpoint and a partially
 overlapping range to defer the rest of the queue.
 
 [Group::take](../core/src/recovery/group.rs) applies those rules to admissions,
-preflight, authorization, preparation failures and final observations. A
+preflight, authorization, preparation failures, final observations and
+[non-conflicting checkpoint proposals](finality.md#checkpointrace). A
 later settlement can never revoke a grant **within the same commit**.
 The model uses four slots. The [production limit](../core/src/recovery/policy.rs)
 is 128 rows per turn, 64 rows per caller, with a 4 MiB packing target. A
 single larger legal request runs alone. Kani checks the actual integer limits.
 The [mixed-phase test](../core/src/recovery/group_tests.rs) holds the owner
 at acknowledgement and inspects the two groups and their individual replies.
+
+## JournalPeers
+
+A journal turn first takes the longest eligible FIFO prefix of the
+permit holder's queue. If space remains, it can include a prefix of the
+next waiting chain in sorted order, wrapping at the end. Unscoped calls
+stay separate. It never waits to fill a group. No other chain can displace
+the first chain's work. A chain retains its own queue and lane whether or
+not a peer can serve it.
+
+[JournalPeers](tla/JournalPeers.tla) starts with arbitrary permutations and
+prefixes of seven calls across three explicit chains and one unscoped queue.
+It checks FIFO membership, the leader's full turn, at most one eligible
+neighbor, use of remaining capacity, the row bound and ID isolation across
+chains even in the same phase. The model checks four slots. The normal byte
+limit and oversized singleton behavior are covered by the Rust size proof.
+Two witnesses reach wraparound and sharing next to a blocked range.
+
+[The implementation tests](../core/src/recovery/group_tests.rs) force a
+shared multi-chain commit, disconnect a caller before acknowledgement and
+check that the other reply and both admissions survive. Scope is for
+scheduling only. SQL still checks authoritative intent, replay ownership
+and evidence. The [lane model](#journallanes) covers who obtains a turn,
+and [JournalGroup](#journalgroup) covers its durability.
 
 ## EoaDispatch
 

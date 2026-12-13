@@ -1072,7 +1072,7 @@ async fn publish_checks_the_actual_primary_run_before_writing_or_accepting_a_ret
     let mut redis = j.redis.clone();
     for token in [old.token(), current.token()] {
         let _: () = redis.set(current.key(), &token).await.unwrap();
-        let result: i32 = PUBLISH_CHECKPOINT_SCRIPT
+        let result: i32 = redis::Script::new(PUBLISH_CHECKPOINT_SCRIPT)
             .key(current.key())
             .arg(old.token())
             .arg(current.token())
@@ -1180,6 +1180,79 @@ async fn probes_waiting_during_a_write_can_share_its_full_ack_recheck() {
         );
         assert_eq!(RecoveryJournal::status(&f.path).unwrap().halted, !healthy);
         drop(slots);
+        drop(j);
+        f.cleanup(&[]).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn status_waits_for_continuity_and_keeps_the_first_winning_evidence() {
+    use alloy::primitives::B256;
+    for healthy in [true, false] {
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        admit(&j, "eoa", "a", request("a")).await;
+        j.before_broadcast("eoa", "a", replay(), attempt())
+            .await
+            .unwrap();
+        let latest = B256::repeat_byte(8);
+        j.before_broadcast(
+            "eoa",
+            "a",
+            replay(),
+            json!({"transactionHash":latest,"wire":"replacement"}),
+        )
+        .await
+        .unwrap();
+        let mut evidence = super::tests::terminal("success", 11);
+        evidence["transactionHash"] = attempt()["transactionHash"].clone();
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        *j.before_ack.lock().unwrap() = Some((entered, resumed));
+        let writer = tokio::spawn({
+            let j = j.clone();
+            let original = evidence.clone();
+            async move { j.record_eoa_terminal("eoa", "a", replay(), original).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), paused)
+            .await
+            .unwrap()
+            .unwrap();
+        let state = RecoveryJournal::status(&f.path).unwrap();
+        assert!(state.projection_pending && state.terminal == 1);
+        let reader = tokio::spawn({
+            let j = j.clone();
+            async move { j.execution_snapshot("a").await }
+        });
+        // Wait until the reader has captured its SQL snapshot and subscribed
+        // to a *subsequent* continuity check.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while j.probes.lock().unwrap().receiver_count() == 0 {
+                assert!(!reader.is_finished());
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!reader.is_finished());
+        if !healthy {
+            let key = j.db(|conn| Ok(control(conn)?.key())).await.unwrap();
+            let _: () = j.redis.clone().del(key).await.unwrap();
+        }
+        resume.send(()).unwrap();
+        let grant = writer.await.unwrap();
+        let snapshot = reader.await.unwrap();
+        if healthy {
+            assert!(grant.unwrap());
+            let snapshot = snapshot.unwrap().unwrap();
+            assert_eq!(snapshot.admission.state, AdmissionState::Terminal);
+            assert_eq!(snapshot.latest_evm_hash, Some(latest));
+            assert_eq!(snapshot.terminal, Some(evidence));
+        } else {
+            assert!(grant.is_err() && snapshot.is_err());
+        }
         drop(j);
         f.cleanup(&[]).await;
     }

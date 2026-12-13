@@ -29,7 +29,7 @@ impl ReplyLossProxy {
     pub(crate) async fn start(upstream: &str) -> Self {
         Self::start_at(upstream, None).await
     }
-    /// Lose the selected complete INFO/INFO/GET observation reply. Earlier
+    /// Lose the selected standalone INFO/INFO/GET observation reply. Earlier
     /// observations are forwarded unchanged, so ordinal two cuts after ACK.
     #[allow(dead_code)] // The helper is also included by CAS-only test modules.
     pub(crate) async fn observation_loss(upstream: &str, ordinal: usize) -> Self {
@@ -71,13 +71,15 @@ impl ReplyLossProxy {
                                 let command = frame(&mut client_read).await?;
                                 server_write.write_all(&command).await?;
                                 let response = frame(&mut server_read).await?;
-                                // EVALSHA's NOSCRIPT response must be forwarded;
-                                // lose only a successful applied transition.
+                                // The four-item publication EXEC returns the script's
+                                // CAS code, both INFO sections and the target marker.
+                                // Observation-only EXEC has three items. Do not count
+                                // a queued command or a failed CAS as publication.
+                                let observed = command == b"*1\r\n$4\r\nEXEC\r\n"
+                                    && response.windows(7).any(|part| part == b"run_id:");
                                 let selected_reply = match observation_ordinal {
-                                    None => command.windows(4).any(|part| part == b"EVAL")
-                                        && response == b":1\r\n",
-                                    Some(ordinal) => command == b"*1\r\n$4\r\nEXEC\r\n"
-                                        && response.windows(7).any(|part| part == b"run_id:")
+                                    None => observed && response.starts_with(b"*4\r\n:1\r\n"),
+                                    Some(ordinal) => observed && response.starts_with(b"*3\r\n")
                                         && armed.load(Ordering::SeqCst)
                                         && observations.fetch_add(1, Ordering::SeqCst) + 1 == ordinal,
                                 };

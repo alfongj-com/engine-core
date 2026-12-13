@@ -8,11 +8,11 @@ import os
 from pathlib import Path
 import socket
 import subprocess
-from threading import Thread
+from threading import Barrier, Thread
 
 from local_redis_tests import child_ready
-from pool_fixture import (PREFIX, TOKEN_HEADER, build_binaries, expected_member, local_fixture,
-                          preflight, require, tool, verify_transfers)
+from pool_fixture import (EVM_RECIPIENT, PREFIX, SOL_AMOUNT, TOKEN_HEADER, build_binaries,
+                          expected_member, local_fixture, preflight, require, tool, verify_transfers)
 
 
 def rejection_checks(f):
@@ -211,6 +211,56 @@ def verify_halt(f):
     print("Verified missing-checkpoint rejection on new submissions and retries.")
 
 
+def race_pool_intents(f):
+    """Two payloads per chain, each sent twice, all competing for one fresh ID."""
+    identifier = "one-global-intent"
+    before = f.counts()
+
+    def balances():
+        return (int(f.evm.rpc("eth_getBalance", [EVM_RECIPIENT, "latest"]), 16),
+                f.sol_balance(f.sol_recipient))
+
+    start = balances()
+    offers = [(family, amount) for amount in (1, 2) for family in f.families] * 2
+    ready = Barrier(len(offers))
+
+    def offer(item):
+        family, amount = item
+        body = f.body(family, identifier)
+        if family == "evm":
+            body["transaction"]["value"] = hex(amount)
+        else:
+            body["transfer"]["lamports"] = SOL_AMOUNT * amount
+        ready.wait(timeout=15)
+        return body, f.http.request(f"{PREFIX}/{family}", body, f.auth)
+
+    with ThreadPoolExecutor(max_workers=len(offers)) as workers:
+        replies = list(workers.map(offer, offers))
+    winners = [i for i, (_, (code, _)) in enumerate(replies) if code == 202]
+    require(len(winners) == 2, "Expected only one intent and its duplicate to succeed")
+    family, amount = offers[winners[0]]
+    body, (_, admission) = replies[winners[0]]
+    for intent, (_, (code, data)) in zip(offers, replies):
+        if intent == (family, amount):
+            require(code == 202 and data == admission, "A retry changed the winning assignment")
+        else:
+            require(code == 400, "A competing intent was not rejected")
+    f.wait(lambda: f.settled(before[0] + 1), "single cross-chain winner", 90)
+    status = f.status(identifier)
+    member = expected_member(f.public, family, identifier)
+    require(f.counts() == tuple(n + 1 for n in before) and status["state"] == "terminal"
+            and status["outcome"] == "success" and status["chainId"] == admission["result"]["chainId"]
+            and status["signerAddress"] == admission["result"]["signerAddress"] == member,
+            "Wrong durable winner")
+    expected = (amount, 0) if family == "evm" else (0, SOL_AMOUNT * amount)
+    processed = f.sol.rpc("getBalance", [f.sol_recipient, {"commitment": "processed"}])["value"]
+    require(tuple(b - a for a, b in zip(start, balances())) == expected
+            and processed == start[1] + expected[1],
+            "Unexpected recipient effect in concurrent admission race")
+    print(f"Verified one {family} transfer from eight competing cross-chain requests.")
+    return f"{PREFIX}/{family}", body, admission, status
+
+
 def check_outcomes(f):
     """Exercise contract creation, unsigned failure, revert and custom instructions."""
     saved = []
@@ -285,6 +335,8 @@ def check_outcomes(f):
                 and f.sol_balance(f.sol_recipient) == before + 1000,
                 "Incorrect instruction payer, signature or transfer")
         print("Verified payer substitution and compute budget on a finalized Solana transfer.")
+    if len(f.families) == 2:
+        saved.append(race_pool_intents(f))
     return saved
 
 

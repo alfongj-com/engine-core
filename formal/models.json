@@ -1702,5 +1702,143 @@
     "config": "JournalLanes_peers.cfg",
     "expected": "invariant:NoPeers",
     "kind": "witness"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_halt.cfg",
+    "expected": "invariant:Checked",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_pending.cfg",
+    "expected": "invariant:Checked",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_scope.cfg",
+    "expected": "invariant:Hidden",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_late.cfg",
+    "expected": "invariant:Snapshot",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_resume.cfg",
+    "expected": "invariant:Snapshot",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_signed.cfg",
+    "expected": "invariant:Snapshot",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_unsigned.cfg",
+    "expected": "invariant:Attribution",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_success.cfg",
+    "expected": "invariant:Attribution",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_last.cfg",
+    "expected": "invariant:Identity",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_split.cfg",
+    "expected": "invariant:Identity",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_winner.cfg",
+    "expected": "invariant:NoOldWinner",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_repair.cfg",
+    "expected": "invariant:NoRepair",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolStatus",
+    "config": "PoolStatus_overlap.cfg",
+    "expected": "invariant:NoOverlap",
+    "kind": "witness"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers_early.cfg",
+    "expected": "invariant:Priority",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers_merge.cfg",
+    "expected": "invariant:Isolation",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers_size.cfg",
+    "expected": "invariant:Capacity",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers_tail.cfg",
+    "expected": "invariant:Isolation",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers_unknown.cfg",
+    "expected": "invariant:Allowed",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers_skip.cfg",
+    "expected": "invariant:Maximal",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers_wrap.cfg",
+    "expected": "invariant:NoWrap",
+    "kind": "witness"
+  },
+  {
+    "module": "JournalPeers",
+    "config": "JournalPeers_ranges.cfg",
+    "expected": "invariant:NoRange",
+    "kind": "witness"
   }
 ]

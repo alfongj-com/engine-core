@@ -17,10 +17,12 @@ HTTP and local chains.
 | Concurrent RPC reads | Only overlapping calls share a result. Cancellation, late readers and errors stay scoped to their query. | [SharedRead](shared-reads.md) |
 | Solana status batches | Each poll retains its capacity and its response position through cancellation, errors and shutdown. | [StatusFanout](shared-reads.md#statusfanout) |
 | Pool assignment | One ID retains its request and signer across races, growth, crashes and retirement | [PoolAssignment and Rust routing](pools.md#poolassignment) |
+| Public transaction status | Consistent reads, pool scoping, acknowledged evidence and the winning receipt after replacement | [PoolStatus](pools.md#poolstatus) |
 | Pool network | Explicit EVM endpoints, chain-ID checks, policy retention, startup, signed recovery and archived retries | [PoolNetwork](pools.md#poolnetwork) |
 | Execution authority | Full journal decision matrix, replay ownership across signers, unsigned rejection, exact dispatch, terminal attribution and conflict halt | [PooledExecution and production Rust](pools.md) |
 | Chain scheduling | One contender per chain, safe overflow and slot reuse, conditional progress through the global queue | [JournalLanes](group-commit.md#journallanes) |
 | Database scheduling | Submitted closures retain capacity and file ownership until completion. Shutdown drains registered work. | [SqlDispatch](group-commit.md#sqldispatch) |
+| Sharing spare journal capacity | A full turn for the current chain, then at most one disjoint peer prefix | [JournalPeers](group-commit.md#journalpeers) |
 | Journal groups | Serial staging, atomic range rollback, no early success, fresh health snapshots, durable contradictory terminal halt | [Model and crash cuts](group-commit.md) |
 | EVM dispatch | Bounded concurrent groups, ordered grants, owner changes and retention on failure | [EoaDispatch and layout proof](group-commit.md#eoadispatch) |
 | Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake model and Redis tests](group-commit.md#eoawake) |
@@ -105,8 +107,11 @@ and implementation checks, then update its SHA-256 in `source-map.json` using
 in the manifest, using 64-bit state fingerprints with the collision estimates
 recorded in its logs. It is not an unbounded inductive theorem. The models have
 small, explicit populations and budgets; no state constraint silently discards
-violations. Only the EVM progress configuration checks liveness, under stated
-fairness and availability assumptions. Safety models intentionally disable
+violations. The EVM progress case checks conditional transaction liveness.
+[SQL dispatch](group-commit.md#sqldispatch), [journal scheduling](group-commit.md#journallanes)
+and [status batching](shared-reads.md#statusfanout) check completion of
+their own bounded operations under the stated fairness and availability
+assumptions. These do not establish end-to-end liveness. Safety models disable
 deadlock reporting because terminal, cancelled, parked and bounded states are
 valid endpoints.
 

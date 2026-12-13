@@ -18,6 +18,8 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore};
 use twmq::redis::{self, aio::ConnectionManager};
 
 mod broadcast;
+mod chain_checkpoint;
+use chain_checkpoint::{ensure_chain_not_halted, load_chain_checkpoint};
 pub mod fairness;
 pub use broadcast::Broadcast;
 mod group;
@@ -209,24 +211,19 @@ struct AdmissionMeta {
     replay_key: Option<String>,
 }
 
-static PUBLISH_CHECKPOINT_SCRIPT: std::sync::LazyLock<redis::Script> =
-    std::sync::LazyLock::new(|| {
-        redis::Script::new(
-            r#"
-            local current = redis.call('GET', KEYS[1])
-            if current ~= ARGV[1] and current ~= ARGV[2] then return 0 end
-            -- Inspect the actual process executing this CAS. A reconnect
-            -- between a separate INFO and EVAL must not publish on a new run.
-            local role = string.match(redis.call('INFO','replication'), '\nrole:([^\r\n]+)')
-            local run = string.match(redis.call('INFO','server'), '\nrun_id:([^\r\n]+)')
-            if role ~= 'master' then return -1 end
-            if run ~= ARGV[3] then return -2 end
-            if current == ARGV[2] then return 1 end
-            redis.call('SET', KEYS[1], ARGV[2])
-            return 1
-        "#,
-        )
-    });
+const PUBLISH_CHECKPOINT_SCRIPT: &str = r#"
+local current = redis.call('GET', KEYS[1])
+if current ~= ARGV[1] and current ~= ARGV[2] then return 0 end
+-- Inspect the actual process executing this CAS. A reconnect
+-- between a separate INFO and EVAL must not publish on a new run.
+local role = string.match(redis.call('INFO','replication'), '\nrole:([^\r\n]+)')
+local run = string.match(redis.call('INFO','server'), '\nrun_id:([^\r\n]+)')
+if role ~= 'master' then return -1 end
+if run ~= ARGV[3] then return -2 end
+if current == ARGV[2] then return 1 end
+redis.call('SET', KEYS[1], ARGV[2])
+return 1
+"#;
 
 // Avoid tying up Tokio's entire blocking pool behind one SQLite
 // connection. A small pipeline keeps the next SQL call ready to take the
@@ -782,6 +779,14 @@ async fn observation(
         .arg(key)
         .query_async(&mut redis.clone())
         .await?;
+    decode_observation(&server, &replication, marker)
+}
+
+fn decode_observation(
+    server: &str,
+    replication: &str,
+    marker: Option<String>,
+) -> Result<(String, String, Option<String>)> {
     fn field(info: &str, key: &str) -> Result<String> {
         info.lines()
             .find_map(|l| l.strip_prefix(key))
@@ -789,8 +794,8 @@ async fn observation(
             .ok_or(RecoveryError::Storage)
     }
     Ok((
-        field(&server, "run_id:")?,
-        field(&replication, "role:")?,
+        field(server, "run_id:")?,
+        field(replication, "role:")?,
         marker,
     ))
 }
@@ -1137,27 +1142,39 @@ impl RecoveryJournal {
         pending: &projection::PendingUpdate,
     ) -> Result<()> {
         let mirror_timer = metrics::timer("checkpoint", "redis_mirror");
-        let result: redis::RedisResult<i32> = PUBLISH_CHECKPOINT_SCRIPT
-            .key(&pending.redis_key)
+        // One Redis turn, two checks. The script first gates the CAS on
+        // marker, role and process. Distinct commands then read all three
+        // back in order, before another client can change any of them.
+        // SQL acknowledgement and its independent recheck still follow.
+        let result: redis::RedisResult<(i32, String, String, Option<String>)> = redis::pipe()
+            .atomic()
+            .cmd("EVAL")
+            .arg(PUBLISH_CHECKPOINT_SCRIPT)
+            .arg(1)
+            .arg(&pending.redis_key)
             .arg(&pending.previous_token)
             .arg(&pending.target_token)
             .arg(&pending.run_id)
-            .invoke_async(&mut self.redis.clone())
+            .cmd("INFO")
+            .arg("server")
+            .cmd("INFO")
+            .arg("replication")
+            .cmd("GET")
+            .arg(current.key())
+            .query_async(&mut self.redis.clone())
             .await;
         drop(mirror_timer);
-        match result {
-            Ok(1) => {}
-            Ok(-1) => return Err(self.halt("Redis primary role changed").await),
-            Ok(-2) => return Err(self.halt("Redis process changed").await),
-            Ok(_) => return Err(self.halt("Redis checkpoint mismatch").await),
-            Err(_) => return Err(RecoveryError::PublicationPending),
+        let (code, server, replication, marker) =
+            result.map_err(|_| RecoveryError::PublicationPending)?;
+        match code {
+            1 => {}
+            -1 => return Err(self.halt("Redis primary role changed").await),
+            -2 => return Err(self.halt("Redis process changed").await),
+            _ => return Err(self.halt("Redis checkpoint mismatch").await),
         }
         #[cfg(test)]
         projection_tests::crash_cut("after_redis_apply").await;
-        // The CAS response alone cannot authorize a send: bind the applied
-        // marker to the same Redis process acting as writable primary.
-        let (run, role, marker) = observation(&self.redis, &current.key())
-            .await
+        let (run, role, marker) = decode_observation(&server, &replication, marker)
             .map_err(|_| RecoveryError::PublicationPending)?;
         if marker.as_deref() != Some(pending.target_token.as_str()) {
             return Err(self.halt("Redis checkpoint mismatch").await);
@@ -1553,121 +1570,6 @@ impl RecoveryJournal {
         })
         .await
     }
-    pub async fn check_chain_healthy(self: &Arc<Self>, chain_id: u64) -> Result<()> {
-        self.ensure_healthy().await?;
-        self.db(move |c| ensure_chain_not_halted(c, &chain_id.to_string()))
-            .await
-    }
-    pub async fn load_checkpoint(
-        self: &Arc<Self>,
-        chain_id: u64,
-    ) -> Result<Option<crate::finality::FinalityEvidence>> {
-        self.ensure_healthy().await?;
-        self.db(move |c| {
-            let chain_key = chain_id.to_string();
-            ensure_chain_not_halted(c, &chain_key)?;
-            load_chain_checkpoint(c, chain_id)
-        })
-        .await
-    }
-    /// Compare-and-swap the prior evidence whose canonicality the caller checked.
-    /// A concurrent advancement requires another chain check, never a blind overwrite.
-    pub async fn commit_checkpoint(
-        self: &Arc<Self>,
-        chain_id: u64,
-        expected: Option<crate::finality::FinalityEvidence>,
-        evidence: crate::finality::FinalityEvidence,
-    ) -> Result<bool> {
-        use crate::finality::decision::{Checkpoint, Prior, checkpoint};
-
-        if evidence.block_number > evidence.checkpoint_number
-            || (evidence.block_number == evidence.checkpoint_number
-                && evidence.block_hash != evidence.checkpoint_hash)
-            || evidence.policy.validate(chain_id).is_err()
-        {
-            return Err(RecoveryError::Invalid("invalid finality checkpoint"));
-        }
-        self.run_owned(move |journal| async move {
-            let _guard = journal.serial_guard("checkpoint").await;
-            journal.healthy_locked().await?;
-            let result = journal.db(move |conn| {
-                let tx = conn.transaction()?;
-                let chain_key = chain_id.to_string();
-                ensure_chain_not_halted(&tx, &chain_key)?;
-                let current = load_chain_checkpoint(&tx, chain_id)?;
-                let previous = current.as_ref().map(|old| Prior {
-                    height: old.checkpoint_number,
-                    same_hash: old.checkpoint_hash == evidence.checkpoint_hash,
-                    same_policy: old.policy == evidence.policy,
-                });
-                match checkpoint(current == expected, previous, evidence.checkpoint_number) {
-                    Checkpoint::Retry => return Ok((false, None, false)),
-                    Checkpoint::Reuse => return Ok((true, None, false)),
-                    Checkpoint::Halt => {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO chain_halts VALUES(?,'finality checkpoint conflict')",
-                            [&chain_key],
-                        )?;
-                        let transition = advance(&tx)?;
-                        commit_transaction(tx)?;
-                        return Ok((false, Some(transition), true));
-                    }
-                    Checkpoint::Advance => {}
-                }
-                let encoded = serde_json::to_string(&evidence).map_err(|_| RecoveryError::Storage)?;
-                tx.prepare_cached(
-                    "INSERT INTO chain_checkpoints(chain_id,evidence) VALUES(?,?) ON CONFLICT(chain_id) DO UPDATE SET evidence=excluded.evidence",
-                )?
-                .execute(params![chain_key, encoded])?;
-                let transition = advance(&tx)?;
-                commit_transaction(tx)?;
-                Ok((true, Some(transition), false))
-        }).await;
-        let (accepted, transition, conflict) = journal.storage_result(result).await?;
-        if let Some(transition) = transition {
-            journal.mirror(transition).await?;
-        }
-        if conflict {
-            return Err(RecoveryError::RecoveryRequired(
-                "chain finality checkpoint conflicts",
-            ));
-        }
-        Ok(accepted)
-        }).await
-    }
-    pub async fn halt_chain(self: &Arc<Self>, chain_id: u64, _reason: &str) -> Result<()> {
-        self.run_owned(move |journal| async move {
-            let _guard = journal.serial_guard("chain_halt").await;
-            journal.healthy_locked().await?;
-            let result = journal
-                .db(move |conn| {
-                    let tx = conn.transaction()?;
-                    tx.execute(
-                        "INSERT OR IGNORE INTO chain_halts VALUES(?,'finality checkpoint conflict')",
-                        [chain_id.to_string()],
-                    )?;
-                    let transition = advance(&tx)?;
-                    commit_transaction(tx)?;
-                    Ok(transition)
-                })
-                .await;
-            let transition = journal.storage_result(result).await?;
-            journal.mirror(transition).await
-        })
-        .await
-    }
-}
-
-fn ensure_chain_not_halted(conn: &Connection, chain: &str) -> Result<()> {
-    let halted: bool = conn
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM chain_halts WHERE chain_id=?)")?
-        .query_row([chain], |row| row.get(0))?;
-    if halted {
-        return Err(RecoveryError::RecoveryRequired(
-            "chain finality conflict requires reconciliation",
-        ));
-    }
-    Ok(())
 }
 
 fn validate_attempt_identity_in_db(
@@ -1845,17 +1747,6 @@ fn attempt_identity_matches(
     Ok(false)
 }
 
-fn load_chain_checkpoint(
-    conn: &Connection,
-    chain_id: u64,
-) -> Result<Option<crate::finality::FinalityEvidence>> {
-    let body: Option<String> = conn
-        .prepare_cached("SELECT evidence FROM chain_checkpoints WHERE chain_id=?")?
-        .query_row([chain_id.to_string()], |r| r.get(0))
-        .optional()?;
-    body.map(|body| serde_json::from_str(&body).map_err(|_| RecoveryError::Storage))
-        .transpose()
-}
 fn terminal_identity(evidence: &Value) -> Result<String> {
     serialize_bounded(&CanonicalTerminalIdentity(evidence))
 }

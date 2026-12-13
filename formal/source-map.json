@@ -11,9 +11,10 @@
     },
     {
       "path": "core/src/execution_options/solana.rs",
-      "sha256": "4dc9400d27ccd560e0b11189de6e36d8b8febb329d7e54f7788fed62a79063b5",
+      "sha256": "22e39d50d0f770eec38b8d3ea66e1ab3893e883d6de1a4aefed2a62ca813f2ec",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "JournalPeers"
       ]
     },
     {
@@ -44,7 +45,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "5a55116ab2a607666813123a69b6334bfabf091b2483b6c13460966b4b9591c7",
+      "sha256": "c769fa67af52dc64a33a3ec2f6a219d0b8f54beeb83775681b81494bc1a6bc39",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -61,7 +62,8 @@
         "SqlDispatch",
         "CheckpointRace",
         "PoolNetwork",
-        "JournalLanes"
+        "JournalLanes",
+        "JournalPeers"
       ]
     },
     {
@@ -715,16 +717,17 @@
         "DisasterRecovery",
         "SolanaRetainedAttempt",
         "JournalGroup",
-        "HealthSnapshot"
+        "HealthSnapshot",
+        "PoolStatus"
       ],
-      "sha256": "be61a2eab3aa927a12525ef260823495acd670d6f0cf33d9abe1c92f800b42c7"
+      "sha256": "3f65a3d626fc4f6e89614f1fb7116d8e9d29508e86608cf884fe2e8b009cb515"
     },
     {
       "path": "core/src/recovery/projection_transport_tests.rs",
       "models": [
         "DisasterRecoveryProjection"
       ],
-      "sha256": "039c1f453044f9d3128727676d543638a78a211b53a15ccbf9bbeded95eac145"
+      "sha256": "0a019e7d5da39a8cbe8116bd71eefeba2e5db4b119932a2db6b18cb9d93e4acc"
     },
     {
       "path": "core/src/recovery/fairness.rs",
@@ -732,9 +735,10 @@
         "DisasterRecovery",
         "JournalGroup",
         "HealthSnapshot",
-        "JournalLanes"
+        "JournalLanes",
+        "JournalPeers"
       ],
-      "sha256": "0051715728a0e0dcc93b26ddeb5cad010188b7334c606e9144eea11a2837ec12"
+      "sha256": "8b5b3c21887befa7bb3c27750f1901b563d3e3cf04881e36f68f8c9e2754a524"
     },
     {
       "path": "test-support/redis_reply_loss.rs",
@@ -743,7 +747,7 @@
         "SolanaRecovery",
         "SolanaRetainedAttempt"
       ],
-      "sha256": "798c8ea293da5d0b322856d6f8339edeb2b08a9715e44ef6f18d6b5618b5459a"
+      "sha256": "95b78856846f70a5f0ec0921651ed29006cba2d801637d6505e5a744c2c7e09c"
     },
     {
       "path": "executors/src/solana_executor/status_batcher.rs",
@@ -856,7 +860,8 @@
         "DisasterRecovery",
         "QueueRebuild",
         "PoolAssignment",
-        "PoolNetwork"
+        "PoolNetwork",
+        "PoolStatus"
       ]
     },
     {
@@ -961,21 +966,25 @@
     },
     {
       "path": "core/src/recovery/group.rs",
-      "sha256": "942b05eb2a8b71978e7c23377b7f3fc2df421e8764257498813c60913b3e260d",
+      "sha256": "f939cc66d8ae71e5fde68906da264d1a5f823f59cdf1ed8948fd4a4e6d5ae88f",
       "models": [
         "JournalGroup",
         "DisasterRecoveryProjection",
         "JournalPacking",
-        "JournalLanes"
+        "JournalLanes",
+        "JournalPeers",
+        "CheckpointRace"
       ]
     },
     {
       "path": "core/src/recovery/group_tests.rs",
-      "sha256": "befca1f76a17ddc2f6489f53702bcadce125eca2d1baf28cf8d81d8d90a5c733",
+      "sha256": "c36b292d15efb97ae6bad0c6c74078a71c7ab7138c41f659830e735dcac625a6",
       "models": [
         "JournalGroup",
         "DisasterRecoveryProjection",
-        "JournalPacking"
+        "JournalPacking",
+        "JournalPeers",
+        "CheckpointRace"
       ]
     },
     {
@@ -1097,7 +1106,8 @@
       "sha256": "767bb4a6d375ddd640cf3c284573daea4ab52c8006b0276ed06bfc2acf1a2146",
       "models": [
         "PoolAssignment",
-        "PoolNetwork"
+        "PoolNetwork",
+        "PoolStatus"
       ]
     },
     {
@@ -1120,7 +1130,8 @@
       "models": [
         "PoolAssignment",
         "PooledExecution",
-        "PoolNetwork"
+        "PoolNetwork",
+        "PoolStatus"
       ]
     },
     {
@@ -1140,7 +1151,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "e2dee47c7614424f36826fa2652022bfc131deed053987586fba85d3bc52624c",
+      "sha256": "70343b7d11814b12f1effd364ffea3bc369c9d1db77b92cd4b849b57181d807e",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1149,7 +1160,9 @@
         "Finality",
         "QueueRebuild",
         "SolanaRetainedAttempt",
-        "PoolNetwork"
+        "PoolNetwork",
+        "JournalPeers",
+        "PoolStatus"
       ]
     },
     {
@@ -1288,7 +1301,7 @@
     },
     {
       "path": "core/src/finality/decision.rs",
-      "sha256": "719491f651fa2b94c833514614480f504456ab216432653ef2be326f5ee0f767",
+      "sha256": "278b96ef80df885c7d9e8858b593fd62f068643af9ca26d61ef751e548bbdd78",
       "models": [
         "DepthCheckpoint",
         "Finality",
@@ -1301,6 +1314,19 @@
       "models": [
         "SolanaRecovery",
         "Finality"
+      ]
+    },
+    {
+      "path": "core/src/recovery/chain_checkpoint.rs",
+      "sha256": "d6f20fe70d61f53540073e3fb11c99e17e88c391465ee3b979cc9971a138db7e",
+      "models": [
+        "Finality",
+        "CheckpointRace",
+        "DepthCheckpoint",
+        "PoolNetwork",
+        "JournalGroup",
+        "JournalPacking",
+        "DisasterRecoveryProjection"
       ]
     }
   ],

@@ -4,7 +4,19 @@ use solana_commitment_config::CommitmentLevel as SolanaCommitmentLevel;
 use solana_pubkey::Pubkey;
 
 /// Solana chain identifier
-#[derive(Deserialize, Serialize, Debug, Clone, utoipa::ToSchema, Hash, Eq, PartialEq, Copy)]
+#[derive(
+    Deserialize,
+    Serialize,
+    Debug,
+    Clone,
+    utoipa::ToSchema,
+    Hash,
+    Eq,
+    PartialEq,
+    Ord,
+    PartialOrd,
+    Copy,
+)]
 pub enum SolanaChainId {
     /// Solana mainnet-beta
     #[serde(rename = "solana:mainnet")]

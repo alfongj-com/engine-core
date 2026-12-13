@@ -1,10 +1,13 @@
-//! Bounded group commit for operations already waiting on the same chain.
+//! Bounded group commit for operations already waiting for the journal.
 //!
 //! Each caller remains an owned, drainable journal operation. Whichever obtains
 //! the existing lane and serial lock can serve its peers. No timer, background
 //! writer, extra connection, cached health result, or post-crash reply queue.
 use super::*;
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    ops::Bound::{Excluded, Unbounded},
+};
 use tokio::sync::oneshot;
 
 #[cfg(test)]
@@ -18,7 +21,7 @@ pub(super) enum Change<T> {
     Halt,
 }
 
-/// Distinct phases may share a disk flush only for disjoint IDs. In
+/// Distinct phases or scopes may share a disk flush only for disjoint IDs. In
 /// particular a later terminal write cannot revoke an earlier wire grant
 /// inside the same authority transaction. Same-phase duplicates still see
 /// earlier savepoints, including attempts competing for the same replay key.
@@ -28,14 +31,17 @@ pub(super) enum Operation {
     Broadcast(Vec<String>),
     Terminal(String),
     Failure(String),
+    Checkpoint(String),
 }
 
 impl Operation {
     fn ids(&self) -> &[String] {
         match self {
-            Self::Admission(id) | Self::Preflight(id) | Self::Terminal(id) | Self::Failure(id) => {
-                std::slice::from_ref(id)
-            }
+            Self::Admission(id)
+            | Self::Preflight(id)
+            | Self::Terminal(id)
+            | Self::Failure(id)
+            | Self::Checkpoint(id) => std::slice::from_ref(id),
             Self::Broadcast(ids) => ids,
         }
     }
@@ -47,6 +53,7 @@ impl Operation {
             Self::Broadcast(_) => "broadcast",
             Self::Terminal(_) => "terminal",
             Self::Failure(_) => "preparation_failure",
+            Self::Checkpoint(_) => "chain_checkpoint",
         }
     }
 }
@@ -61,7 +68,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Group {
-    waiting: Mutex<HashMap<fairness::ChainScope, VecDeque<Entry>>>,
+    waiting: Mutex<BTreeMap<fairness::ChainScope, VecDeque<Entry>>>,
 }
 
 impl Group {
@@ -69,38 +76,62 @@ impl Group {
     // member must be covered by a fresh Redis run/role/marker check.
     fn take(&self, chain: fairness::ChainScope) -> Vec<Entry> {
         let mut queues = self.waiting.lock().expect("journal group lock poisoned");
-        let Some(queue) = queues.get_mut(&chain) else {
+        let Some(queue) = queues.get(&chain) else {
             return Vec::new();
         };
-        let (mut rows, mut bytes, mut count) = (0usize, 0usize, 0usize);
-        let mut phases = HashMap::new();
         let mut label = queue[0].operation.label();
-        for next in queue.iter() {
-            let ids = next.operation.ids();
-            if !policy::fits(rows, bytes, ids.len(), next.bytes) {
-                break;
+        // Always give the permit holder its full turn first. Spend unused
+        // capacity on one adjacent waiting scope, wrapping at the end. A
+        // peer never has to join a group in order to get its own turn.
+        let neighbor = match chain {
+            fairness::ChainScope::Unknown => None,
+            _ => queues
+                .range((Excluded(chain), Unbounded))
+                .chain(queues.range(..chain))
+                .find(|(key, _)| **key != fairness::ChainScope::Unknown)
+                .map(|(&key, q)| (key, q)),
+        };
+        let (mut rows, mut bytes) = (0usize, 0usize);
+        let mut phases = HashMap::new();
+        let mut prefixes = [None; 2];
+        for ((scope, queue), slot) in std::iter::once((chain, queue))
+            .chain(neighbor)
+            .zip(&mut prefixes)
+        {
+            let mut count = 0;
+            for next in queue {
+                let ids = next.operation.ids();
+                if !policy::fits(rows, bytes, ids.len(), next.bytes) {
+                    break;
+                }
+                let phase = (scope, std::mem::discriminant(&next.operation));
+                if ids
+                    .iter()
+                    .any(|id| phases.get(id).is_some_and(|prev| *prev != phase))
+                {
+                    break;
+                }
+                for id in ids {
+                    phases.insert(id, phase);
+                }
+                if label != next.operation.label() {
+                    label = "mixed";
+                }
+                rows += ids.len();
+                bytes = bytes.saturating_add(next.bytes);
+                count += 1;
             }
-            let phase = std::mem::discriminant(&next.operation);
-            if ids
-                .iter()
-                .any(|id| phases.get(id).is_some_and(|prev| *prev != phase))
-            {
-                break;
-            }
-            for id in ids {
-                phases.insert(id, phase);
-            }
-            if label != next.operation.label() {
-                label = "mixed";
-            }
-            rows += ids.len();
-            bytes = bytes.saturating_add(next.bytes);
-            count += 1;
+            *slot = Some((scope, count));
         }
-        let entries = queue.drain(..count).collect();
-        if queue.is_empty() {
-            queues.remove(&chain);
+        let mut entries = Vec::with_capacity(prefixes.iter().flatten().map(|(_, n)| n).sum());
+        for (scope, count) in prefixes.into_iter().flatten() {
+            let queue = queues.get_mut(&scope).expect("selected queue");
+            entries.extend(queue.drain(..count));
+            if queue.is_empty() {
+                queues.remove(&scope);
+            }
         }
+        drop(queues);
         metrics::group(label, rows);
         entries
     }

@@ -110,7 +110,12 @@ mod proofs {
             same_hash,
             same_policy,
         });
-        let decision = checkpoint(observed, previous, height);
+        let plan = checkpoint(previous, height);
+        let decision = plan.compare(observed);
+        assert!(
+            plan.exclusive() == (plan == Halt) && (plan.exclusive() || decision != Halt),
+            "checkpoint halt isolation"
+        );
         let valid = match decision {
             Advance => observed && old.is_none_or(|n| height > n && same_policy),
             Reuse => observed && old == Some(height) && same_hash && same_policy,
@@ -479,12 +484,13 @@ mod tests {
                 same_policy: true,
             })
         };
-        assert_eq!(checkpoint(false, observed(), 51), Retry);
-        assert_eq!(checkpoint(true, observed(), 51), Halt);
-        assert_eq!(checkpoint(true, observed(), 52), Advance);
+        assert!(checkpoint(observed(), 51).exclusive());
+        assert!(!checkpoint(observed(), 52).exclusive());
+        assert_eq!(checkpoint(observed(), 51).compare(false), Retry);
+        assert_eq!(checkpoint(observed(), 51).compare(true), Halt);
+        assert_eq!(checkpoint(observed(), 52).compare(true), Advance);
         assert_eq!(
             checkpoint(
-                true,
                 Some(Prior {
                     height: 51,
                     same_hash: true,

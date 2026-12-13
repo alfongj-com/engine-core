@@ -32,16 +32,25 @@ pub(crate) enum Checkpoint {
     Halt,
 }
 
-pub(crate) fn checkpoint(
-    observation_current: bool,
-    previous: Option<Prior>,
-    height: u64,
-) -> Checkpoint {
-    // A caller with an obsolete view must revalidate even a matching
-    // candidate. It may neither overwrite the winner nor declare a conflict.
-    if !observation_current {
-        return Checkpoint::Retry;
+impl Checkpoint {
+    /// This turn may change the chain halt fence. Do not stage any send or
+    /// settlement decision in the same transaction.
+    pub(crate) fn exclusive(self) -> bool {
+        matches!(self, Self::Halt)
     }
+
+    /// A stale plan cannot overwrite the winner or declare a conflict.
+    pub(crate) fn compare(self, observation_current: bool) -> Self {
+        if !observation_current {
+            return Self::Retry;
+        }
+        self
+    }
+}
+
+/// Classify the candidate relative to the exact evidence the worker checked.
+/// It is a plan until `compare` rechecks that evidence under the journal lock.
+pub(crate) fn checkpoint(previous: Option<Prior>, height: u64) -> Checkpoint {
     let Some(prior) = previous else {
         return Checkpoint::Advance;
     };

@@ -74,3 +74,39 @@ async fn lost_successful_cas_reply_retains_pending_without_returning_permission(
     drop(proxy);
     f.cleanup(&[]).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn missing_independent_observation_after_ack_blocks_permission_and_halts() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    // Arm after admission. The first standalone observation precedes the
+    // broadcast grant. The next must still be made after the FULL SQL ACK,
+    // independently of the readback in the publishing EXEC.
+    let proxy = ReplyLossProxy::observation_loss(&f.url, 2).await;
+    let namespace = RecoveryJournal::status(&f.path).unwrap().namespace;
+    let j = RecoveryJournal::open(&f.path, &proxy.url, namespace)
+        .await
+        .unwrap();
+    admit(&j, "eoa", "a", request("a")).await;
+    let before = RecoveryJournal::status(&f.path).unwrap();
+    proxy.armed.store(true, Ordering::SeqCst);
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        j.before_broadcast("eoa", "a", replay(), attempt()),
+    )
+    .await
+    .unwrap();
+    assert!(proxy.dropped.load(Ordering::SeqCst));
+    assert!(matches!(result, Err(RecoveryError::RecoveryRequired(_))));
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert!(state.halted && !state.projection_pending);
+    assert_eq!(
+        (state.attempts, state.checkpoint),
+        (1, before.checkpoint + 1)
+    );
+    assert!(j.ensure_healthy().await.is_err());
+    drop(j);
+    drop(proxy);
+    f.cleanup(&[]).await;
+}

@@ -7,6 +7,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 
 | Invariant / failure | Current coverage | Remaining work |
 |---|---|---|
+| A public pool result uses a consistent acknowledged snapshot | [PoolStatus](pools.md#poolstatus), losing replacement, dropped readback and redaction tests | Trusted intact journal, independent reads can return out of order |
 | Pooled EVM work stays on the admitted policy and requires a current network check | [PoolNetwork](pools.md#poolnetwork), HTTP tests, wrong-chain restart and resumption | Trusted RPC identity during the check interval, migration for non-pool admissions |
 | Concurrent checkpoint progress stays monotone and halts fence terminal commits | [CheckpointRace and Rust proofs](finality.md#checkpointrace), real two-worker CAS race, restart and halt tests | Separate models of receipt qualification and publication, operator intervention after a halt |
 | Solana cannot commit conflicting status and receipt reports | [Rust proof](finality.md#production-decisions), HTTP fixtures for wrong slot, missing metadata and conflicting success or error codes | Trust SDK parser, signature binding, commitment semantics and network evidence |
@@ -19,7 +20,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 | WATCH state belongs to one completion transaction | Queue model + shared-session regression | Redis/client implementation is trusted |
 | EXEC conflict is retried; command error is not replayed | Model for conflicts; real Redis partial-error test | Model per-command partial execution and outbox repair |
 | Queue indexes and payload agree across delay, cancel, prune and ID reuse | One-ID queue model + real Redis regressions | Multiple lane IDs, fairness, pruning liveness; cancellation remains ID-scoped |
-| Mixed phases share a checkpoint only for disjoint IDs | [JournalPacking](group-commit.md#journalpacking), Kani size limits, first and last member overlap tests | Larger populations, real memory and lock scheduling |
+| Different phases or chains share a commit only for disjoint IDs | [JournalPacking](group-commit.md#journalpacking), [JournalPeers](group-commit.md#journalpeers), Kani size limits, first and last member overlap tests | Larger populations, real memory and lock scheduling |
 | A committed group is equivalent to serial successful callers with failed callers rolled back | [JournalGroup](group-commit.md), savepoint and all-or-none nonce range tests, four SIGKILL cuts | SQL and fsync correctness, arbitrary group sizes and cross-module refinement |
 | A waiting probe can share only a fresh health observation | [HealthSnapshot](group-commit.md#healthsnapshot), late-arrival, cancellation, drain and capacity regressions | Watch and scheduler implementation, availability during an outage |
 | An EOA arrival racing a retiring wallet remains scheduled | [EoaWake](group-commit.md#eoawake), real Redis simultaneous retries and expired-owner tests | Success of Redis commands, administrative deletion and eventual worker progress |
