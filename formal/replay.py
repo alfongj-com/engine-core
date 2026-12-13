@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay journal transitions, EVM polls and Solana reconciliation rounds against Rust."""
+"""Replay journal, receipt and public status observations through the Rust implementation."""
 from collections import defaultdict, deque
 import hashlib
 import json
@@ -30,6 +30,10 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/tla/SolanaRecovery.tla", "formal/tla/SolanaRecoveryRounds.cfg",
           "formal/SolanaObservations.tla", "formal/solana-observations.json",
           "executors/src/solana_executor/observations.rs", "executors/src/solana_executor/recovery_tests.rs",
+          "formal/tla/PoolStatus.tla", "formal/tla/PoolStatus.cfg", "formal/PoolStatusObservations.tla",
+          "formal/pool-status-observations.json", "server/src/http/routes/pools/status_observations.rs",
+          "server/src/http/routes/pools/status.rs", "server/src/http/routes/pools.rs",
+          "server/src/http/extractors.rs", "core/src/recovery/inventory.rs",
           "scripts/local_redis_tests.py", "formal/source-map.json", "Cargo.lock")
 
 
@@ -67,24 +71,44 @@ def capture(directory):
             observe(directory, "PooledExecution", "JournalEdges", 37_040)}
 
 
-def check_polls(rows):
-    """The Rust test embeds the reviewed projection. Reject any difference."""
+def check_projection(rows, name, file, count):
+    """Rust embeds the reviewed tuples. Reject missing, changed or new cases."""
     actual = sorted(set(map(tuple, rows)))
-    expected = json.loads((HERE / "finality-observations.json").read_text())
-    if len(actual) != 13 or list(map(list, actual)) != expected:
-        raise RuntimeError(f"Review the changed Finality projection: {actual}")
-    return len(actual)
+    expected = json.loads((HERE / file).read_text())
+    if len(actual) != count or list(map(list, actual)) != expected:
+        raise RuntimeError(f"Review the changed {name} projection: {actual}")
+    return count
+
+
+def check_polls(rows):
+    return check_projection(rows, "Finality", "finality-observations.json", 13)
 
 
 DEPTH_POLL_STATES = 98
 
 
 def check_depth(rows):
-    actual = sorted(set(map(tuple, rows)))
-    expected = json.loads((HERE / "depth-observations.json").read_text())
-    if len(actual) != 73 or list(map(list, actual)) != expected:
-        raise RuntimeError(f"Review the changed DepthPoll projection: {actual}")
-    return len(actual)
+    return check_projection(rows, "DepthPoll", "depth-observations.json", 73)
+
+
+POOL_STATUS_STATES = 3832
+
+
+def check_pool_status(rows):
+    return check_projection(rows, "PoolStatus", "pool-status-observations.json", 64)
+
+
+def replay_pool_status(directory, binary):
+    count = check_pool_status(observe(directory, "PoolStatus", "PoolStatusObservations", POOL_STATUS_STATES))
+    os.environ["ENGINE_TLC_STATUS_RESULTS"] = str(directory)
+    os.environ.pop("ENGINE_TEST_POOL_REPLIES", None)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "thirdweb-engine", "--lib",
+         "http::routes::pools::status::observations::projected_replies", "--", "--exact", "--ignored"]
+    ])
+    if (directory / "replies").read_text() != str(count):
+        raise RuntimeError("Rust did not confirm every public status reply")
+    return count
 
 
 def replay_polls(directory, binary):
@@ -105,11 +129,7 @@ SOLANA_ROUND_STATES = 683
 
 
 def check_rounds(rows):
-    actual = sorted(set(map(tuple, rows)))
-    expected = json.loads((HERE / "solana-observations.json").read_text())
-    if len(actual) != 32 or list(map(list, actual)) != expected:
-        raise RuntimeError(f"Review the changed SolanaRecovery projection: {actual}")
-    return len(actual)
+    return check_projection(rows, "SolanaRecovery", "solana-observations.json", 32)
 
 
 def replay_rounds(directory, binary):
@@ -162,6 +182,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
+        replies = replay_pool_status(directory, binary)
+        print(f"{replies} public pool replies matched through HTTP, Redis and SQLite", flush=True)
         polls, depth = replay_polls(directory, binary)
         print(f"{polls} finalized and {depth} depth observations matched in both stores", flush=True)
         rounds = replay_rounds(directory, binary)
@@ -189,6 +211,7 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   projection_sha256=digest, source_sha256=sources, passed=True,
+                  pool_status={"model": "PoolStatus", "states": POOL_STATUS_STATES, "observations": replies},
                   solana={"model": "SolanaRecovery", "config": "SolanaRecoveryRounds",
                           "states": SOLANA_ROUND_STATES, "observations": rounds},
                   depth={"model": "DepthPoll", "states": DEPTH_POLL_STATES, "observations": depth},

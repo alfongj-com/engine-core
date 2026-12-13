@@ -10,6 +10,23 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_status_requires_visibility_and_original_receipt_winner(self):
+        rows = json.loads((replay.HERE / "pool-status-observations.json").read_text())
+        self.assertEqual(64, replay.check_pool_status(rows + rows))
+        exposed = next(r for r in rows if r[:4] == ["evm", "original", "reverted", 1])
+        self.assertEqual(["terminal", "reverted", 1], exposed[4:])
+        hidden = next(r for r in rows if r[:4] == ["solana", "first", "success", 0])
+        self.assertEqual(["missing", "unknown", 0], hidden[4:])
+        with self.assertRaises(RuntimeError):
+            replay.check_pool_status(rows[1:])
+        exposed[-1] = 2
+        with self.assertRaises(RuntimeError):
+            replay.check_pool_status(rows)
+        exposed[-1] = 1
+        hidden[-1] = 1
+        with self.assertRaises(RuntimeError):
+            replay.check_pool_status(rows)
+
     def test_rounds_require_all_observations_and_exact_budget_transitions(self):
         rows = json.loads((replay.HERE / "solana-observations.json").read_text())
         self.assertEqual(32, replay.check_rounds(rows + rows))

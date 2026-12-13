@@ -526,32 +526,62 @@ fn verify_operator_token(
 mod environment_auth_tests {
     #[test]
     fn pool_auth_requires_one_real_token_and_rejects_mixed_backends() {
-        let token = "local-test-token-with-at-least-32-bytes";
-        let header = "x-engine-signing-token";
-        for extra in [
-            None,
-            Some(header),
-            Some("x-engine-access-token"),
-            Some("x-thirdweb-secret-key"),
-            Some("x-wallet-access-token"),
-            Some("x-aws-kms-arn"),
-            Some("x-thirdweb-service-key"),
-        ] {
-            let mut request = axum::http::Request::builder().header(header, token);
-            if let Some(name) = extra {
-                request = request.header(name, token);
+        // List the public header spellings independently of the extractor.
+        // Any subset can arrive with a valid, absent, invalid or repeated token.
+        let other = [
+            "x-engine-access-token",
+            "x-thirdweb-secret-key",
+            "x-thirdweb-client-id",
+            "x-thirdweb-service-key",
+            "x-ecosystem-id",
+            "x-ecosystem-partner-id",
+            "x-wallet-access-token",
+            "x-aws-kms-arn",
+            "x-aws-access-key-id",
+            "x-aws-secret-access-key",
+        ];
+        let valid = "0123456789abcdef0123456789abcdef";
+        let wrong = "0123456789abcdef0123456789abcdeg";
+        let short = &valid[..31];
+        let cases: &[(&str, &[&str], bool)] = &[
+            (valid, &[valid], true),
+            (valid, &[], false),
+            (valid, &[""], false),
+            (valid, &[wrong], false),
+            (wrong, &[valid], false),
+            ("", &[valid], false),
+            (short, &[short], false),
+            (valid, &[valid, valid], false),
+            (valid, &[valid, wrong], false),
+            (valid, &[wrong, valid], false),
+            (valid, &[valid, valid, valid], false),
+        ];
+        let mut accepted = 0;
+        for subset in 0..(1usize << other.len()) {
+            let mut request = axum::http::Request::builder().header("accept", "application/json");
+            for (bit, name) in other.iter().enumerate() {
+                if subset & (1 << bit) != 0 {
+                    request = request.header(*name, valid);
+                }
             }
-            let (parts, _) = request.body(()).unwrap().into_parts();
-            assert_eq!(
-                super::PoolAuth::verify(&parts, token).is_ok(),
-                extra.is_none()
-            );
-            assert!(super::PoolAuth::verify(&parts, "").is_err());
-            assert!(
-                super::PoolAuth::verify(&parts, "a-different-token-with-at-least-32-bytes")
-                    .is_err()
-            );
+            let (base, _) = request.body(()).unwrap().into_parts();
+            for (case, &(configured, provided, token_ok)) in cases.iter().enumerate() {
+                let mut parts = base.clone();
+                for value in provided {
+                    parts
+                        .headers
+                        .append("x-engine-signing-token", value.parse().unwrap());
+                }
+                let allowed = super::PoolAuth::verify(&parts, configured).is_ok();
+                assert_eq!(
+                    allowed,
+                    subset == 0 && token_ok,
+                    "headers={subset:#x}, case={case}"
+                );
+                accepted += usize::from(allowed);
+            }
         }
+        assert_eq!(accepted, 1);
     }
 
     use super::verify_environment_token;

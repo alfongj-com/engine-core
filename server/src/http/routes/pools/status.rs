@@ -323,3 +323,7 @@ mod tests {
         assert!(public_status("pay", source).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "status_observations.rs"]
+mod observations;

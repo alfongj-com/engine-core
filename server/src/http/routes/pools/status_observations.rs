@@ -1,0 +1,322 @@
+//! Replay every distinct public reply from the finite PoolStatus model.
+//! Exercise the production journal, pool authorization and Axum handler.
+//! Wires and receipts are representative inputs, not calls to a chain RPC.
+use super::*;
+use alloy::primitives::Address;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::Request,
+    routing::get,
+};
+use serde_json::{Value, json};
+use solana_pubkey::Pubkey;
+use tower::ServiceExt;
+use twmq::redis::{AsyncCommands, Client};
+
+const TOKEN: &str = "test-only-status-operator-never-used-externally";
+const HEADER: &str = "x-engine-signing-token";
+const ROWS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../formal/pool-status-observations.json"
+));
+
+// Field order is the tuple emitted by PoolStatusObservations.tla.
+#[derive(Debug, Deserialize)]
+struct Reply {
+    family: String,
+    row: String,
+    receipt: String,
+    own: u8,
+    answer: String,
+    outcome: String,
+    wire: u8,
+}
+
+fn hash(n: u8, wire: u8) -> B256 {
+    B256::repeat_byte(n * 2 + wire)
+}
+
+impl Reply {
+    fn held(&self) -> bool {
+        matches!(self.row.as_str(), "held" | "heldAgain")
+    }
+
+    /// Construct input from the captured row, never from the model's answer.
+    async fn seed(&self, journal: &Arc<RecoveryJournal>, n: u8) {
+        if self.row == "missing" {
+            return;
+        }
+        let id = format!("invoice-{n}");
+        let evm = self.family == "evm";
+        let kind = if evm { "eoa" } else { "solana" };
+        let address = Address::repeat_byte(7);
+        let signature = Signature::from([n + 1; 64]).to_string();
+        let credential = if evm {
+            SigningCredential::EvmPool {
+                pool: "pay".into(),
+                address,
+                finality: FinalityPolicy::Depth { confirmations: 2 },
+            }
+        } else {
+            assert_eq!(self.family, "solana");
+            SigningCredential::SolanaPool {
+                pool: "pay".into(),
+                public_key: Pubkey::new_from_array([8; 32]),
+            }
+        };
+        let payload = json!({
+            "transactionId":id, "signingCredential":credential, "chainId":1, "from":address,
+            "transaction":{"executionOptions":{"chainId":"solana:local"}},
+            "webhookOptions":[{"secret":"private"}],"data":"private"
+        });
+        let fingerprint = recovery::admission_fingerprint(kind, &payload).unwrap();
+        journal
+            .reserve_admission(kind, &id, &fingerprint, payload.clone())
+            .await
+            .unwrap();
+        if self.row == "ready" {
+            return;
+        }
+        if self.row == "rejected" {
+            let reason = json!({"reason":"private"});
+            let stored = if evm {
+                journal
+                    .record_eoa_preparation_failure(&id, &payload, reason)
+                    .await
+            } else {
+                journal
+                    .record_solana_preparation_failure(&id, &payload, reason)
+                    .await
+            };
+            assert!(stored.unwrap().is_some());
+            return;
+        }
+        if evm {
+            let key = format!("evm:1:{address:#x}:{n}");
+            let replaced = matches!(
+                self.row.as_str(),
+                "replaced" | "original" | "replacement" | "heldAgain"
+            );
+            for wire in 1..=if replaced { 2 } else { 1 } {
+                journal
+                    .before_broadcast(
+                        kind,
+                        &id,
+                        &key,
+                        json!({
+                            "transactionHash":hash(n,wire),"signedTransaction":"private"
+                        }),
+                    )
+                    .await
+                    .unwrap();
+            }
+        } else {
+            let key = format!("solana:solana:local:{signature}");
+            journal
+                .before_broadcast(
+                    kind,
+                    &id,
+                    &key,
+                    json!({
+                        "chainId":"solana:local","signature":signature,
+                        "attempt":{"signature":signature,"signed_transaction":"private"}
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        let won = match self.row.as_str() {
+            "sent" | "replaced" | "held" | "heldAgain" => return,
+            "first" | "original" => 1,
+            "replacement" => 2,
+            _ => panic!("unknown row {}", self.row),
+        };
+        let evidence = if evm {
+            json!({"chainId":1,"outcome":self.receipt,"transactionHash":hash(n,won),
+                "finality":{"policy":{"mode":"depth","confirmations":2},"blockNumber":121,
+                   "blockHash":B256::repeat_byte(10),"checkpointNumber":122,"checkpointHash":B256::repeat_byte(11)}})
+        } else {
+            json!({"chainId":"solana:local","outcome":self.receipt,"slot":123,
+                    "signature":signature,"commitment":"finalized"})
+        };
+        journal.record_terminal(kind, &id, evidence).await.unwrap();
+    }
+
+    /// Compare the complete public JSON so unmodeled private fields cannot leak.
+    fn expected(&self, n: u8) -> (StatusCode, Value) {
+        if self.answer == "missing" {
+            assert_eq!(self.outcome, "unknown");
+            assert_eq!(self.wire, 0);
+            return (
+                StatusCode::NOT_FOUND,
+                json!({"error":{"message":"Unknown pool transaction"}}),
+            );
+        }
+        let evm = self.family == "evm";
+        let mut result = json!({
+            "transactionId":format!("invoice-{n}"),"pool":"pay",
+            "chainId":if evm {"evm:1"} else {"solana:local"},
+            "signerAddress":if evm {Address::repeat_byte(7).to_string()} else {Pubkey::new_from_array([8;32]).to_string()},
+            "state":self.answer,
+        });
+        if self.outcome != "unknown" {
+            result["outcome"] = json!(self.outcome);
+        }
+        if self.wire != 0 {
+            if evm {
+                result["transactionHash"] = json!(hash(n, self.wire));
+                result["nonce"] = json!(n);
+                if self.answer == "terminal" {
+                    result["blockNumber"] = json!(121);
+                    result["depth"] = json!(2);
+                }
+            } else {
+                assert_eq!(self.wire, 1);
+                result["signature"] = json!(Signature::from([n + 1; 64]).to_string());
+                if self.answer == "terminal" {
+                    result["slot"] = json!(123);
+                }
+            }
+        }
+        (StatusCode::OK, json!({"result":result}))
+    }
+}
+
+async fn request(
+    app: &Router,
+    pool: &str,
+    n: u8,
+    credentials: &[(&str, &str)],
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().uri(format!("/v1/pools/{pool}/transactions/invoice-{n}"));
+    for (header, token) in credentials {
+        request = request.header(*header, *token);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let code = response.status();
+    let body = to_bytes(response.into_body(), 16_384).await.unwrap();
+    (code, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn projected_replies() {
+    // Isolate the process-wide journal and test token from concurrent tests.
+    const CHILD: &str = "ENGINE_TEST_POOL_REPLIES";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "http::routes::pools::status::observations::projected_replies",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("ENGINE_SIGNING_TOKEN", TOKEN)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let rows: Vec<Reply> = serde_json::from_str(ROWS).unwrap();
+    assert_eq!(rows.len(), 64);
+    let cases = || {
+        rows.iter()
+            .enumerate()
+            .map(|(i, row)| (u8::try_from(i).unwrap(), row))
+    };
+    let url = std::env::var("TEST_REDIS_URL").unwrap();
+    let first = format!("model_{}", rand::random::<u128>());
+    let second = format!("{first}_new");
+    let directory = std::env::temp_dir().join(&first);
+    let file = directory.join("journal.sqlite");
+    RecoveryJournal::initialize(&file, &url, Some(first.clone()))
+        .await
+        .unwrap();
+    let journal = RecoveryJournal::open(&file, &url, Some(first.clone()))
+        .await
+        .unwrap();
+    // Recover into an empty namespace to produce real fenced rows.
+    for (n, row) in cases().filter(|(_, row)| row.held()) {
+        row.seed(&journal, n).await;
+    }
+    journal.close_and_drain().await;
+    drop(journal);
+    let recovered = RecoveryJournal::recover(&file, &url, Some(second.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        recovered.quarantined,
+        cases().filter(|(_, row)| row.held()).count() as u64
+    );
+    let journal = RecoveryJournal::open(&file, &url, Some(second.clone()))
+        .await
+        .unwrap();
+    for (n, row) in cases().filter(|(_, row)| !row.held()) {
+        row.seed(&journal, n).await;
+    }
+    recovery::install(journal.clone()).unwrap();
+    let app = Router::new().route(
+        "/v1/pools/{pool}/transactions/{id}",
+        get(super::super::pool_status),
+    );
+    let valid = (HEADER, TOKEN);
+    for (n, row) in cases() {
+        let pool = if row.own == 1 { "pay" } else { "other" };
+        assert_eq!(
+            request(&app, pool, n, &[valid]).await,
+            row.expected(n),
+            "{row:?}"
+        );
+        for denied in [
+            &[][..],
+            &[(HEADER, "wrong")],
+            &[valid, valid],
+            &[valid, ("x-wallet-access-token", "mixed")],
+        ] {
+            let (code, body) = request(&app, pool, n, denied).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{row:?}");
+            assert!(body.get("result").is_none());
+        }
+    }
+    // Even an authentic read of a settled intent must fail closed when the
+    // authority no longer agrees with its published checkpoint.
+    let mut redis = Client::open(url)
+        .unwrap()
+        .get_connection_manager()
+        .await
+        .unwrap();
+    let _: () = redis
+        .del(&[
+            format!("{first}:recovery:checkpoint"),
+            format!("{second}:recovery:checkpoint"),
+        ])
+        .await
+        .unwrap();
+    let (n, _) = cases()
+        .find(|(_, r)| r.answer == "terminal" && r.outcome == "success")
+        .unwrap();
+    assert_eq!(
+        request(&app, "pay", n, &[valid]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    journal.close_and_drain().await;
+    std::fs::remove_dir_all(directory).unwrap();
+    if let Some(dir) = std::env::var_os("ENGINE_TLC_STATUS_RESULTS") {
+        std::fs::write(
+            std::path::PathBuf::from(dir).join("replies"),
+            rows.len().to_string(),
+        )
+        .unwrap();
+    }
+}

@@ -231,6 +231,37 @@ and reader must fail. The model assumes a valid journal and the separate
 [health protocol](group-commit.md#healthsnapshot). It omits authentication,
 JSON parsing, redaction and ordering across independent HTTP requests.
 
+### Replay the status API
+
+The [observer](PoolStatusObservations.tla) extracts every completed reply
+from the 3,832-state positive configuration. Write timings that lead to
+the same captured input and answer collapse to one of
+[64 cases](pool-status-observations.json). Each case includes the family,
+captured row, underlying execution outcome, pool ownership and expected
+public state, outcome and wire.
+
+The [HTTP regression](../server/src/http/routes/pools/status_observations.rs)
+constructs each row using the production journal. It performs offline
+recovery into a new Redis namespace for quarantined requests. Then it sends
+authenticated requests through the Axum handler and compares the entire JSON
+body and HTTP status. A different pool must get the same 404 as a missing
+transaction. The test also checks four rejected credential combinations on
+every case and verifies that an authenticated read of a settled transaction
+fails after checkpoint loss.
+
+An independent [extractor test](../server/src/http/extractors.rs) enumerates
+the 1,024 subsets of ten conflicting credential headers under eleven token
+cases. Only one combination should pass. This finite input check covers the
+listed headers and representative values. HTTP normalization by proxies and
+the cryptographic implementation remain trusted.
+
+Run `python3 formal/replay.py` to regenerate the projection in a temporary
+directory, compare it with the reviewed cases and require the Rust test to
+report the same count. The test uses representative transaction hashes,
+signatures and receipt data. It covers readback after writes. Write races and
+publication are separate checks. It does not prove HTTP transport, provider
+truthfulness or cryptography.
+
 ## Check the boundary
 
 ```sh
