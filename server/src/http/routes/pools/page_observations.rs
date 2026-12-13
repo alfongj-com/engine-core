@@ -33,6 +33,71 @@ pub(super) async fn post(
     (code, serde_json::from_slice(&bytes).unwrap())
 }
 
+// Each status fixture seeds two distinct IDs in the same pool for each
+// visible row and receipt outcome. One was read under a foreign name by
+// the single-ID test. Here both positions are read by their owner.
+pub(super) async fn execution_views(
+    app: &Router,
+    rows: &[Reply],
+    members: &PoolAddresses,
+) -> (usize, usize) {
+    let visible = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.own == 1 && r.row != "missing")
+        .map(|(n, r)| {
+            let twin = rows
+                .iter()
+                .position(|t| {
+                    t.own == 0 && t.row == r.row && t.receipt == r.receipt && t.family == r.family
+                })
+                .unwrap();
+            let item = |i: usize| {
+                let n = u8::try_from(i).unwrap();
+                (
+                    format!("invoice-{n}"),
+                    r.expected(n, members).1["result"].clone(),
+                )
+            };
+            (r, item(twin), item(n))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(visible.len(), 28);
+    let mut pairs = std::collections::BTreeSet::new();
+    let mut total = 0;
+    for (left, (a, x), _) in &visible {
+        for (right, _, (b, y)) in &visible {
+            assert_ne!(a, b);
+            let input = json!({"transactionIds":[a,b,a]});
+            let actual = post(app, "pay", &[(HEADER, TOKEN)], input).await;
+            assert_eq!(
+                actual,
+                (StatusCode::OK, json!({"result":[x,y,x]})),
+                "{left:?} {right:?}"
+            );
+            total += 1;
+            if left.family == right.family {
+                pairs.insert((&left.family, &left.row, &right.row));
+            }
+        }
+    }
+    assert_eq!(pairs.len(), 106);
+    (pairs.len(), total)
+}
+
+// Keep the budget fixtures separate from the small, repeatable rows above.
+// Only recovery can create the last (quarantined) row for each family.
+pub(super) const SIZED: [(&str, usize, [u8; 4]); 2] = [
+    ("evm", 180_000, [64, 65, 66, 77]),
+    ("solana", 610_000, [67, 68, 69, 78]),
+];
+
+pub(super) fn sized_row<'a>(rows: &'a [Reply], family: &str, phase: &str) -> &'a Reply {
+    rows.iter()
+        .find(|r| r.family == family && r.row == phase && r.receipt == "success" && r.own == 1)
+        .unwrap()
+}
+
 pub(super) async fn pages(
     app: &Router,
     journal: &Arc<RecoveryJournal>,
@@ -41,25 +106,21 @@ pub(super) async fn pages(
     other: &PoolAddresses,
 ) -> usize {
     let auth = [(HEADER, TOKEN)];
-    let get_row = |family: &str, phase: &str| {
-        rows.iter()
-            .find(|r| r.family == family && r.row == phase && r.receipt == "success" && r.own == 1)
-            .unwrap()
-    };
     let mut expected = vec![Value::Null];
     // Costs 1 and 2 in the model mean a small record and a record above
     // half the byte budget. Only two large records require splitting.
-    for (family, padding) in [("evm", 180_000), ("solana", 610_000)] {
-        for phase in ["ready", "sent", "first"] {
-            let row = get_row(family, phase);
-            let n = 63 + expected.len() as u8;
-            row.seed_sized(journal, n, members, [padding, 0, 0]).await;
+    for (family, padding, ids) in SIZED {
+        for (phase, n) in ["ready", "sent", "first", "held"].into_iter().zip(ids) {
+            let row = sized_row(rows, family, phase);
+            if !row.held() {
+                row.seed_sized(journal, n, members, [padding, 0, 0]).await;
+            }
             expected.push(row.expected(n, members).1["result"].clone());
         }
     }
     // Out-of-scope rows occupy a null position and cost no page bytes.
     // Here that row alone is bigger than the entire page limit.
-    get_row("evm", "ready")
+    sized_row(rows, "evm", "ready")
         .seed_sized(journal, 70, other, [1_100_000, 0, 0])
         .await;
     assert_eq!(request(app, "other", 70, &auth).await.0, StatusCode::OK);
@@ -74,9 +135,9 @@ pub(super) async fn pages(
     );
 
     let table: Vec<[usize; 7]> = serde_json::from_str(PAIRS).unwrap();
-    assert_eq!(table.len(), 144);
+    assert_eq!(table.len(), 256);
     for &[a, b, left, right, split, x, y] in &table {
-        let ids = [64 + a, 67 + b, 70, 71];
+        let ids = [SIZED[0].2[a], SIZED[1].2[b], 70, 71];
         let inputs = [left, right].map(|id| format!("invoice-{}", ids[id - 1]));
         let (code, body) = post(app, "pay", &auth, json!({"transactionIds":inputs})).await;
         if split == 1 {
@@ -102,7 +163,7 @@ pub(super) async fn pages(
         (75, "solana", "sent", [0, 1_100_000, 0], false),
         (76, "solana", "first", [0, 0, 1_100_000], true),
     ] {
-        let row = get_row(family, phase);
+        let row = sized_row(rows, family, phase);
         row.seed_sized(journal, n, members, sizes).await;
         let (single, answer) = row.expected(n, members);
         assert_eq!(

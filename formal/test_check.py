@@ -1,10 +1,20 @@
 """Guard against a broken checker being mistaken for a successful proof."""
 import unittest
 
-from check import classify_output
+from check import classify_output, state_counts
 
 
 class ResultClassification(unittest.TestCase):
+    def test_count_the_final_summary_even_if_tlc_prints_progress(self):
+        progress = ("Progress(9) at 17:34:26: 85,464 states generated (85,464 s/min), "
+                    "14,586 distinct states found (14,586 ds/min), 6,167 states left on queue.\n")
+        done = "Model checking completed. No error has been found.\n"
+        summary = "696236 states generated, 87312 distinct states found, 0 states left on queue.\n"
+        self.assertEqual(state_counts(progress + done + summary), (696236, 87312, 0))
+        self.assertTrue(classify_output(progress + done + summary, 0, "pass"))
+        self.assertFalse(classify_output(progress.replace("6,167", "0") + done, 0, "pass"))
+        self.assertFalse(classify_output(done + summary + summary, 0, "pass"))
+
     def test_positive_requires_exhaustion_and_clean_exit(self):
         success = "Model checking completed. No error has been found.\n42 states generated, 20 distinct states found, 0 states left on queue."
         self.assertTrue(classify_output(success, 0, "pass"))

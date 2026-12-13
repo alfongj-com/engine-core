@@ -3256,5 +3256,71 @@
     "config": "PoolStatusPage_split.cfg",
     "expected": "invariant:NoSplit",
     "kind": "witness"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_resign.cfg",
+    "expected": "invariant:Follow",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_lateReject.cfg",
+    "expected": "invariant:Follow",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_resume.cfg",
+    "expected": "invariant:Phase",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_wrongWire.cfg",
+    "expected": "invariant:Attribution",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_last.cfg",
+    "expected": "invariant:Attribution",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_pair.cfg",
+    "expected": "invariant:NoPair",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_held.cfg",
+    "expected": "invariant:NoHeld",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_double.cfg",
+    "expected": "invariant:NoDoubleCut",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_tentative.cfg",
+    "expected": "invariant:Publish",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolStatusPage",
+    "config": "PoolStatusPage_frozen.cfg",
+    "expected": "invariant:NoFrozen",
+    "kind": "witness"
   }
 ]

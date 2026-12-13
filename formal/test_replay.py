@@ -187,16 +187,27 @@ class PathTests(unittest.TestCase):
                 replay.check_fanout(rows)
             row[-1] = fault[-1]
 
+    def test_execution_projection_covers_all_status_pairs_within_a_family(self):
+        both = ["first", "held", "ready", "rejected", "sent"]
+        evm = both + ["heldAgain", "original", "replaced", "replacement"]
+        rows = list(product(["evm"], evm, evm)) + list(product(["solana"], both, both))
+        self.assertEqual(106, replay.check_status_views(rows + rows))
+        for changed in (rows[1:], rows + [("solana", "sent", "replacement")],
+                        [("evm", "sent", "held")] + rows[1:]):
+            with self.assertRaises(RuntimeError):
+                replay.check_status_views(changed)
+
     def test_pages_require_order_repetitions_split_and_hidden_rows(self):
         rows = json.loads((replay.HERE / "page-observations.json").read_text())
-        self.assertEqual(144, replay.check_page_status(rows + rows))
+        self.assertEqual(256, replay.check_page_status(rows + rows))
         with self.assertRaises(RuntimeError):
             replay.check_page_status(rows[1:])
         for match, wrong in [
-                ([1, 2, 1, 2], [0, 6, 2]),  # reversed
+                ([1, 2, 1, 2], [0, 7, 2]),  # reversed
                 ([2, 0, 1, 1], [0, 3, 0]),  # dropped repeat
-                ([1, 0, 2, 2], [0, 4, 4]),  # over budget
-                ([2, 2, 3, 4], [0, 7, 0])]:  # foreign pool
+                ([1, 0, 2, 2], [0, 5, 5]),  # over budget
+                ([3, 1, 1, 2], [0, 2, 6]),  # quarantine dropped
+                ([2, 2, 3, 4], [0, 9, 0])]:  # foreign pool
             row = next(r for r in rows if r[:4] == match)
             expected = row[4:]
             row[4:] = wrong

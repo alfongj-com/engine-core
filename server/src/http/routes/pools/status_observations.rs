@@ -297,6 +297,11 @@ async fn projected_replies() {
     for (n, row) in cases().filter(|(_, row)| row.held()) {
         row.seed(&journal, n, &members).await;
     }
+    for (family, padding, ids) in pages::SIZED {
+        pages::sized_row(&rows, family, "held")
+            .seed_sized(&journal, ids[3], &members, [padding, 0, 0])
+            .await;
+    }
     journal.close_and_drain().await;
     drop(journal);
     let recovered = RecoveryJournal::recover(&file, &url, Some(second.clone()))
@@ -304,7 +309,7 @@ async fn projected_replies() {
         .unwrap();
     assert_eq!(
         recovered.quarantined,
-        cases().filter(|(_, row)| row.held()).count() as u64
+        cases().filter(|(_, row)| row.held()).count() as u64 + pages::SIZED.len() as u64
     );
     let journal = RecoveryJournal::open(&file, &url, Some(second.clone()))
         .await
@@ -389,6 +394,9 @@ async fn projected_replies() {
                 .filter(|r| r.family == family && r.own == 1 && r.answer == state)
                 .count()
                 * 2
+                + usize::from(
+                    state == "quarantined" && pages::SIZED.iter().any(|(f, _, _)| *f == family),
+                )
         };
         json!({"draining":draining,"admitted":count("admitted"),"attempted":count("attempted"),
             "quarantined":count("quarantined")})
@@ -437,6 +445,7 @@ async fn projected_replies() {
             .0,
         StatusCode::BAD_REQUEST
     );
+    let (views, pairs) = pages::execution_views(&app, &rows, &members).await;
     let pages = pages::pages(&app, &journal, &rows, &members, &other).await;
     // Even an authentic read of a settled intent must fail closed when the
     // authority no longer agrees with its published checkpoint.
@@ -477,7 +486,7 @@ async fn projected_replies() {
     if let Some(dir) = std::env::var_os("ENGINE_TLC_STATUS_RESULTS") {
         std::fs::write(
             std::path::PathBuf::from(dir).join("replies"),
-            format!("{} {pages}", rows.len()),
+            format!("{} {pages} {views} {pairs}", rows.len()),
         )
         .unwrap();
     }

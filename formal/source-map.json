@@ -959,7 +959,8 @@
         "PooledExecution",
         "SolanaRetainedAttempt",
         "PoolRotation",
-        "PoolStatusPage"
+        "PoolStatusPage",
+        "PoolViews"
       ]
     },
     {
@@ -1139,7 +1140,8 @@
         "JournalPacking",
         "DisasterRecovery",
         "UserOpSend",
-        "PoolStatusPage"
+        "PoolStatusPage",
+        "PoolViews"
       ]
     },
     {
@@ -1252,7 +1254,8 @@
         "PoolNetwork",
         "PoolStatus",
         "ReceiptProbe",
-        "PoolStatusPage"
+        "PoolStatusPage",
+        "PoolViews"
       ]
     },
     {
@@ -1624,13 +1627,14 @@
     },
     {
       "path": "server/src/http/routes/pools/status_observations.rs",
-      "sha256": "3f9a004ae07aa6313073e0a2f15767b081edacdf777fc6f725bb3fbf1bb3dbd1",
+      "sha256": "e926e036e117050076d1a7fd4714921c20f06a82c4d0139a77860b06951819ec",
       "models": [
         "PoolStatus",
         "ReceiptProbe",
         "PoolRotation",
         "PoolAuthority",
-        "PoolStatusPage"
+        "PoolStatusPage",
+        "PoolViews"
       ]
     },
     {
@@ -1778,9 +1782,10 @@
     },
     {
       "path": "server/src/http/routes/pools/page_observations.rs",
-      "sha256": "cde0badc7fe0e43cb78f5a3d44633684710268f77a8b9d2e60691d5dda09dfa0",
+      "sha256": "5aa59178059f911dbf4298397002e692989d2e47ca80e1fb6c06ba1b73ce97a8",
       "models": [
-        "PoolStatusPage"
+        "PoolStatusPage",
+        "PoolViews"
       ]
     }
   ],

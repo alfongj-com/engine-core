@@ -3,13 +3,14 @@
 This is a risk inventory, not a claim to enumerate every possible defect.
 **Model** means finite TLA+ exploration of a reviewed abstraction. **Rust proof**
 means Kani checks production code. **Test** means implementation evidence only.
-Model composition and Rust-to-TLA+ refinement are not machine-checked.
+[PoolViews](pools.md#poolviews) checks the projection between three models.
+Full composition and Rust-to-TLA+ refinement remain open.
 
 | Invariant / failure | Current coverage | Remaining work |
 |---|---|---|
 | Both pooled intents retain their bindings, attempts and evidence across journal updates | [Model replay](pools.md#replay-the-journal) uses the public Rust journal API and checks all 2,514 distinct projected changes against SQLite and Redis, then [races 3,156 pairs](pools.md#race-two-writes) | Representative inputs and sampled schedules. Exhaustive concurrent refinement, executor traces and trusted chain observations remain separate. |
 | Operator receipt checks cannot reopen execution or rewrite a result | [ReceiptProbe](solana.md#operator-receipt-checks), concurrent HTTP tests with a real journal and Redis | Correct configuration, cryptographic primitives and reliable provider evidence |
-| A public pool result uses a consistent acknowledged snapshot | [PoolStatus](pools.md#poolstatus), [64 HTTP replies](pools.md#replay-the-status-api), [144 ordered pages](pools.md#poolstatuspage), losing replacement, dropped readback and redaction tests | Trusted intact journal, independent reads can return out of order |
+| A public pool result uses a consistent acknowledged snapshot | [PoolStatus](pools.md#poolstatus), [64 HTTP replies](pools.md#replay-the-status-api), [256 ordered pages](pools.md#poolstatuspage), [106 row pairs and 784 HTTP checks](pools.md#poolviews), losing replacement, dropped readback and redaction tests | Trusted intact journal, independent reads can return out of order |
 | Pooled EVM work stays on the admitted policy and requires a current network check | [PoolNetwork](pools.md#poolnetwork), HTTP tests, wrong-chain restart and resumption | Trusted RPC identity during the check interval, migration for non-pool admissions |
 | Concurrent checkpoint progress stays monotone and halts fence terminal commits | [CheckpointRace and Rust proofs](finality.md#checkpointrace), [1,168 transitions and 865 races](finality.md#replay-checkpoint-races) across restarts | Separate models of receipt qualification and publication, operator intervention after a halt |
 | Solana cannot commit conflicting status and receipt reports | [Rust proof](finality.md#production-decisions), HTTP fixtures for wrong slot, missing metadata and conflicting success or error codes | Trust SDK parser, signature binding, commitment semantics and network evidence |

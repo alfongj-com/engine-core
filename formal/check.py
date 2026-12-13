@@ -37,11 +37,22 @@ def tlc_jar():
     return path.resolve()
 
 
+def state_counts(output):
+    """Use the complete TLC summary only. Large models also print interim counts."""
+    summaries = re.findall(
+        r"^([\d,]+) states generated, ([\d,]+) distinct states found, ([\d,]+) states left on queue\.$",
+        output, re.MULTILINE,
+    )
+    if len(summaries) != 1:
+        return None, None, None
+    return tuple(int(field.replace(",", "")) for field in summaries[0])
+
+
 def classify_output(output, code, expected):
     """A parser error, resource failure or unrelated invariant is never a pass."""
     if expected == "pass":
         return (code == 0 and "Model checking completed. No error has been found." in output
-                and re.search(r"\b0 states left on queue\.", output) is not None
+                and state_counts(output)[2] == 0
                 and "Error:" not in output)
     if expected.startswith("invariant:"):
         name = expected.split(":", 1)[1]
@@ -159,13 +170,10 @@ def run_model(case, java, jar, results, timeout):
             code = -1
     log_name = Path(case["config"]).stem + ".log"
     (results / log_name).write_text(output)
-    counts = re.findall(r"([\d,]+) states generated, ([\d,]+) distinct states found, ([\d,]+) states left", output)
-    count = counts[-1] if counts else None
+    generated, distinct, pending = state_counts(output)
     record = dict(case, passed=classify_output(output, code, case["expected"]),
                   exit_code=code, seconds=round(time.monotonic() - started, 3), log=log_name,
-                  generated=int(count[0].replace(",", "")) if count else None,
-                  distinct=int(count[1].replace(",", "")) if count else None,
-                  pending=int(count[2].replace(",", "")) if count else None,
+                  generated=generated, distinct=distinct, pending=pending,
                   model_sha256=sha256(HERE / "tla" / (case["module"] + ".tla")),
                   config_sha256=sha256(HERE / "tla" / case["config"]))
     if (model_hash, config_hash) != (record["model_sha256"], record["config_sha256"]):

@@ -411,12 +411,52 @@ signatures and receipt data. It covers readback after writes. Write races and
 publication are separate checks. It does not prove HTTP transport, provider
 truthfulness or cryptography.
 
+## PoolViews
+
+[PoolViews](tla/PoolViews.tla) checks a link between three finite models.
+It imports the initial states and **every step** of [PooledExecution](tla/PooledExecution.tla).
+For each step, the visible row for each ID must stay the same or take
+an edge of [PoolStatus](tla/PoolStatus.tla). The two phase codes together
+must form a legal update in [PoolStatusPage](tla/PoolStatusPage.tla).
+A namespace loss can quarantine both rows at once.
+
+The execution model labels signed wires with two arbitrary numbers. The
+read model calls them first and replacement. Recording the first authorized
+label per ID lets TLC check the mapping for either order. It also checks
+that a terminal wire was sent, reached finality and matches the original
+evidence. It checks phase, attempt count and exposure of quarantined rows.
+
+- The positive run covers 87,312 distinct states. Faults sign twice on
+  Solana, reject a bound transaction, report a different wire, report
+  the latest attempt regardless of which one won, or present a quarantine
+  as live. Another reports a provisional inclusion as terminal, violating
+  the page transition rule when that inclusion disappears.
+- Witnesses reach two different winners with opposite attempt labels, a
+  Solana quarantine beside a rejection, and two quarantines after different
+  numbers of attempts.
+- [The observer](PoolViewsObservations.tla) projects every reachable pair
+  of rows. The [replay runner](replay.py) compares this set with the
+  Cartesian products of nonmissing rows in the single-ID model. There
+  are 81 pairs on EVM and 25 on Solana.
+- [HTTP replay](../server/src/http/routes/pools/page_observations.rs)
+  tries both receipt outcomes on each side. That makes 424 same-family
+  pairs and 360 further cross-family pairs. Each request includes a
+  repeated first ID. The entire JSON reply must match the two single-ID
+  predictions, including the original hash if it beat a replacement.
+
+This checks a projection of durable rows. It starts after admission.
+The checks for read ordering, publication and token scope use separate
+models. HTTP replay uses representative stored records. The projection
+does not verify a Rust implementation against the entire TLA+ execution
+relation or prove finality on a public network.
+
 ## PoolStatusPage
 
 [The two-position model](tla/PoolStatusPage.tla) checks one snapshot,
 one publication check and one all-or-nothing reply. Two visible IDs
-progress independently through admitted, attempted and terminal.
-Another ID belongs to a different pool and a fourth has no row. The
+can advance together or independently. Each can be admitted, attempted,
+terminal or quarantined. An unsigned failure goes straight to terminal.
+An authorized replacement can keep the same phase. Another ID belongs to a different pool and a fourth has no row. The
 model tries every ordered pair, including duplicates. A repeated large
 row exceeds the modeled budget. A hidden row has no public value or
 charge. A write can overtake the reply after capture. A pending write at
@@ -425,10 +465,10 @@ the health check must be acknowledged before the check can succeed.
 Faults bypass the halt or pending fence, ignore the byte bound, expose a
 prefix after overflow, leak a foreign row, reverse the reply, drop a
 repetition or read the second position at a later time. Witnesses cover
-a late delivery, repetition, hidden rows and oversized requests.
+a late delivery, repetition, hidden rows, quarantine and oversized requests.
 
 [The observer](PoolStatusPageObservations.tla) extracts all
-[144 ordered cases](page-observations.json) from 6,338 distinct states.
+[256 ordered cases](page-observations.json) from 15,616 distinct states.
 [HTTP replay](../server/src/http/routes/pools/page_observations.rs)
 uses both families and staged payloads on either side of the budget.
 The original 64 single-ID cases also run as pages with an unknown ID

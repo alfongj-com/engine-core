@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +33,7 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/tla/SolanaRecovery.tla", "formal/tla/SolanaRecoveryRounds.cfg",
           "formal/SolanaObservations.tla", "formal/solana-observations.json",
           "executors/src/solana_executor/observations.rs", "executors/src/solana_executor/recovery_tests.rs",
+          "formal/tla/PoolViews.tla", "formal/tla/PoolViews.cfg", "formal/PoolViewsObservations.tla",
           "formal/tla/PoolStatusPage.tla", "formal/tla/PoolStatusPage.cfg",
           "formal/PoolStatusPageObservations.tla", "formal/page-observations.json",
           "server/src/http/routes/pools/page_observations.rs", "core/src/recovery/policy.rs",
@@ -82,9 +82,10 @@ def inputs():
     return {name: check.sha256(ROOT / name) for name in INPUTS}
 
 
-def observe(directory, model, observer, expected_states, config=None):
+def observe(directory, model, observer, expected_states, config=None, *, imports=()):
     """Instrument the real positive config without maintaining a second copy of its rules."""
-    shutil.copy(HERE / f"tla/{model}.tla", directory)
+    for module in (model, *imports):
+        shutil.copy(HERE / f"tla/{module}.tla", directory)
     shutil.copy(HERE / f"{observer}.tla", directory)
     cfg = (HERE / f"tla/{config or model}.cfg").read_text()
     (directory / f"{observer}.cfg").write_text(cfg + "\nPROPERTY Capture\n")
@@ -96,9 +97,9 @@ def observe(directory, model, observer, expected_states, config=None):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if not check.classify_output(result.stdout, result.returncode, "pass"):
         raise RuntimeError(result.stdout[-6000:])
-    match = re.search(r"([\d,]+) distinct states found", result.stdout)
-    if not match or int(match[1].replace(",", "")) != expected_states:
-        raise RuntimeError(f"Review the changed {model} state space")
+    distinct = check.state_counts(result.stdout)[1]
+    if distinct != expected_states:
+        raise RuntimeError(f"Review the changed {model} state space ({distinct} vs {expected_states})")
     # The observer emits only nested tuples, fixed strings and small integers.
     # Use a strict JSON decoder. No expression from TLC is executed as code.
     with emitted.open() as log:
@@ -326,11 +327,24 @@ def replay_rotation(directory, binary):
 
 
 POOL_STATUS_STATES = 3832
-PAGE_STATES = 6338
+PAGE_STATES = 15_616
+VIEW_STATES = 87_312
+
+
+def check_status_views(rows):
+    """All coexisting row pairs inferred independently from the single-ID model."""
+    visible = defaultdict(set)
+    for family, row, _, own, state, *_ in json.loads((HERE / "pool-status-observations.json").read_text()):
+        if own and state != "missing":
+            visible[family].add(row)
+    expected = {(family, a, b) for family, values in visible.items() for a in values for b in values}
+    if len(expected) != 106 or set(map(tuple, rows)) != expected:
+        raise RuntimeError("Review the execution to status row projection")
+    return len(expected)
 
 
 def check_page_status(rows):
-    return check_projection(rows, "PoolStatusPage", "page-observations.json", 144)
+    return check_projection(rows, "PoolStatusPage", "page-observations.json", 256)
 
 
 def check_pool_status(rows):
@@ -340,15 +354,17 @@ def check_pool_status(rows):
 def replay_pool_status(directory, binary):
     count = check_pool_status(observe(directory, "PoolStatus", "PoolStatusObservations", POOL_STATUS_STATES))
     pages = check_page_status(observe(directory, "PoolStatusPage", "PoolStatusPageObservations", PAGE_STATES))
+    views = check_status_views(observe(directory, "PoolViews", "PoolViewsObservations", VIEW_STATES,
+                                       imports=("PooledExecution", "PoolStatus", "PoolStatusPage")))
     os.environ["ENGINE_TLC_STATUS_RESULTS"] = str(directory)
     os.environ.pop("ENGINE_TEST_POOL_REPLIES", None)
     local_redis_tests.run(binary, [
         ["cargo", "test", "--locked", "-p", "thirdweb-engine", "--lib",
          "http::routes::pools::status::observations::projected_replies", "--", "--exact", "--ignored"]
     ])
-    if (directory / "replies").read_text() != f"{count} {pages}":
+    if (directory / "replies").read_text() != f"{count} {pages} {views} 784":
         raise RuntimeError("Rust did not confirm every public status reply")
-    return count, pages
+    return count, pages, dict(model="PoolViews", states=VIEW_STATES, observations=views, executions=784)
 
 
 def replay_polls(directory, binary):
@@ -514,8 +530,9 @@ def main():
         print(f"{hydrated} EOA request observations and all repaired reads matched Redis", flush=True)
         restarts = replay_rotation(directory, binary)
         print(f"{restarts} restart decisions matched for each family", flush=True)
-        replies, pages = replay_pool_status(directory, binary)
-        print(f"{replies} pool replies and {pages} pages matched through HTTP, Redis and SQLite", flush=True)
+        replies, pages, views = replay_pool_status(directory, binary)
+        print(f"{replies} pool replies, {pages} pages and {views['executions']} ordered pairs "
+              "matched through HTTP, Redis and SQLite", flush=True)
         fences = replay_checkpoints(directory, binary)
         print(f"{fences['edges']} checkpoint edges and {fences['pairs']} races matched", flush=True)
         polls, depth = replay_polls(directory, binary)
@@ -556,7 +573,7 @@ def main():
                              "observations": hydrated, "executions": 269},
                   rotation={"model": "PoolRotation", "states": ROTATION_STATES,
                             "observations": restarts, "executions": restarts * 2},
-                  pages={"model": "PoolStatusPage", "states": PAGE_STATES, "observations": pages},
+                  views=views, pages={"model": "PoolStatusPage", "states": PAGE_STATES, "observations": pages},
                   pool_status={"model": "PoolStatus", "states": POOL_STATUS_STATES, "observations": replies},
                   solana={"model": "SolanaRecovery", "config": "SolanaRecoveryRounds",
                           "states": SOLANA_ROUND_STATES, "observations": rounds},
