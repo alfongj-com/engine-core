@@ -6,9 +6,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shlex
+import signal
 import socket
 import subprocess
-from threading import Barrier, Thread
+from threading import Barrier, Event, Thread
 
 from local_redis_tests import child_ready
 from pool_fixture import (EVM_RECIPIENT, PREFIX, SOL_AMOUNT, TOKEN_HEADER, build_binaries,
@@ -404,29 +406,78 @@ def run(f, args):
     check_no_secrets(f)
 
 
+def demo_commands(f):
+    """Print commands that keep the temporary token off stdout and out of argv."""
+    headers = f.dir / "demo.headers"
+    with os.fdopen(os.open(headers, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as output:
+        output.write(f"{TOKEN_HEADER}: {f.token}\nContent-Type: application/json\n")
+    curl = 'curl -q --noproxy 127.0.0.1 -sS -H "@$DEMO_HEADERS"'
+    commands = [
+        f'DEMO_URL=http://127.0.0.1:{f.http.number}',
+        f'DEMO_HEADERS={shlex.quote(str(headers))}',
+        f'{curl} "$DEMO_URL/v1/pools"',
+    ]
+    for family in f.families:
+        identifier = f"{family}-1"
+        body = json.dumps(f.body(family, identifier), separators=(",", ":"))
+        commands.extend([
+            f'{curl} -d {shlex.quote(body)} "$DEMO_URL{PREFIX}/{family}"',
+            f'{curl} "$DEMO_URL{PREFIX}/transactions/{identifier}"',
+        ])
+    return commands
+
+
+def serve(f):
+    stopping = Event()
+    previous = signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    try:
+        print(f"Local pool ready with {f.members} funded signers per chain. "
+              "Use only test funds. Ctrl+C stops the services and removes the keys and journal.")
+        print("Run these commands in another terminal. Repeat the final GET for the outcome. "
+              "Use a new ID for each new operation.\n")
+        print("\n".join(demo_commands(f)), flush=True)
+        while not stopping.wait(0.5):
+            for name, child in f.children:
+                if child.poll() is not None:
+                    raise RuntimeError(f"{name} exited unexpectedly with code {child.returncode}")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chain", choices=["evm", "solana", "both"], default="evm")
     parser.add_argument("--members", type=int, default=4, help="signers per family")
-    parser.add_argument("--count", type=int, default=32, help="transfers per family")
+    parser.add_argument("--count", type=int, help="transfers per family in the automated demo (default 32)")
+    parser.add_argument("--serve", action="store_true", help="leave the local API running for your own requests")
     parser.add_argument("--bin-dir", type=Path, help="use existing binaries and skip the release build")
     parser.add_argument("--solana-bin-dir", type=Path, help="location of solana-test-validator")
     parser.add_argument("--check-restart", action="store_true", help="also crash, grow and retire keys, verify outcomes and halt on checkpoint loss")
     parser.add_argument("--check-rebuild", action="store_true",
                         help="include restart checks and rebuild missing queue projections (needs redis-cli)")
     args = parser.parse_args()
+    if args.serve and (args.check_restart or args.check_rebuild or args.count is not None):
+        parser.error("--serve starts without submitting transfers and cannot be combined with checks or --count")
+    if args.count is None:
+        args.count = 32
     if args.check_rebuild:
         args.check_restart = True
         tool("redis-cli", os.environ.get("REDIS_CLI_BIN"))
-    if not 1 <= args.members <= 32 or not 1 <= args.count <= 500:
-        parser.error("Choose 1 to 32 members and 1 to 500 transfers")
+    limit = 256 if args.serve else 32
+    if not 1 <= args.members <= limit or not 1 <= args.count <= 500:
+        parser.error(f"Choose 1 to {limit} members and 1 to 500 transfers")
     families = ("evm", "solana") if args.chain == "both" else (args.chain,)
     preflight(families, args.solana_bin_dir)
     bins = build_binaries(args.bin_dir)
     print(f"Starting disposable {', '.join(families)} nodes and Redis on loopback.", flush=True)
     with local_fixture(bins, families, args.members, solana_bin_dir=args.solana_bin_dir,
                        depth=5 if args.check_restart else 2, lease_seconds=12 if args.check_restart else 600) as f:
-        run(f, args)
+        if args.serve:
+            serve(f)
+        else:
+            run(f, args)
 
 
 if __name__ == "__main__":

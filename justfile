@@ -4,6 +4,10 @@ set positional-arguments
 demo chain="evm":
     python3 scripts/local_pool.py --chain "$1"
 
+# Leave a funded pool running on loopback and print sample requests.
+dev chain="evm" members="4":
+    python3 scripts/local_pool.py --serve --chain "$1" --members "$2"
+
 # Test 1, 2 and 4 addresses on disposable validators. Select evm, solana, or both.
 benchmark chain="evm" seconds="90":
     sh scripts/benchmarks/run.sh "$1" --seconds "$2"

@@ -1168,7 +1168,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "70343b7d11814b12f1effd364ffea3bc369c9d1db77b92cd4b849b57181d807e",
+      "sha256": "da23e57e50dee19d2627671eead83f79dffb94740a5bc6debd3e479cb448f26b",
       "models": [
         "PoolAssignment",
         "PooledExecution",
