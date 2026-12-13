@@ -253,11 +253,75 @@ pub async fn pool_status(
 ) -> Result<Response, ApiEngineError> {
     validate_id(&id)?;
     let Some(status) = status::load(&journal()?, &pool, &id).await? else {
-        return Ok((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error":{"message":"Unknown pool transaction"}})),
-        )
-            .into_response());
+        return Ok(unknown_transaction());
     };
     Ok(Json(SuccessResponse::new(status)).into_response())
+}
+
+fn unknown_transaction() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({"error":{"message":"Unknown pool transaction"}})),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSolanaReceipt {
+    /// The signature already returned by the authenticated status endpoint.
+    signature: String,
+}
+
+#[utoipa::path(post, path="/pools/{pool}/transactions/{id}/reconcile-solana", tag="Pools",
+    operation_id="reconcilePooledSolanaTransaction",
+    params(("pool"=String, Path), ("id"=String, Path), ("x-engine-signing-token"=String, Header)),
+    request_body=CheckSolanaReceipt,
+    responses((status=200, description="Current durable status after the check", body=SuccessResponse<PoolStatus>),
+              (status=400, description="Not a matching, eligible Solana signature"),
+              (status=404, description="No such pool transaction"),
+              (status=429, description="Too many concurrent checks"),
+              (status=503, description="Evidence unavailable or inconsistent, check status before retrying")))]
+/// Ask for one fresh Solana receipt check. This cannot sign, rebroadcast,
+/// unquarantine an intent or reset its background retry counters.
+pub async fn reconcile_solana(
+    auth: PoolAuth,
+    State(state): State<EngineServerState>,
+    Path((pool, id)): Path<(String, String)>,
+    EngineJson(request): EngineJson<CheckSolanaReceipt>,
+) -> Result<Response, ApiEngineError> {
+    static CAPACITY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    validate_id(&id)?;
+    let slot = CAPACITY
+        .try_acquire()
+        .map_err(|_| EngineError::Overloaded {
+            message: "Too many concurrent Solana receipt checks".into(),
+        })?;
+    // A client disconnect must not release the slot while a batch RPC
+    // or a journal write is still pending. The underlying check owns it.
+    let check = tokio::spawn(async move {
+        let _slot = slot;
+        let Some(current) = status::load(&journal()?, &pool, &id).await? else {
+            return Ok(unknown_transaction());
+        };
+        if !current.needs_check(&request.signature)? {
+            return Ok(Json(SuccessResponse::new(current)).into_response());
+        }
+        state
+            .execution_router
+            .solana_executor_queue
+            .handler
+            .check_pool_receipt(&pool, &id, &request.signature)
+            .await?;
+        pool_status(auth, Path((pool, id))).await
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(30), check).await {
+        Ok(Ok(result)) => result,
+        _ => Err(EngineError::RecoveryRequired {
+            message:
+                "Solana check did not return in time. Read the transaction status before retrying"
+                    .into(),
+        }
+        .into()),
+    }
 }

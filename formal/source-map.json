@@ -364,7 +364,8 @@
         "Finality",
         "DepthCheckpoint",
         "CheckpointRace",
-        "DepthPoll"
+        "DepthPoll",
+        "ReceiptProbe"
       ]
     },
     {
@@ -449,7 +450,7 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "29fc907fa7aa2622f4b5f164baaa35f8d6cbbdd329a68125043eb81659d78d2e",
+      "sha256": "d6427f693dcfffae6bfde307e4102df7f988e688530132c8fb85c53bcc0896a6",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -461,7 +462,8 @@
         "PoolAssignment",
         "Finality",
         "QueueDeadline",
-        "SolanaAttemptCAS"
+        "SolanaAttemptCAS",
+        "ReceiptProbe"
       ]
     },
     {
@@ -575,11 +577,12 @@
     },
     {
       "path": "server/src/http/server.rs",
-      "sha256": "9fe36235ac085bcfd3391fa1aa1ac00f544b228f18d5c2a3702c773fb649f025",
+      "sha256": "ee1ddd4d827ac98dd3fe39f24337b03ce078852198a03914e99e59684b6daaa7",
       "models": [
         "DisasterRecovery",
         "PoolAssignment",
-        "HealthSnapshot"
+        "HealthSnapshot",
+        "ReceiptProbe"
       ]
     },
     {
@@ -641,12 +644,13 @@
     },
     {
       "path": "server/tests/api_safety.rs",
-      "sha256": "d32592f58dffb87170585f1385d1ba97e6b9f07dfe307aa03c620ca898c2492e",
+      "sha256": "a472479a379fedbb78a8cd99c8e91333461e11fe510aef12c5c5933c40fc143e",
       "models": [
         "Admission",
         "DisasterRecovery",
         "SolanaRecovery",
-        "IntentCancellation"
+        "IntentCancellation",
+        "ReceiptProbe"
       ]
     },
     {
@@ -820,9 +824,10 @@
       "models": [
         "SolanaRetainedAttempt",
         "DisasterRecoveryProjection",
-        "PooledExecution"
+        "PooledExecution",
+        "ReceiptProbe"
       ],
-      "sha256": "043ca64fd96d754ae3b7f1a06a15ca06afdcce31f10f2b3d9da933a2faf636e7"
+      "sha256": "576b737c74fef2e853175686ad6758fa5c8063d676e9706ed51b2c157c3987ba"
     },
     {
       "path": "core/src/recovery/solana_projection_tests.rs",
@@ -1134,7 +1139,8 @@
       "sha256": "fc494166b417a5207aa4fe653d9de12e32c605ea4fba3dba26d4c7dbbd8403eb",
       "models": [
         "PoolAssignment",
-        "PoolStatus"
+        "PoolStatus",
+        "ReceiptProbe"
       ]
     },
     {
@@ -1146,11 +1152,12 @@
     },
     {
       "path": "server/src/http/routes/pools.rs",
-      "sha256": "767bb4a6d375ddd640cf3c284573daea4ab52c8006b0276ed06bfc2acf1a2146",
+      "sha256": "e853f608bf1cc86ea43a10b985e4e649b835389d80111f99e6ee5d25827662f1",
       "models": [
         "PoolAssignment",
         "PoolNetwork",
-        "PoolStatus"
+        "PoolStatus",
+        "ReceiptProbe"
       ]
     },
     {
@@ -1169,12 +1176,13 @@
     },
     {
       "path": "server/src/http/routes/pools/status.rs",
-      "sha256": "7aac14c354ecae53985936c1c43d30c02c3eb0161b3f2dd611e4aa2f0a14aae3",
+      "sha256": "bbd24a1b208e12a19dd7e21485c02a600060b3515fbbbd317652a82fcd27452d",
       "models": [
         "PoolAssignment",
         "PooledExecution",
         "PoolNetwork",
-        "PoolStatus"
+        "PoolStatus",
+        "ReceiptProbe"
       ]
     },
     {
@@ -1195,7 +1203,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "da23e57e50dee19d2627671eead83f79dffb94740a5bc6debd3e479cb448f26b",
+      "sha256": "702b61e2287134f3173ca01aabda524ba84e768781dd4cfc0d0aba6a693118e5",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1206,7 +1214,8 @@
         "SolanaRetainedAttempt",
         "PoolNetwork",
         "JournalPeers",
-        "PoolStatus"
+        "PoolStatus",
+        "ReceiptProbe"
       ]
     },
     {
@@ -1361,7 +1370,8 @@
       "sha256": "78274f21cbbc49f78c664c6be7f5db5a902a73660ba6910133920d5cd163dbd7",
       "models": [
         "SolanaRecovery",
-        "Finality"
+        "Finality",
+        "ReceiptProbe"
       ]
     },
     {
@@ -1531,9 +1541,24 @@
     },
     {
       "path": "server/src/http/routes/pools/status_observations.rs",
-      "sha256": "9d281427bc33e263e28e3c5e29d07f56b0721f6c6ce99bfdd99939c95aa4babe",
+      "sha256": "249f76eb736733c24c14b44e3935796bceaa16690079cf3e0f981b6216f5f4db",
       "models": [
-        "PoolStatus"
+        "PoolStatus",
+        "ReceiptProbe"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/receipt_check.rs",
+      "sha256": "96cdfe5e6c0ff65e6c5365dfd5e75b6f5a4000d77a27f1e8cfc910dca8e1bba0",
+      "models": [
+        "ReceiptProbe"
+      ]
+    },
+    {
+      "path": "server/tests/receipt_probe/mod.rs",
+      "sha256": "aa11378dfcda6fc5191350440b635b905584ac6e287399a2d53280d450e27fde",
+      "models": [
+        "ReceiptProbe"
       ]
     }
   ],

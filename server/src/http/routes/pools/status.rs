@@ -46,6 +46,21 @@ pub struct PoolStatus {
     depth: Option<u64>,
 }
 
+impl PoolStatus {
+    pub(super) fn needs_check(&self, expected: &str) -> Result<bool, EngineError> {
+        if self.signature.as_deref() != Some(expected) {
+            return Err(invalid("Expected the original pooled Solana signature"));
+        }
+        match self.state {
+            State::Attempted => Ok(true),
+            State::Terminal => Ok(false),
+            State::Admitted | State::Quarantined => Err(invalid(
+                "Transaction is not eligible for a Solana receipt check",
+            )),
+        }
+    }
+}
+
 fn inconsistent() -> EngineError {
     EngineError::RecoveryRequired {
         message: "Inconsistent pool transaction evidence".into(),

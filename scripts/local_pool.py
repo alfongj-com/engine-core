@@ -391,7 +391,13 @@ def run(f, args):
         for family in f.families:
             identifier = f"{family}-0"
             f.submit(family, identifier, archived_signer=assignments[identifier])
-            require(f.status(identifier)["signerAddress"] == assignments[identifier], "Lost archived result")
+            archived_result = f.status(identifier)
+            require(archived_result["signerAddress"] == assignments[identifier], "Lost archived result")
+            if family == "solana":
+                url = f"{PREFIX}/transactions/{identifier}/reconcile-solana"
+                request = {"signature": archived_result["signature"]}
+                require(f.http.request(url, request, f.auth) == (200, {"result": archived_result}),
+                        "Operator check changed a retired payer's receipt")
         for path, body, admission, expected in archived:
             require(f.http.request(path, body, f.auth) == (202, admission),
                     "An archived outcome changed its assignment")

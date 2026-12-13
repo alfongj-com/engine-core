@@ -2344,5 +2344,125 @@
     "config": "UserOpReceipt_revert.cfg",
     "expected": "invariant:NoOldRevert",
     "kind": "witness"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_wrongPool.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_otherFamily.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_wrongSignature.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_badWire.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_closed.cfg",
+    "expected": "invariant:Authorized",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_unhealthy.cfg",
+    "expected": "invariant:Continuity",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_late.cfg",
+    "expected": "invariant:Continuity",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_broadcast.cfg",
+    "expected": "invariant:NoSend",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_rearm.cfg",
+    "expected": "invariant:NoSend",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_absent.cfg",
+    "expected": "invariant:ProofOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_provisional.cfg",
+    "expected": "invariant:ProofOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_mismatch.cfg",
+    "expected": "invariant:ProofOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_successOnly.cfg",
+    "expected": "invariant:Outcome",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_ignore.cfg",
+    "expected": "invariant:Halted",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_omit.cfg",
+    "expected": "invariant:NoOmission",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_erase.cfg",
+    "expected": "invariant:PriorWorker",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_spent.cfg",
+    "expected": "invariant:NoSpentSuccess",
+    "kind": "witness"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_first.cfg",
+    "expected": "invariant:NoPriorRevert",
+    "kind": "witness"
+  },
+  {
+    "module": "ReceiptProbe",
+    "config": "ReceiptProbe_race.cfg",
+    "expected": "invariant:NoMatchingRace",
+    "kind": "witness"
   }
 ]

@@ -78,6 +78,7 @@ impl EngineServer {
             .routes(routes!(crate::http::routes::pools::submit_evm))
             .routes(routes!(crate::http::routes::pools::submit_solana))
             .routes(routes!(crate::http::routes::pools::pool_status))
+            .routes(routes!(crate::http::routes::pools::reconcile_solana))
             .routes(routes!(crate::http::routes::contract_write::write_contract,))
             .routes(routes!(
                 crate::http::routes::contract_encode::encode_contract

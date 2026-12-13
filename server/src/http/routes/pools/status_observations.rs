@@ -278,6 +278,21 @@ async fn projected_replies() {
             row.expected(n),
             "{row:?}"
         );
+        let candidate = load(&journal, pool, &format!("invoice-{n}")).await.unwrap();
+        if let Some(current) = candidate {
+            let actual = current
+                .needs_check(&Signature::from([n + 1; 64]).to_string())
+                .ok();
+            let eligible = match (row.family.as_str(), row.answer.as_str(), row.wire) {
+                ("solana", "attempted", 1) => Some(true),
+                ("solana", "terminal", 1) => Some(false),
+                _ => None,
+            };
+            assert_eq!(actual, eligible, "{row:?}");
+            assert!(current.needs_check("wrong").is_err());
+        } else {
+            assert_eq!(row.answer, "missing");
+        }
         for denied in [
             &[][..],
             &[(HEADER, "wrong")],

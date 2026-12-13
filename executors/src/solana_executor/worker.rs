@@ -58,6 +58,9 @@ const MAX_RECONCILIATION_CHECKS: u32 = 500;
 const RECOVERY_PARK_DELAY: Duration = Duration::from_secs(3600);
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(90); // shorter than the 120s storage lock
 
+#[path = "receipt_check.rs"]
+mod receipt_check;
+
 type CheckedClaim = Action<Arc<RecoveryJournal>, String, SolanaTransactionAttempt>;
 
 // ========== JOB DATA ==========
@@ -1422,27 +1425,7 @@ impl SolanaExecutorJobHandler {
             .map_err(crate::recovery::from_journal_error)
             .map_err(Self::recovery_nack)?
             .ok_or_else(invalid)?;
-        let mut attempt: SolanaTransactionAttempt = serde_json::from_value(
-            retained
-                .payload
-                .get("attempt")
-                .cloned()
-                .ok_or_else(invalid)?,
-        )
-        .map_err(|_| invalid())?;
-        if retained.replay_key != binding
-            || binding
-                != format!(
-                    "solana:{}:{}",
-                    job_data.transaction.execution_options.chain_id.as_str(),
-                    attempt.signature
-                )
-            || Self::durable_attempt_payload(job_data, &attempt) != retained.payload
-            || retained.recovery_broadcasts > MAX_BROADCASTS_PER_ATTEMPT
-        {
-            return Err(invalid());
-        }
-        Self::validated_attempt_wire(job_data, &attempt)?;
+        let mut attempt = Self::checked_retained_attempt(job_data, binding, &retained)?;
         // Redis counters cannot establish how much of the original allowance was
         // spent. Restored sends use the separate cumulative journal allowance.
         attempt.restored_from_journal = true;

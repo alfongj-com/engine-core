@@ -165,6 +165,27 @@ fn retained(conn: &Connection, id: &str, expected_payload: &Value) -> Result<Opt
 }
 
 impl RecoveryJournal {
+    /// Read-only inspection of one retained wire for an operator-requested
+    /// receipt check. A missing Redis projection must not activate recovery
+    /// mode, authorize a broadcast or replenish any budget here.
+    pub async fn solana_attempt_for_observation(
+        self: &Arc<Self>,
+        id: &str,
+        expected_payload: &Value,
+    ) -> Result<Option<RetainedSolanaAttempt>> {
+        identity("solana", id)?;
+        let (id, payload) = (id.to_owned(), expected_payload.clone());
+        self.run_owned(move |journal| async move {
+            let _guard = journal.serial_guard("solana_observation").await;
+            journal.healthy_locked().await?;
+            let result = journal
+                .db(move |conn| Ok(retained(conn, &id, &payload)?.map(|r| r.public)))
+                .await;
+            journal.storage_result(result).await
+        })
+        .await
+    }
+
     /// Validate retained intent and activate permanent recovery mode before
     /// rebuilding Redis. The normal send path cannot bypass its durable budget.
     pub async fn prepare_solana_restore(

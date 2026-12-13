@@ -50,6 +50,42 @@ checks five provisional reports followed by a finalized receipt. The
 scheduled delay is a request to the queue. Actual wake time and provider
 behavior remain outside the proof.
 
+## Operator receipt checks
+
+[ReceiptProbe](tla/ReceiptProbe.tla) explores one request to check a pooled
+Solana receipt, a concurrent terminal write and loss of continuity. It
+distinguishes an exhausted polling allowance from a quarantined admission.
+Only a live, bound Solana intent in the named pool is eligible for an RPC.
+The request must name its exact signature. An already settled request
+returns its original status.
+
+The [handler](../server/src/http/routes/pools.rs) authenticates the operator
+and checks the [public status](pools.md#poolstatus). The [executor](../executors/src/solana_executor/receipt_check.rs)
+checks the captured ID, payer and binding. It loads the retained wire via a
+[non-authorizing journal read](../core/src/recovery/solana_projection.rs),
+uses the restoration path's signature and message checks and calls the
+ordinary worker's receipt verifier. Only the existing terminal transition
+can write an outcome. The request does not invoke the send path or change
+queue counters. Only the queue owner can clean up its projection.
+
+The model checks eligibility, continuity, no new sends or credit resets,
+preservation of the first witness and a durable halt on contradiction. The
+fault configurations weaken each obligation. Three witnesses require a
+spent attempt to settle, a racing revert to survive a conflicting result
+and matching observations to coexist.
+
+The [HTTP test](../server/tests/receipt_probe/mod.rs) exercises those races
+with a real journal, Redis and a loopback RPC. It uses locally signed
+transactions, checks the RPC method, identity and commitment, and inspects
+an exhausted Redis attempt after each observation. It holds four provider
+responses, disconnects a client, checks that a fifth request fails fast
+and releases the responses to verify that the abandoned check completes.
+Timeout and cancellation behavior are integration test obligations. The [status replay](pools.md#replay-the-status-api)
+also checks eligibility for each projected public reply. The model abstracts
+authentication, signature verification, parsing and the journal protocol.
+It assumes trustworthy finality evidence and permits a worker to settle
+between checks. It makes no guarantee of eventual receipt availability.
+
 ## Resolve a claim
 
 The worker checks the queue ID, then acquires the processing lock and
