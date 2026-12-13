@@ -25,6 +25,35 @@ Queue and storage leases are distinct. A worker can lose its queue lease while s
 
 Successful send acknowledgments and lost/error responses are collapsed into the same unknown execution state because all those paths require later reconciliation. The network may never execute a dispatched transaction, or may execute it later, including after Engine crashes. `Crash` removes volatile worker state while preserving Redis and chain state.
 
+## Resolve a claim
+
+The worker checks the queue ID, then acquires the processing lock and
+captures the Redis attempt together. A fresh journal check after takeover
+can see a binding made by an earlier owner. Before the first RPC, the
+server requires a matching, non-quarantined admission. An absent row or a
+changed request grants no action.
+
+| Journal | Redis | Action |
+| --- | --- | --- |
+| Live, unbound | Empty | Prepare an initial attempt |
+| Terminal, unbound | Empty | Return the durable preparation refusal |
+| Live or terminal, unbound | Present | Park and retain the conflicting record |
+| Live or terminal, bound | Empty | Restore and validate the journal wire |
+| Live or terminal, bound | Same network and signature | Reconcile the captured attempt |
+| Live or terminal, bound | Different identity | Park and retain the conflicting record |
+
+The [Rust proof](rust/src/lib.rs) imports the production [decision](../executors/src/solana_executor/claim.rs).
+It checks which cases permit preparation, when a conflict must park, and
+which exact key, attempt, owner and terminal bit each action carries.
+Symbolic labels stand for these identities. The proof assumes correct
+serialization and key extraction. It separately checks embedded operation
+without an installed journal. The server always installs its journal.
+
+[Worker tests](../executors/src/solana_executor/recovery_tests.rs) use SQLite
+and Redis to check missing and changed admissions, substitutions and recovery.
+The selected action grants no network permission. The worker still needs
+the journal's broadcast decision and a live lock for each dispatch.
+
 ## Invariants
 
 | Invariant | Property checked |

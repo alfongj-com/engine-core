@@ -1,3 +1,4 @@
+use super::claim::{self, Action};
 use base64::Engine;
 use engine_core::{
     credentials::SigningCredential,
@@ -56,6 +57,8 @@ const MAX_RECONCILIATION_CHECKS: u32 = 500;
 const MAX_BROADCASTS_PER_ATTEMPT: u32 = 20;
 const RECOVERY_PARK_DELAY: Duration = Duration::from_secs(3600);
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(90); // shorter than the 120s storage lock
+
+type CheckedClaim = Action<Arc<RecoveryJournal>, String, SolanaTransactionAttempt>;
 
 // ========== JOB DATA ==========
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -306,23 +309,6 @@ impl DurableExecution for SolanaExecutorJobHandler {
                     }
                     .nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last));
                 }
-                if let Some(journal) = engine_core::recovery::global() {
-                    let payload = serde_json::to_value(data).map_err(|_| {
-                        SolanaExecutorError::InternalError {
-                            message: "Cannot encode reconciliation payload".into(),
-                        }
-                        .nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last)
-                    })?;
-                    crate::finality::validate_reconciliation_payload(
-                        &journal,
-                        "solana",
-                        transaction_id,
-                        &payload,
-                    )
-                    .await
-                    .map_err(Self::recovery_nack)?;
-                }
-
                 let (lock, attempt) = self
                     .storage
                     .claim_attempt(transaction_id, job.queue_lease())
@@ -338,6 +324,7 @@ impl DurableExecution for SolanaExecutorJobHandler {
                     })?;
 
                 let result = tokio::time::timeout(PROCESS_TIMEOUT, async {
+                    let action = Self::check_claim(data, attempt).await?;
                     let rpc_client = self
                         .rpc_cache
                         .get_verified(data.transaction.execution_options.chain_id)
@@ -346,7 +333,7 @@ impl DurableExecution for SolanaExecutorJobHandler {
                             SolanaExecutorError::RpcError { inner_error }
                                 .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last)
                         })?;
-                    self.execute_claim(&rpc_client, data, &lock, job.job.attempts, attempt)
+                    self.execute_claim(&rpc_client, data, &lock, job.job.attempts, action)
                         .await
                 })
                 .await
@@ -658,6 +645,43 @@ impl SolanaExecutorJobHandler {
         }
     }
 
+    /// Validate the queue payload once, after acquiring its exact processing
+    /// lock. A takeover may have bound a signature while this job waited.
+    /// The subsequent broadcast and terminal writes check authority again.
+    async fn check_claim(
+        data: &SolanaExecutorJobData,
+        attempt: Option<SolanaTransactionAttempt>,
+    ) -> JobResult<CheckedClaim, SolanaExecutorError> {
+        let admission = if let Some(journal) = engine_core::recovery::global() {
+            let payload = serde_json::to_value(data).map_err(|_| {
+                SolanaExecutorError::InternalError {
+                    message: "Cannot encode reconciliation payload".into(),
+                }
+                .nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last)
+            })?;
+            let row = crate::finality::validate_reconciliation_payload(
+                &journal,
+                "solana",
+                &data.transaction_id,
+                &payload,
+            )
+            .await
+            .map_err(Self::recovery_nack)?;
+            Some(claim::Admission {
+                journal,
+                key: row.replay_key,
+                terminal: row.state == AdmissionState::Terminal,
+            })
+        } else {
+            None
+        };
+        claim::resolve(admission, attempt, |stored| {
+            format!("solana:{}:{}", data.transaction.execution_options.chain_id.as_str(), stored.signature)
+        }).ok_or_else(|| SolanaExecutorError::InternalError {
+            message: "Redis attempt conflicts with the durable signature reservation. Reconcile before execution".into(),
+        }.nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last))
+    }
+
     /// Reconcile durable signed bytes before considering a new signature. A receipt
     /// cache miss or elapsed wall time never permits rebuilding a transaction.
     async fn execute_claim(
@@ -666,10 +690,8 @@ impl SolanaExecutorJobHandler {
         job_data: &SolanaExecutorJobData,
         lock: &TransactionLock,
         job_attempt_number: u32,
-        mut stored_attempt: Option<SolanaTransactionAttempt>,
+        action: CheckedClaim,
     ) -> JobResult<SolanaExecutorResult, SolanaExecutorError> {
-        let transaction_id = &job_data.transaction_id;
-        let chain_id_str = &job_data.transaction.execution_options.chain_id;
         // Caller-provided hashes can be newer than the finalized bank. Admission
         // and preflight must see those hashes without lowering durable settlement:
         // reconcile_status always requires finalized status and a matching receipt.
@@ -677,89 +699,59 @@ impl SolanaExecutorJobHandler {
             SolanaTransactionInput::Serialized(_) => CommitmentConfig::processed(),
             SolanaTransactionInput::Instructions(_) => CommitmentConfig::finalized(),
         };
-        // The claim captured the wire under this exact lock. Re-read the
-        // journal after takeover: another owner may have bound a signature
-        // between initial payload validation and acquiring this lock.
-        let mut journal_terminal = false;
-        if let Some(journal) = engine_core::recovery::global() {
-            let admission = journal
-                .admission("solana", transaction_id)
-                .await
-                .map_err(crate::recovery::from_journal_error)
-                .map_err(Self::recovery_nack)?;
-            let Some(admission) = admission else {
-                return Err(Self::recovery_nack(crate::recovery::error(
-                    "Missing durable admission",
-                )));
-            };
-            if admission.state == AdmissionState::Quarantined {
-                return Err(Self::recovery_nack(crate::recovery::error(
-                    "Transaction quarantined",
-                )));
+        let (attempt, terminal) = match action {
+            Action::Reconcile { attempt, terminal } => (attempt, terminal),
+            Action::Restore {
+                journal,
+                key,
+                terminal,
+            } => (
+                self.restore_retained_attempt(&journal, job_data, &key, lock)
+                    .await?,
+                terminal,
+            ),
+            Action::Rejected(journal) => {
+                // A durable refusal can outlive the Redis job.
+                return self
+                    .preparation_result(&journal, job_data, lock, None)
+                    .await;
             }
-            journal_terminal = admission.state == AdmissionState::Terminal;
-            if admission.replay_key.is_none() {
-                if stored_attempt.is_some() {
-                    return Err(SolanaExecutorError::InternalError {
-                        message: "Redis contains an attempt without a durable signature reservation; reconcile it before signing or broadcasting".into(),
-                    }.nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last));
-                }
-                if journal_terminal {
-                    // Crash after the durable refusal and before Redis cleanup.
-                    // Never construct or sign a new wire, even after queue loss.
-                    return self
-                        .preparation_result(&journal, job_data, lock, None)
-                        .await;
-                }
-            } else if let Some(binding) = admission.replay_key {
-                if stored_attempt.is_none() {
-                    stored_attempt = Some(
-                        self.restore_retained_attempt(&journal, job_data, &binding, lock)
-                            .await?,
-                    );
-                }
-                let matches = stored_attempt.as_ref().is_some_and(|attempt| {
-                    binding == format!("solana:{}:{}", chain_id_str.as_str(), attempt.signature)
-                });
-                if !matches {
-                    return Err(SolanaExecutorError::InternalError {
-                            message: "Durable signature binding exists but Redis attempt is missing or changed; restore and reconcile before signing".into(),
-                        }.nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last));
-                }
-            }
-        }
-
-        if let Some(attempt) = stored_attempt {
-            return self
-                .reconcile_existing_attempt(
-                    rpc_client,
-                    job_data,
-                    attempt,
-                    lock,
-                    submission_commitment,
-                    journal_terminal,
-                )
-                .await;
-        }
-        let result = if job_attempt_number > MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION {
-            Err(SolanaExecutorError::MaxRetriesExceeded {
-                max_retries: MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION,
-            }
-            .fail())
-        } else {
-            self.build_and_submit_first_attempt(rpc_client, job_data, lock, submission_commitment)
-                .await
-        };
-        match result {
-            Err(JobError::Fail(error)) if error.is_preparation_failure() => {
-                let Some(journal) = engine_core::recovery::global() else {
-                    return Err(error.fail());
-                };
-                self.preparation_result(&journal, job_data, lock, Some(error))
+            Action::Prepare(journal) => {
+                let result = if job_attempt_number > MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION {
+                    Err(SolanaExecutorError::MaxRetriesExceeded {
+                        max_retries: MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION,
+                    }
+                    .fail())
+                } else {
+                    self.build_and_submit_first_attempt(
+                        rpc_client,
+                        job_data,
+                        lock,
+                        submission_commitment,
+                    )
                     .await
+                };
+                return match result {
+                    Err(JobError::Fail(error)) if error.is_preparation_failure() => {
+                        let Some(journal) = journal else {
+                            return Err(error.fail());
+                        };
+                        self.preparation_result(&journal, job_data, lock, Some(error))
+                            .await
+                    }
+                    other => other,
+                };
             }
-            other => other,
-        }
+        };
+        self.reconcile_existing_attempt(
+            rpc_client,
+            job_data,
+            attempt,
+            lock,
+            submission_commitment,
+            terminal,
+        )
+        .await
     }
 
     /// Redis failure status and webhooks are projections of the first durable

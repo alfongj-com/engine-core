@@ -11,7 +11,7 @@ scheduler are outside the model.
 The model has one reusable job ID, up to two admissions, two lease issuances,
 two concurrent completion callers, two physical Redis sessions, and two
 completion invocations. Callers can finish an old borrowed job or duplicate a
-completion. The client pipelines `WATCH` and `EXISTS` in one round trip, on one
+completion. For watched completions the client pipelines `WATCH` and `EXISTS` in one round trip, on one
 exclusive connection. It requires both replies before issuing `MULTI/EXEC`.
 The model retains distinct commands. Expiry, competing completion or connection
 abandonment may interleave between them. Success,
@@ -21,6 +21,33 @@ step.
 
 There is **no lease-renewal operation in current twmq**. Expiry and reborrow
 create a fresh lease key; this model makes no claim about a future renewal API.
+
+## Single-queue retries
+
+On a retry, the worker runs the Rust hook once per completion call. The
+[retry script](../twmq/src/requeue.rs) checks the per-borrow lease key,
+active membership and the current token. It validates the destination and
+diagnostic types before consuming the lease, removing the active entry,
+trimming the diagnostic list and selecting one destination. A missing lease
+leaves the job alone, including when another worker has borrowed it again.
+
+- With no queued hook commands, `DirectRetry` covers a single script call.
+  The deletion invalidates competing watches. A missing reply permits both
+  outcomes in the model, a committed transition or no transition.
+- With hook writes, `ExecCommit` covers the commands and an inline `EVAL`
+  in one watched transaction. A script-cache flush cannot turn that command
+  into a cache miss after the hook has run. Multilane queues keep the watched
+  pipeline for all completions. Only Redis commands queued by the hook are
+  fenced. External hook effects have no such guarantee.
+
+The execution timer includes direct calls. Their lack of a separate
+connection checkout and `WATCH` is expected. [Redis tests](../twmq/src/requeue_tests.rs)
+cover order, fractional and whole-second delays, duplicate calls, expired
+and changed owners, diagnostic retention, a competing watched write and
+malformed keys. They compare Redis values before and after rejected direct
+calls. The model assumes a trusted Redis primary and a private queue
+namespace. An out-of-memory error or a hook that corrupts queue keys can
+still leave partial writes. See [assumptions](#assumptions-and-reductions).
 
 ## QueueDeadline
 
@@ -62,14 +89,15 @@ end-to-end latency remain outside the proofs.
 
 | Model action | Implementation and atomic boundary |
 | --- | --- |
-| `Push` | [Queue::push](../twmq/src/lib.rs#L245), [push_to_lane](../twmq/src/multilane.rs#L150): Lua dedup check, data/meta writes, index insertion. A duplicate admission stutters. |
-| `Poll` | [pop_batch_jobs](../twmq/src/lib.rs#L601): one Lua step for lease cleanup → cancellation → due delays → borrow. The model preserves this order without allowing an intervening action. [Multilane](../twmq/src/multilane.rs#L559) cleans the relevant lane before settling cancellation. |
+| `Push` | [Queue::push](../twmq/src/lib.rs#L653), [push_to_lane](../twmq/src/multilane.rs#L621): Lua dedup check, data/meta writes, index insertion. A duplicate admission stutters. |
+| `Poll` | [pop_batch_jobs](../twmq/src/lib.rs#L940): one Lua step for lease cleanup → cancellation → due delays → borrow. The model preserves this order without allowing an intervening action. [Multilane](../twmq/src/multilane.rs#L954) cleans the relevant lane before settling cancellation. |
 | `Expire` | Redis TTL expiration removes the lease key and invalidates sessions watching it. No wall-clock duration is modeled. |
-| `Cancel` | [cancel_job](../twmq/src/lib.rs#L407), [Multilane cancellation](../twmq/src/multilane.rs#L362): immediate pending/delayed removal or an ID-keyed deferred cancellation. |
-| `Begin`, `Watch`, `Read` | [TransactionConnections](../twmq/src/transaction.rs#L22): exclusive checkout, then `WATCH lease_key`, then `EXISTS`. Missing lease triggers `UNWATCH` and clean return. |
-| `ExecCommit`, `ExecAbort` | [commit_if_leased](../twmq/src/transaction.rs#L39): `Some` commits the hook+queue pipeline; nil executes no commands and retries. Ack/fail/nack writes come from [completion](../twmq/src/lib.rs#L1273). |
+| `Cancel` | [cancel_job](../twmq/src/lib.rs#L760), [Multilane cancellation](../twmq/src/multilane.rs#L773): immediate pending/delayed removal or an ID-keyed deferred cancellation. |
+| `Begin`, `Watch`, `Read` | [TransactionConnections](../twmq/src/transaction.rs#L20): exclusive checkout, then `WATCH lease_key`, then `EXISTS`. Missing lease triggers `UNWATCH` and clean return. |
+| `ExecCommit`, `ExecAbort` | [commit_if_leased](../twmq/src/transaction.rs#L75): `Some` commits the hook+queue pipeline; nil executes no commands and retries. Ack/fail/nack writes come from [completion](../twmq/src/lib.rs#L1302). |
+| `DirectRetry` | [commit_retry](../twmq/src/requeue.rs) checks and consumes the lease and routes the job in one script. |
 | `DropConnection` | The checked-out connection is dropped on error/cancelled future instead of returning abandoned `WATCH` state to the pool. |
-| `Prune` | [success](../twmq/src/lib.rs#L980) and [failure](../twmq/src/lib.rs#L1179) Lua pruning: trim the selected terminal list, then delete records only if the ID is absent from live indexes and both retained terminal lists. Final record deletion also clears deferred cancellation. |
+| `Prune` | [success](../twmq/src/lib.rs#L1233) and [failure](../twmq/src/lib.rs#L1290) Lua pruning: trim the selected terminal list, then delete records only if the ID is absent from live indexes and both retained terminal lists. Final record deletion also clears deferred cancellation. |
 
 The model's `generation` and logical lease issuance numbers are **ghost state**
 for checking histories. Redis stores no generation number for cancellation or
@@ -97,7 +125,7 @@ or configuration changes for this scheduling fix.
 
 The [diagnostic helper](../twmq/src/diagnostics.rs) keeps the newest 100 records
 and bounds each newly serialized record to 16 KiB. All six single/multilane
-completion sites append and trim inside the existing lease-fenced transaction.
+completion sites append and trim under the same lease check as the queue update.
 Attempt metadata, retry/backoff inputs, queue operations and expiry are unchanged;
 no protocol decision reads the diagnostic list length. Oversized records retain
 key presence through an explicit omission envelope, including for the Solana
@@ -151,6 +179,11 @@ lease, and call budgets. This does not suppress invariant checking.
 | `QueueLease_reuse.cfg` | Pass; two admissions, one caller/session, cancellation and pruning. |
 | `QueueLease_combined.cfg` | Pass; reuse, cancellation and pruning with concurrent callers/sessions. |
 | `QueueLease_permanent.cfg` | Pass; dedup persists until pruning, then ID reuse is permitted. |
+| `QueueLease_retry_race.cfg` | Witness a direct retry invalidating a competing watch. |
+| `QueueLease_retry_delay.cfg` | Witness delayed reentry through the direct path. |
+| `QueueLease_retry_expiry.cfg` | A direct retry ignores expiry and violates `FencedEffects`. |
+| `QueueLease_retry_watch.cfg` | Skipping invalidation lets an old watched write violate `FencedEffects`. |
+| `QueueLease_retry_both.cfg` | A retry enters two indexes and violates `ExclusiveLiveIndex`. |
 | `QueueLease_stale_owner_bug.cfg` | `FencedEffects` fails: omit WATCH → read live lease → expire → stale EXEC writes. |
 | `QueueLease_shared_session_bug.cfg` | `FencedEffects` fails: another caller clears connection-scoped WATCH before stale EXEC. The config checks the resulting stale effect, not just the intentionally violated ownership rule. |
 | `QueueLease_exec_abort_bug.cfg` | `NoFalseCommit` fails: expiry after EXISTS → nil EXEC treated as committed. |
@@ -185,7 +218,7 @@ a syntax error, timeout, or arbitrary nonzero exit is not an expected failure.
    on a Lua runtime error or an EXEC command error; that behavior is excluded
    from the atomic successful-transition model. The actual error path returns
    without replaying a partially executed pipeline. Its separate regression is
-   [completion_error_does_not_replay_partially_executed_commands](../twmq/src/lease_tests.rs#L321).
+   [completion_error_does_not_replay_partially_executed_commands](../twmq/src/lease_tests.rs#L412).
 2. **Storage continuity.** No eviction, flushed keys, restore to older data,
    failed persistence, replication rollback, or administrative dedup removal.
    Expiry of the lease itself is included. Safety under Redis data loss is not
@@ -222,15 +255,15 @@ afterwards, covering success **and** failed terminal history, delayed reuse,
 actual eligible record deletion, active ownership, expired-lease recovery,
 delayed nacks, cancellation, and late acknowledgements:
 
-- [Queue pruning](../twmq/src/lease_tests.rs#L70) and [Multilane pruning](../twmq/src/multilane_lease_tests.rs#L26).
-- [Queue cancellation after reuse](../twmq/src/lease_tests.rs#L141) and [Multilane cancellation after reuse](../twmq/src/multilane_lease_tests.rs#L99).
-- [Queue same-kind history](../twmq/src/lease_tests.rs#L633) and [cross-kind history](../twmq/src/lease_tests.rs#L640), plus [Multilane same-kind](../twmq/src/multilane_lease_tests.rs#L515) and [cross-kind](../twmq/src/multilane_lease_tests.rs#L522), preserve the newest shared record until the final terminal reference disappears.
-- [Queue zero retention](../twmq/src/lease_tests.rs#L647) and [Multilane zero retention](../twmq/src/multilane_lease_tests.rs#L529) remove the index and records; `LTRIM 0 -1` would incorrectly keep the whole list.
-- [Queue final-prune cancellation](../twmq/src/lease_tests.rs#L689) and [Multilane final-prune cancellation](../twmq/src/multilane_lease_tests.rs#L571) check that pruning cannot leave a cancellation that recreates an orphan record or persists forever.
+- [Queue pruning](../twmq/src/lease_tests.rs#L161) and [Multilane pruning](../twmq/src/multilane_lease_tests.rs#L26).
+- [Queue cancellation after reuse](../twmq/src/lease_tests.rs#L232) and [Multilane cancellation after reuse](../twmq/src/multilane_lease_tests.rs#L99).
+- [Queue same-kind history](../twmq/src/lease_tests.rs#L726) and [cross-kind history](../twmq/src/lease_tests.rs#L733), plus [Multilane same-kind](../twmq/src/multilane_lease_tests.rs#L515) and [cross-kind](../twmq/src/multilane_lease_tests.rs#L522), preserve the newest shared record until the final terminal reference disappears.
+- [Queue zero retention](../twmq/src/lease_tests.rs#L740) and [Multilane zero retention](../twmq/src/multilane_lease_tests.rs#L529) remove the index and records; `LTRIM 0 -1` would incorrectly keep the whole list.
+- [Queue final-prune cancellation](../twmq/src/lease_tests.rs#L782) and [Multilane final-prune cancellation](../twmq/src/multilane_lease_tests.rs#L571) check that pruning cannot leave a cancellation that recreates an orphan record or persists forever.
 
-Existing regressions check [stale completion](../twmq/src/lease_tests.rs#L230),
-[competing acknowledgements](../twmq/src/lease_tests.rs#L273),
-[cancellation after expiry](../twmq/src/lease_tests.rs#L204), and
+Existing regressions check [stale completion](../twmq/src/lease_tests.rs#L321),
+[competing acknowledgements](../twmq/src/lease_tests.rs#L364),
+[cancellation after expiry](../twmq/src/lease_tests.rs#L295), and
 [lease generation reuse](../twmq/src/multilane_lease_tests.rs#L189).
 
 ```sh

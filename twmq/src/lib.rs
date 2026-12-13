@@ -7,6 +7,7 @@ pub mod job;
 pub mod metrics;
 pub mod multilane;
 pub mod queue;
+mod requeue;
 pub mod shutdown;
 mod transaction;
 
@@ -1240,68 +1241,6 @@ impl<H: DurableExecution> Queue<H> {
         .await
     }
 
-    fn add_nack_operations(
-        &self,
-        job: &BorrowedJob<H::JobData>,
-        lease_key: &str,
-        meta_key: &str,
-        error: &H::ErrorData,
-        delay: Option<Duration>,
-        position: RequeuePosition,
-        pipeline: &mut Pipeline,
-    ) -> Result<(), TwmqError> {
-        let sampled = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let now = sampled.as_secs();
-        let keys = self.keys();
-
-        // Delete the lease key to consume it
-        pipeline.del(lease_key);
-
-        // Remove from active and clear lease token
-        pipeline
-            .hdel(&keys.active_hash, &job.job.id)
-            .hdel(meta_key, "lease_token");
-
-        let error_record = JobErrorRecord {
-            attempt: job.job.attempts,
-            error,
-            details: JobErrorType::nack(delay, position),
-            created_at: now,
-        };
-
-        let error_json = crate::diagnostics::encode_record(&error_record)?;
-        crate::diagnostics::append_record(
-            pipeline,
-            &self.job_errors_list_name(&job.job.id),
-            error_json,
-        );
-
-        // Add to proper queue based on delay and position
-        if let Some(delay_duration) = delay {
-            let delay_until = deadline::score(deadline::nack_millis(sampled, delay_duration));
-
-            pipeline
-                .hset(meta_key, "reentry_position", position.as_str())
-                .zadd(&keys.delayed_zset, &job.job.id, delay_until);
-        } else {
-            match position {
-                RequeuePosition::First => {
-                    pipeline.lpush(&keys.pending_list, &job.job.id);
-                }
-                RequeuePosition::Last => {
-                    pipeline.rpush(&keys.pending_list, &job.job.id);
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn post_nack_completion(&self) -> Result<(), TwmqError> {
-        // No pruning needed for nack
-        Ok(())
-    }
-
     fn add_fail_operations(
         &self,
         job: &BorrowedJob<H::JobData>,
@@ -1398,15 +1337,16 @@ impl<H: DurableExecution> Queue<H> {
                 self.handler
                     .on_nack(job, nack_hook_data, &mut tx_context)
                     .await;
-                self.add_nack_operations(
-                    job,
-                    &lease_key,
-                    &meta_key,
-                    error,
-                    *delay,
-                    *position,
-                    &mut hook_pipeline,
-                )?;
+                return self
+                    .commit_retry(
+                        job,
+                        (&lease_key, &meta_key),
+                        error,
+                        *delay,
+                        *position,
+                        hook_pipeline,
+                    )
+                    .await;
             }
             Err(JobError::Fail(error)) => {
                 let fail_hook_data = FailHookData { error };
@@ -1422,10 +1362,10 @@ impl<H: DurableExecution> Queue<H> {
             .commit_if_leased(QueueType::Single, &lease_key, hook_pipeline)
             .await?
         {
-            match &result {
-                Ok(_) => self.post_success_completion().await?,
-                Err(JobError::Nack { .. }) => self.post_nack_completion().await?,
-                Err(JobError::Fail(_)) => self.post_fail_completion().await?,
+            if result.is_ok() {
+                self.post_success_completion().await?;
+            } else {
+                self.post_fail_completion().await?;
             }
         }
         Ok(())

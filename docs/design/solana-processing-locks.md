@@ -21,6 +21,14 @@ queue claim the same script reads the attempt and removes its legacy TTL.
 The job ID must equal the transaction ID. The Rust storage methods reject
 locks belonging to any other transaction or namespace.
 
+After the claim, Engine checks journal continuity and reads the admission
+once. It compares the full payload, quarantine state and signature binding
+before choosing an action or obtaining an RPC client. A missing or changed
+admission parks the job without spending a reconciliation check. The earlier
+claim can only protect a retained attempt from expiry and acquire a temporary
+processing lock. [The decision table](../../formal/solana.md#resolve-a-claim)
+distinguishes an empty projection from missing authority.
+
 Attempt reads, writes and the final pre-RPC ownership check require the exact
 processing-lock value and a live queue lease. A stale worker cannot update the
 replacement's attempt or remove its lock. Release remains compare-and-delete.

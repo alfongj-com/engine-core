@@ -210,6 +210,36 @@
     "kind": "fault"
   },
   {
+    "module": "QueueLease",
+    "config": "QueueLease_retry_expiry.cfg",
+    "expected": "invariant:FencedEffects",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueLease",
+    "config": "QueueLease_retry_watch.cfg",
+    "expected": "invariant:FencedEffects",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueLease",
+    "config": "QueueLease_retry_both.cfg",
+    "expected": "invariant:ExclusiveLiveIndex",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueLease",
+    "config": "QueueLease_retry_delay.cfg",
+    "expected": "invariant:NoDirectDelay",
+    "kind": "witness"
+  },
+  {
+    "module": "QueueLease",
+    "config": "QueueLease_retry_race.cfg",
+    "expected": "invariant:NoDirectRace",
+    "kind": "witness"
+  },
+  {
     "module": "Finality",
     "config": "Finality.cfg",
     "expected": "pass",

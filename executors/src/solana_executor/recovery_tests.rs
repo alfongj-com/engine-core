@@ -38,7 +38,8 @@ impl SolanaExecutorJobHandler {
             .get_attempt(id, lock)
             .await
             .map_err(|e| self.handle_redis_error(e, id))?;
-        self.execute_claim(rpc_client, job_data, lock, attempt_number, stored)
+        let action = Self::check_claim(job_data, stored).await?;
+        self.execute_claim(rpc_client, job_data, lock, attempt_number, action)
             .await
     }
 }
@@ -1533,6 +1534,29 @@ async fn terminal_journal_resumes_cleanup_and_missing_projection_never_signs() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+/// The queue claim may have acquired a temporary processing lock. It must
+/// release it without consulting a provider, signing or advancing any counter.
+async fn assert_claim_parked(f: &Fixture, job: &BorrowedJob<SolanaExecutorJobData>) {
+    let mut redis = f.redis.clone();
+    let attempt = f.handler.storage.attempt_key("intent");
+    let lock = format!("{}:solana_tx_lock:intent", f.namespace);
+    let before: Option<String> = redis.get(&attempt).await.unwrap();
+    assert!(matches!(
+        f.handler.process(job).await,
+        Err(JobError::Nack {
+            delay: Some(RECOVERY_PARK_DELAY),
+            position: RequeuePosition::Last,
+            ..
+        })
+    ));
+    assert!(f.handler.rpc_cache.is_empty());
+    assert!(!redis.exists::<_, bool>(&lock).await.unwrap());
+    assert_eq!(
+        redis.get::<_, Option<String>>(&attempt).await.unwrap(),
+        before
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn sql_attempt_precedes_redis_and_unbound_substitution_never_broadcasts() {
@@ -1562,6 +1586,16 @@ async fn sql_attempt_precedes_redis_and_unbound_substitution_never_broadcasts() 
     let journal = RecoveryJournal::open(&path, &url, Some(namespace.clone()))
         .await
         .unwrap();
+    recovery::install(journal.clone()).unwrap();
+    // The absence of a durable admission cannot enable the embedded path.
+    assert_claim_parked(&f, &f.job()).await;
+    assert!(
+        journal
+            .admission("solana", "intent")
+            .await
+            .unwrap()
+            .is_none()
+    );
     let payload = serde_json::to_value(&f.data).unwrap();
     journal
         .reserve_admission(
@@ -1572,8 +1606,18 @@ async fn sql_attempt_precedes_redis_and_unbound_substitution_never_broadcasts() 
         )
         .await
         .unwrap();
-    recovery::install(journal.clone()).unwrap();
-    let lock = f.seed().await; // simulate a valid signed wire injected before durable assignment
+    let mut changed = f.job();
+    changed
+        .job
+        .data
+        .transaction
+        .execution_options
+        .compute_unit_limit = Some(50_000);
+    assert_claim_parked(&f, &changed).await;
+    // The owner must not adopt a valid wire that appeared only in Redis.
+    f.seed().await.release().await.unwrap();
+    assert_claim_parked(&f, &f.job()).await;
+    let lock = f.handler.storage.try_acquire_lock("intent").await.unwrap();
     let (rpc, seen, server) = rpc(vec![
         Reply {
             method: "getSignatureStatuses",

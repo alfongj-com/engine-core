@@ -13,6 +13,8 @@ mod nonce;
 mod policy;
 #[path = "../../../core/src/pools/routing.rs"]
 mod routing;
+#[path = "../../../executors/src/solana_executor/claim.rs"]
+mod solana_claim;
 #[path = "../../../executors/src/solana_executor/finality.rs"]
 mod solana_finality;
 mod state_table;
@@ -93,6 +95,54 @@ fn wide_reference(value: u128, multiplier: u32, cap: Option<u128>) -> u128 {
     let lower = ((upper % 100) << 64) | (product_low & mask);
     let quotient = (quotient_high << 64) | (lower / 100);
     quotient.min(cap.unwrap_or(u128::MAX))
+}
+
+/// Symbolic labels stand for the journal, the network-scoped signature and
+/// the rest of an attempt. Check the exact payload of every returned action.
+fn check_claim(journal: Option<u8>, terminal: bool, key: Option<u64>, attempt: Option<(u64, u8)>) {
+    use solana_claim::{Action::*, Admission};
+    let source = journal.map(|journal| Admission {
+        journal,
+        key,
+        terminal,
+    });
+    let result = solana_claim::resolve(source, attempt, |(identity, _)| *identity);
+    let durable = journal.is_some();
+    let ready = attempt.is_none() && (!durable || !terminal && key.is_none());
+    let conflict = durable && attempt.is_some() && attempt.map(|(k, _)| k) != key;
+    assert!(
+        (result == Some(Prepare(journal))) == ready,
+        "prepare only unsigned live work"
+    );
+    assert!(result.is_none() == conflict, "park mismatched projection");
+    match result {
+        Some(Rejected(owner)) => assert!(
+            journal == Some(owner) && terminal && key.is_none() && attempt.is_none(),
+            "only a durable unsigned refusal"
+        ),
+        Some(Restore {
+            journal: owner,
+            key: binding,
+            terminal: settled,
+        }) => assert!(
+            journal == Some(owner)
+                && key == Some(binding)
+                && attempt.is_none()
+                && settled == terminal,
+            "restore exact signature and finality"
+        ),
+        Some(Reconcile {
+            attempt: wire,
+            terminal: settled,
+        }) => assert!(
+            attempt == Some(wire)
+                && (!durable || key == Some(wire.0))
+                && settled == (durable && terminal),
+            "preserve the claimed wire and finality"
+        ),
+        Some(Prepare(_)) => assert!(ready),
+        None => assert!(conflict),
+    }
 }
 
 #[cfg(kani)]
@@ -182,6 +232,11 @@ mod proofs {
             }
         };
         assert!(valid, "checkpoint decision");
+    }
+
+    #[kani::proof]
+    fn solana_claim_preserves_durable_identity_and_outcome() {
+        check_claim(kani::any(), kani::any(), kani::any(), kani::any());
     }
 
     #[kani::proof]
@@ -618,6 +673,19 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solana_claim_checks_legacy_and_durable_paths() {
+        for journal in [None, Some(1)] {
+            for terminal in [true, false] {
+                for key in [None, Some(0), Some(u64::MAX)] {
+                    for attempt in [None, Some((0, 12)), Some((u64::MAX, 0))] {
+                        check_claim(journal, terminal, key, attempt);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn chain_and_delegation_caps_never_widen_the_window() {

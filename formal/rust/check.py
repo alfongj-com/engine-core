@@ -23,12 +23,15 @@ POLICY = Path("core/src/recovery/policy.rs")
 ROUTING = Path("core/src/pools/routing.rs")
 EVM_FINALITY = Path("core/src/finality/decision.rs")
 SOLANA_FINALITY = Path("executors/src/solana_executor/finality.rs")
-INPUTS = [EVM_FINALITY, SOLANA_FINALITY, NONCE, DISPATCH, DEADLINE, FEES, POLICY, ROUTING, PROOFS, Path("formal/rust/src/state_table.rs"),
+SOLANA_CLAIM = Path("executors/src/solana_executor/claim.rs")
+INPUTS = [EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, NONCE, DISPATCH, DEADLINE, FEES, POLICY, ROUTING,
+          PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
     "depth_qualifies_only_covered_heights",
     "checkpoint_cas_is_monotone_and_fences_conflicts",
     "solana_settlement_requires_consistent_finalized_evidence",
+    "solana_claim_preserves_durable_identity_and_outcome",
     "nonce_ranges_and_the_next_cursor_stay_exact",
     "prepared_nonce_span_has_no_gaps",
     "fresh_nonce_budget_respects_every_bound",
@@ -150,6 +153,14 @@ def main():
              "solana_settlement_requires_consistent_finalized_evidence", "provisional status"),
             ("inconsistent_receipt", SOLANA_FINALITY, "&& error.as_ref() == result.as_ref().err()", "",
              "solana_settlement_requires_consistent_finalized_evidence", "Solana terminal evidence"),
+            ("sign_after_refusal", SOLANA_CLAIM, "if terminal => Some(Rejected(journal))",
+             "if terminal => Some(Prepare(Some(journal)))",
+             "solana_claim_preserves_durable_identity_and_outcome", "prepare only unsigned live work"),
+            ("ignore_signature", SOLANA_CLAIM, "if key == key_of(&attempt)", "if true",
+             "solana_claim_preserves_durable_identity_and_outcome", "park mismatched projection"),
+            ("lose_terminal_restore", SOLANA_CLAIM, "key,\n            terminal,",
+             "key,\n            terminal: false,",
+             "solana_claim_preserves_durable_identity_and_outcome", "restore exact signature and finality"),
             ("inexact_nonce_cursor", NONCE, "next <= MAX_CURSOR", "next <= MAX_CURSOR + 1",
              "nonce_ranges_and_the_next_cursor_stay_exact", "exact nonce range"),
             ("accept_nonce_gap", NONCE, "next - 1 == last", "next - 1 <= last",

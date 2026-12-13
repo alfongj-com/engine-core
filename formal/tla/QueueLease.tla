@@ -12,7 +12,7 @@ CONSTANTS Callers, Sessions, MaxLeases, MaxGenerations, MaxCalls,
           ActiveIdempotency, EnableCancel, EnablePrune,
           FaultNoWatch, FaultSharedSession, FaultNilIsSuccess,
           FaultReuseLease, FaultPruneLive, FaultDelayedGuard, FaultPruneRetained,
-          FaultKeepCancellation,
+          FaultKeepCancellation, RetryFault,
           FaultHistoricalSuccess
 
 VARIABLES generation, issued, tokenGeneration, leaseLive, activeToken,
@@ -210,6 +210,30 @@ ExecCommit(c) ==
                       starts, callToken, callKind, connection, falseCommit,
                       cancelReborrow>>
 
+(* A hook-free retry can run with no WATCH session. The lease key,
+   active membership and caller token are checked inside one Redis
+   command. Failed guards and lost replies without execution stutter.
+   Consuming the lease invalidates every watched session, even when
+   the script reply is lost and a second caller retries the same token. *)
+DirectRetry(c,t,k) ==
+    /\ starts < MaxCalls /\ pc[c] = "idle" /\ t \in issued
+    /\ active /\ activeToken = t
+    /\ LeaseKey(t) \in leaseLive \/ RetryFault = "expiry"
+    /\ starts' = starts + 1
+    /\ callToken' = [callToken EXCEPT ![c] = t]
+    /\ callKind' = [callKind EXCEPT ![c] = k]
+    /\ connection' = [connection EXCEPT ![c] = NoSession]
+    /\ commits' = Append(commits, [token |-> t, valid |-> Valid(t), kind |-> k])
+    /\ leaseLive' = leaseLive \ {LeaseKey(t)}
+    /\ active' = FALSE /\ activeToken' = 0
+    /\ pending' = (k = "nack" \/ RetryFault = "both")
+    /\ delayed' = (k = "delay")
+    /\ dirty' = IF RetryFault = "watch" THEN dirty
+                ELSE Invalidate(LeaseKey(t), NoSession)
+    /\ UNCHANGED <<generation, issued, tokenGeneration, data, meta, dedup,
+                   successes, failures, cancel, pc, owners, watched, falseCommit,
+                   cancelReborrow>>
+
 (* Cancelled completion future/transport failure: its exclusive physical
    connection is dropped, not returned with WATCH state. No RPC effect model. *)
 DropConnection(c) ==
@@ -254,6 +278,7 @@ Next == \/ \E delay \in BOOLEAN : Push(delay)
         \/ Cancel
         \/ \E c \in Callers, t \in Tokens, k \in Kinds, s \in Sessions : Begin(c,t,k,s)
         \/ \E c \in Callers : Watch(c) \/ Read(c) \/ ExecAbort(c) \/ ExecCommit(c) \/ DropConnection(c)
+        \/ \E c \in Callers, t \in Tokens, k \in {"nack","delay"} : DirectRetry(c,t,k)
         \/ \E g \in Generations : Prune(g)
 Spec == Init /\ [][Next]_vars
 
@@ -281,4 +306,10 @@ RetainedHistoryIntegrity == successes \cup failures # {} => data /\ meta
 ExclusiveLiveIndex == Cardinality({x \in {"p","d","a"} :
                           (x="p" /\ pending) \/ (x="d" /\ delayed) \/ (x="a" /\ active)}) <= 1
 CancellationNoReborrow == ~cancelReborrow
+
+Direct(c) == connection[c] = NoSession /\ callToken[c] # 0
+NoDirectDelay == ~(delayed /\ \E c \in Callers : Direct(c) /\ callKind[c] = "delay")
+NoDirectRace ==
+    ~(\E c \in Callers, s \in Sessions :
+        Direct(c) /\ dirty[s] /\ LeaseKey(callToken[c]) \in watched[s])
 =============================================================================

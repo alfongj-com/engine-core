@@ -395,7 +395,7 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "775fcab1197f08494d7ec50aca5d8c6d22819b2e252906fcbcf2f468b7e4e9ff",
+      "sha256": "fff716ba84fbfba8885b0e07ce79c9e18b701f77ee3b8d5f5bda53c518cebe50",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -431,7 +431,7 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "899f8e56981e82a7772f15596da606094c52e7cc7388c33ddfea866f3b9ca8c5",
+      "sha256": "421751ed84546d170114a3bfb3a33ec974267692df77c494af94aedb54f7c60e",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -654,7 +654,7 @@
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "847865a1f86f4ab241eea68d27ed636ab3d63220f390ec670f09743736e3e249",
+      "sha256": "b1d29118fa62233342a2305d693bfe68aafcd496ea1281eb613ecc07311cd1ff",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
@@ -1255,7 +1255,7 @@
     },
     {
       "path": "executors/src/solana_executor/mod.rs",
-      "sha256": "1112b99de390fb151cfb69ecc4e09401785c685d6a3f69c8a9c49d2b8b4899ba",
+      "sha256": "a4ae36ff00563e3573bbd1836e427f41e26f82bb00f7464298707f39bb1b370d",
       "models": [
         "SharedRead",
         "SolanaRecovery",
@@ -1362,6 +1362,32 @@
         "Finality",
         "PooledExecution",
         "CheckpointRace"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/claim.rs",
+      "sha256": "dd3d43e839d8ed1570ac7a2b9a43a621573452320f0300ef58168c25672d59b3",
+      "models": [
+        "SolanaRecovery",
+        "SolanaRetainedAttempt",
+        "SolanaProcessingLease",
+        "PooledExecution"
+      ]
+    },
+    {
+      "path": "twmq/src/requeue.rs",
+      "sha256": "55dc06f9f05eeb4f2d0705b11c9eaff082be4a785fbb8758a221b9308eae7049",
+      "models": [
+        "QueueLease",
+        "QueueDeadline"
+      ]
+    },
+    {
+      "path": "twmq/src/requeue_tests.rs",
+      "sha256": "2da65b25d7fc1e926bd21cc7547713258d8285931abc97b49e75d030f46fef84",
+      "models": [
+        "QueueLease",
+        "QueueDeadline"
       ]
     }
   ],
