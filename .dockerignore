@@ -15,3 +15,10 @@ server/data/
 **/recovery-export*.json
 *.pool.json
 **/*.pool.json
+# Local checker artifacts and state traces do not belong in the build context.
+formal/.cache/
+formal/results/
+formal/rust/results/
+formal/tla/states/
+formal/tla/*_TTrace_*.tla
+formal/tla/*_TTrace_*.bin
