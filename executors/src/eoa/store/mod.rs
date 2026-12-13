@@ -2,7 +2,6 @@ use crate::metrics::{ExecutorOperation, measure_eoa};
 use alloy::consensus::{Signed, Transaction, TypedTransaction};
 use alloy::network::AnyTransactionReceipt;
 use alloy::primitives::{Address, Bytes, U256};
-use chrono;
 use engine_core::chain::RpcCredentials;
 use engine_core::credentials::SigningCredential;
 use engine_core::execution_options::WebhookOptions;
@@ -1054,7 +1053,7 @@ impl EoaExecutorStore {
     ///
     /// Used as the canonical time representation for this store
     pub fn now() -> u64 {
-        chrono::Utc::now().timestamp_millis().max(0) as u64
+        crate::clock::current_timestamp_ms()
     }
 
     /// Get count of pending transactions

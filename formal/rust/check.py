@@ -15,6 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.68.0"
 NONCE = Path("executors/src/eoa/nonce.rs")
+CLOCK = Path("executors/src/clock.rs")
 DEADLINE = Path("twmq/src/deadline.rs")
 DISPATCH = Path("executors/src/eoa/worker/dispatch.rs")
 FEES = Path("executors/src/eoa/worker/fee_math.rs")
@@ -26,7 +27,7 @@ SOLANA_FINALITY = Path("executors/src/solana_executor/finality.rs")
 SOLANA_CLAIM = Path("executors/src/solana_executor/claim.rs")
 SOLANA_COUNTERS = Path("executors/src/solana_executor/counters.rs")
 USEROP_EVENT = Path("executors/src/external_bundler/event.rs")
-INPUTS = [USEROP_EVENT, EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUNTERS, NONCE, DISPATCH, DEADLINE, FEES, POLICY, ROUTING,
+INPUTS = [USEROP_EVENT, EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUNTERS, NONCE, DISPATCH, CLOCK, DEADLINE, FEES, POLICY, ROUTING,
           PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
@@ -48,6 +49,7 @@ HARNESS_NAMES = {
     "effective_window_obeys_every_upper_bound",
     "receipt_wait_only_yields_to_new_work",
     "queue_cadence_distinguishes_full_windows_from_recovery",
+    "epoch_milliseconds_never_wrap",
     "delay_uses_first_safe_millisecond",
     "delay_score_respects_the_precision_limit",
     "stored_phase_and_decisions_match_reference_rows",
@@ -205,6 +207,10 @@ def main():
              "fresh_nonce_budget_respects_every_bound", "fresh nonce budget"),
             ("reuse_consumed_nonce", NONCE, "consumed <= nonce && nonce <", "nonce <",
              "cleanup_preserves_the_consumed_prefix_and_outstanding_floor", "recycled nonce bounds"),
+            ("wrapping_timestamp", CLOCK, "elapsed.as_millis().try_into().unwrap_or(u64::MAX)",
+             "elapsed.as_millis() as u64", "epoch_milliseconds_never_wrap", "saturate milliseconds"),
+            ("drop_subseconds", CLOCK, "elapsed.as_millis().try_into().unwrap_or(u64::MAX)",
+             "elapsed.as_secs().saturating_mul(1_000)", "epoch_milliseconds_never_wrap", "saturate milliseconds"),
             ("early_short_nack", DEADLINE, "fraction.div_ceil(1_000_000)", "fraction / 1_000_000",
              "delay_uses_first_safe_millisecond", "first safe millisecond"),
             ("delay_changes_units", DEADLINE, "+ u128::from(delay.as_secs())) * 1_000",

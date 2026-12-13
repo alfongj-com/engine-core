@@ -385,7 +385,7 @@ impl AtomicEoaExecutorStore {
         &self,
         current_chain_tx_count: u64,
     ) -> Result<(), TransactionStoreError> {
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let now = crate::clock::current_timestamp_ms();
         let health_key = self.eoa_health_key_name();
         let optimistic_key = self.optimistic_transaction_count_key_name();
         let tx_count_key = self.last_transaction_count_key_name();
@@ -464,7 +464,7 @@ impl AtomicEoaExecutorStore {
         let new_attempt = TransactionAttempt {
             transaction_id: submitted_transaction.transaction_id.clone(),
             details: signed_transaction,
-            sent_at: chrono::Utc::now().timestamp_millis().max(0) as u64,
+            sent_at: crate::clock::current_timestamp_ms(),
             attempt_number: 0, // Will be set correctly when reading all attempts
         };
 
@@ -662,7 +662,7 @@ impl AtomicEoaExecutorStore {
         pipeline.atomic();
 
         let pending_key = self.pending_transactions_zset_name();
-        let now_str = (chrono::Utc::now().timestamp_millis().max(0) as u64).to_string();
+        let now_str = crate::clock::current_timestamp_ms().to_string();
         let ttl_seconds = self.completed_transaction_ttl_seconds as i64;
 
         // Remove all transaction IDs from pending state in a single ZREM operation
@@ -851,7 +851,7 @@ impl SafeRedisTransaction for ResetNoncesTransaction<'_> {
         if submitted != 0 || borrowed != 0 {
             return Err(TransactionStoreError::UnresolvedNonceReservations);
         }
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let now = crate::clock::current_timestamp_ms();
 
         // Get current health data to prepare update
         let current_health = store.get_eoa_health().await?;

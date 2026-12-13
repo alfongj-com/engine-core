@@ -19,7 +19,6 @@ base64 = { workspace = true }
 bincode = { workspace = true }
 utoipa = { workspace = true, features = [
   "macros",
-  "chrono",
   "uuid",
   "axum_extras",
   "preserve_order",

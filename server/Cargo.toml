@@ -35,7 +35,6 @@ solana-system-interface = { workspace = true }
 solana-transaction = { workspace = true }
 utoipa = { workspace = true, features = [
     "macros",
-    "chrono",
     "uuid",
     "axum_extras",
     "preserve_order",

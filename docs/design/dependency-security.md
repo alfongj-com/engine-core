@@ -49,7 +49,10 @@ Replace both forks once maintained upstream releases pass those checks and
 `cargo audit` reports no vulnerabilities or unsoundness. The lockfile uses
 `ecdsa` 0.17.1 and `pin-project-lite` 0.2.19 to replace withdrawn releases.
 The dependency audit still flags bincode (two versions), chrono, derivative,
-paste and pin-utils as unmaintained.
+paste and pin-utils as unmaintained. The [executor clock](../../executors/src/clock.rs)
+uses the standard library. Chrono remains in the lockfile through optional
+dependencies. Check compiled dependencies with
+`cargo tree --locked -p thirdweb-engine -e normal` on your target.
 
 ## Solana signing and replay
 

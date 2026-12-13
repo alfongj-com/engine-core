@@ -706,7 +706,7 @@ pub fn queue_webhook_envelopes<T: Serialize + Clone>(
         return Ok(());
     }
 
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let now = crate::clock::since_epoch().as_secs();
     let user_agent = format!("{}/{}", envelope.executor_name, envelope.stage_name);
 
     let mut webhook_payloads = Vec::with_capacity(webhook_options.len());

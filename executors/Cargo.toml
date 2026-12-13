@@ -22,7 +22,6 @@ engine-eip7702-core = { version = "0.1.0", path = "../eip7702-core" }
 engine-core = { version = "0.1.0", path = "../core" }
 engine-aa-core = { version = "0.1.0", path = "../aa-core" }
 uuid = { workspace = true }
-chrono = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 futures = { workspace = true }
 moka = { workspace = true }

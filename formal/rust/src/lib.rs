@@ -1,4 +1,7 @@
 #![cfg(any(test, kani))]
+#[cfg(kani)]
+#[path = "../../../executors/src/clock.rs"]
+mod clock;
 #[path = "../../../twmq/src/deadline.rs"]
 mod deadline;
 #[path = "../../../executors/src/eoa/worker/dispatch.rs"]
@@ -227,6 +230,18 @@ mod proofs {
         assert!(
             !outcome.matches(&sender, &paymaster, &data[..len]),
             "short event"
+        );
+    }
+
+    #[kani::proof]
+    fn epoch_milliseconds_never_wrap() {
+        let (seconds, nanos): (u64, u32) = kani::any();
+        kani::assume(nanos < 1_000_000_000);
+        let time = std::time::Duration::new(seconds, nanos);
+        let expected = u128::from(seconds) * 1_000 + u128::from(nanos / 1_000_000);
+        assert!(
+            u128::from(crate::clock::millis(time)) == expected.min(u128::from(u64::MAX)),
+            "saturate milliseconds"
         );
     }
 
@@ -1098,11 +1113,14 @@ mod tests {
         cycle.unsigned = false;
         assert!(cycle.remaining());
         assert_eq!(cycle.delay(Some(false), true), Some(Duration::from_secs(1)));
+        assert!(cycle.interruptible(Duration::from_secs(1)));
+        assert!(!cycle.interruptible(Duration::from_millis(999)));
         cycle.submitted = false;
         assert!(!cycle.remaining());
         cycle.recovering = true;
         assert!(cycle.remaining());
         assert_eq!(cycle.delay(None, true), Some(Duration::from_secs(1)));
+        assert!(!cycle.interruptible(Duration::from_secs(1)));
     }
 
     #[test]

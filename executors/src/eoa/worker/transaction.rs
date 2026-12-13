@@ -287,7 +287,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 transaction_id: pending_transaction.transaction_id.clone(),
                 hash: signed_tx.hash().to_string(),
                 signed_transaction: signed_tx,
-                borrowed_at: chrono::Utc::now().timestamp_millis().max(0) as u64,
+                borrowed_at: crate::clock::current_timestamp_ms(),
                 queued_at: pending_transaction.queued_at,
             },
             user_request: pending_transaction.user_request.clone(),

@@ -146,6 +146,13 @@ still leave partial writes. See [assumptions](#assumptions-and-reductions).
 
 ## QueueDeadline
 
+The [executor clock](../executors/src/clock.rs) records Unix milliseconds
+in EVM state. Webhook events use whole seconds. A pre-epoch reading maps
+to zero. Kani checks that the conversion from a nonnegative Rust duration
+to milliseconds truncates submillisecond fractions and saturates at the
+largest `u64`. Fault cases wrap at the limit or discard the fractional
+second. Clock accuracy and monotonicity remain external assumptions.
+
 New delayed pushes, hook admissions and retries in both queue types share a
 [deadline calculation](../twmq/src/deadline.rs). It samples the producer's
 clock while preparing the command. The wait starts at that sample. Network

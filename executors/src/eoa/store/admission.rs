@@ -116,7 +116,7 @@ impl EoaExecutorStore {
         wake: Option<([String; 9], String, String)>,
     ) -> Result<(), TransactionStoreError> {
         let id = &request.transaction_id;
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let now = crate::clock::current_timestamp_ms();
         let mut call = ADD.prepare_invoke();
         call.key(self.transaction_data_key_name(id))
             .key(self.pending_transactions_zset_name())
