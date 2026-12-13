@@ -902,7 +902,8 @@
         "PoolNetwork",
         "PoolStatus",
         "PooledExecution",
-        "SolanaRetainedAttempt"
+        "SolanaRetainedAttempt",
+        "PoolRotation"
       ]
     },
     {
@@ -1085,31 +1086,35 @@
     },
     {
       "path": "core/src/pools.rs",
-      "sha256": "7ef16db344512b3e59b664c00396e1ad16a871d7cd91ba13ea82a51c6d796756",
+      "sha256": "8ed5e54b5e95fc03b0a5cf1bf5cc75d3a86aaf265966130d0af240934ed517e2",
       "models": [
-        "PoolAssignment"
+        "PoolAssignment",
+        "PoolRotation"
       ]
     },
     {
       "path": "core/src/pools/file.rs",
-      "sha256": "e8644feee30c7c69ecd77fc3865f45ef8faecdd7b8d501d032365f5d692358e1",
+      "sha256": "4dcb166fb5b96bebde28bc4ccc254bae0cdf597a38808475e33ea60dab8cf309",
       "models": [
-        "PoolAssignment"
+        "PoolAssignment",
+        "PoolRotation"
       ]
     },
     {
       "path": "core/src/pools/routing.rs",
-      "sha256": "9599fc552c546764c7b8b7d04df659328e6704a52849f7d6ddff9ba2d551b188",
+      "sha256": "0d474e4fe40f5161a068738ad5c867030a15c9349889517a62c30f5ee0c7d869",
       "models": [
-        "PoolAssignment"
+        "PoolAssignment",
+        "PoolRotation"
       ]
     },
     {
       "path": "core/src/pools/tests.rs",
-      "sha256": "75ba4a63bd891ae85eb7f85ac72e9023642b273ec820ad9ce0294fe19ffa2858",
+      "sha256": "8462cad3db35db46b8b5e58e25f078e87921cf58f0d6ff5e57835403ea272706",
       "models": [
         "PoolAssignment",
-        "PoolNetwork"
+        "PoolNetwork",
+        "PoolRotation"
       ]
     },
     {
@@ -1129,9 +1134,10 @@
     },
     {
       "path": "server/src/bin/engine-pool.rs",
-      "sha256": "322db298ab500a9b2744b7a359196f27e0e2b23fb8e28627bcabe5fa5942d0dc",
+      "sha256": "4b7634584dc5192f3f5c26e22dee90b6aea950acb06319be63b0a712504dd3e4",
       "models": [
-        "PoolAssignment"
+        "PoolAssignment",
+        "PoolRotation"
       ]
     },
     {
@@ -1157,7 +1163,8 @@
         "PoolAssignment",
         "PoolNetwork",
         "PoolStatus",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "PoolRotation"
       ]
     },
     {
@@ -1195,15 +1202,16 @@
     },
     {
       "path": "server/tests/pool_cli.rs",
-      "sha256": "3f31da5dd53c22f685dc08a036bc63e9adfba54f6247a8449b1bc83deb89c2e9",
+      "sha256": "e7d5ebb600fbe8df4732c3c4cb387fc4cf0c693ee751cfe648e52f897675a3d6",
       "models": [
         "PoolAssignment",
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "PoolRotation"
       ]
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "702b61e2287134f3173ca01aabda524ba84e768781dd4cfc0d0aba6a693118e5",
+      "sha256": "82ebe099f874e53e8a15155f268deee634ea74c5d8a5ade5704a1cf62664f4df",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1215,17 +1223,19 @@
         "PoolNetwork",
         "JournalPeers",
         "PoolStatus",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "PoolRotation"
       ]
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "4c24b57aa32b97cc6b09c882d10f0eb23c3664851060643721d791dc29a17c40",
+      "sha256": "30cac15bf791eeb4ce885792026cc1c569ed8f38c8effe8139d9eda673bebe42",
       "models": [
         "PoolAssignment",
         "PooledExecution",
         "Finality",
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "PoolRotation"
       ]
     },
     {
@@ -1880,6 +1890,7 @@
     "kms_unsigned_retry": "Nested Alloy/AWS causes retain typed SDK code and HTTP status. Known auth/key/request codes are permanent only with a matching non408/non429 4xx; transport, 5xx, throttling, temporary KMS and unknown/legacy errors retry conservatively. Distinct nested error tags round-trip through retained failure evidence. Actual SDK vectors cover503 same-input recovery, permanent auth/key responses and signature errors; a real Redis/worker regression covers denied head, interrupted failure publication and later healthy nonce0 work. No AWS account/IAM/quota or cryptographic proof is claimed.",
     "kms_source_boundary": "Signer conversion and actual SDK protocol tests are guarded as implementation obligations of unsigned failure classification. The finite EOA models abstract successful preparation and errors; they do not prove AWS metadata, DER/SPKI parsing, signature recovery or signer identity.",
     "durable_groups_and_pools": "JournalGroup, JournalPacking and HealthSnapshot cover grouped authority and observation boundaries. EoaWake covers the completion race. PoolAssignment, PooledExecution and EoaDispatch cover assignment, send and receipt authority. See formal/group-commit.md and formal/pools.md for source correspondence, fault injections, named witnesses and limits. The queue builder, hook pipelines, errors, shutdown and transaction registry are review dependencies for the scheduling and lease abstraction. RPC authorization checks and disabled bundled execution remain concrete tests.",
-    "nonce_and_shared_reads": "NonceAllocator and the imported Rust nonce policy protect the consumed and outstanding floors and exact Redis/Lua range. Legacy recycled overlap and member checks use real Redis tests. SharedRead covers fixed-scope overlapping read generations, cancellation and fanout. SDK query matching, bounded decoding, connection identity and fee application are tested in Rust. See formal/nonce-allocator.md and formal/shared-reads.md."
+    "nonce_and_shared_reads": "NonceAllocator and the imported Rust nonce policy protect the consumed and outstanding floors and exact Redis/Lua range. Legacy recycled overlap and member checks use real Redis tests. SharedRead covers fixed-scope overlapping read generations, cancellation and fanout. SDK query matching, bounded decoding, connection identity and fee application are tested in Rust. See formal/nonce-allocator.md and formal/shared-reads.md.",
+    "pool_rotation_and_receipts": "PoolRotation models active and proposed key sets separately. A stopped process loses outstanding proposals. Startup rejects missing live signers. Fresh IDs index only eligible keys and retries validate the full roster. CLI-only changes do not replace journal checks. ReceiptProbe covers one operator observation of existing Solana evidence racing an ordinary worker. The probe has no grant, lease reset or signing path. Authentication, private file handling, cancellation, timing and signature validation remain implementation checks."
   }
 }

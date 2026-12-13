@@ -277,6 +277,14 @@ class PoolBenchmark(unittest.TestCase):
             roster = {"name": pool, family: list(range(8))}
             self.assertEqual([expected_member(roster, family, i) for i in ids], ordinals)
 
+    def test_fresh_assignments_skip_draining_members(self):
+        roster = {"name": "payments", "evm": [1, 2, 3, 4], "draining": [1, 3]}
+        ids = ["invoice-1042", "invoice-1043", "job:9", "a" * 128]
+        self.assertEqual([expected_member(roster, "evm", i) for i in ids], [2, 4, 2, 2])
+        roster["draining"] = roster["evm"]
+        with self.assertRaisesRegex(AssertionError, "No eligible"):
+            expected_member(roster, "evm", ids[0])
+
     def test_pending_or_halted_terminal_rows_are_not_done(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
                 "APP__REDIS__URL": "do-not-forward-this-test-value", "ENGINE_PRIVATE_KEY": "do-not-forward-this-test-value", "HTTPS_PROXY": "do-not-forward-this-test-value"}):

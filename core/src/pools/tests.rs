@@ -168,3 +168,127 @@ fn invalid_duplicate_unreadable_and_oversized_configurations_fail_closed() {
         assert!(SignerPools::read(&path).is_err());
     }
 }
+
+#[test]
+fn every_combination_of_eligible_draining_and_missing_keys_routes_by_identity() {
+    // Three installed-or-absent keys per family, including empty and
+    // entirely draining subsets. Files retain creation order. Routing
+    // uses canonical byte order and the eligible subset only.
+    let dir = Temp::new();
+    let path = dir.0.join("roster.pool.json");
+    SignerPools::generate(&path, "pay", 3, 3, None).unwrap();
+    let all: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let keys = &all["pools"][0];
+    let evm: Vec<_> = keys["evm"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            k.as_str()
+                .unwrap()
+                .parse::<Secp256k1Signer>()
+                .unwrap()
+                .address()
+        })
+        .collect();
+    let sol: Vec<_> = keys["solana"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|bytes| {
+            let wire: Vec<u8> = serde_json::from_value(bytes.clone()).unwrap();
+            Keypair::try_from(wire.as_slice()).unwrap().pubkey()
+        })
+        .collect();
+    let cluster = SolanaChainId::SolanaLocal;
+    for mask in 0..729 {
+        let state = |i: usize| (mask / [1, 3, 9, 27, 81, 243][i]) % 3;
+        let mut roster = json!({"name":"pay","evm":[],"solana":[],"draining":[]});
+        let mut next_evm = vec![];
+        let mut next_sol = vec![];
+        for i in 0..6 {
+            let (family, key) = if i < 3 {
+                ("evm", evm[i].to_string())
+            } else {
+                ("solana", sol[i - 3].to_string())
+            };
+            if state(i) > 0 {
+                roster[family]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(keys[family][i % 3].clone());
+            }
+            match state(i) {
+                2 => roster["draining"].as_array_mut().unwrap().push(json!(key)),
+                1 if i < 3 => next_evm.push(evm[i]),
+                1 => next_sol.push(sol[i - 3]),
+                _ => {}
+            }
+        }
+        let file = json!({"version":1,"pools":[roster]});
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let installed = SignerPools::read(&path);
+        if mask == 0 {
+            assert!(installed.is_err());
+            continue;
+        }
+        let installed = installed.unwrap();
+        let public = &installed.addresses()[0];
+        for i in 0..3 {
+            assert_eq!(
+                installed.select_evm("pay", 1, "retry", Some(evm[i])).ok(),
+                (state(i) != 0).then_some(evm[i])
+            );
+            assert_eq!(
+                installed
+                    .select_solana("pay", cluster, "retry", Some(sol[i]))
+                    .ok(),
+                (state(i + 3) != 0).then_some(sol[i])
+            );
+            assert_eq!(public.draining.contains(&evm[i].to_string()), state(i) == 2);
+            assert_eq!(
+                public.draining.contains(&sol[i].to_string()),
+                state(i + 3) == 2
+            );
+        }
+        next_evm.sort();
+        next_sol.sort();
+        for n in 0..16 {
+            let id = format!("fresh-{n}");
+            let index = |chain: &str, len: usize| {
+                ((u128::from(hash("pay", chain, &id)) * len as u128) >> 64) as usize
+            };
+            let sender = next_evm.get(index("evm:1", next_evm.len())).copied();
+            let payer = next_sol.get(index("solana:local", next_sol.len())).copied();
+            assert_eq!(installed.select_evm("pay", 1, &id, None).ok(), sender);
+            assert_eq!(
+                installed.select_solana("pay", cluster, &id, None).ok(),
+                payer
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_draining_lists_never_hide_missing_or_repeated_members() {
+    let dir = Temp::new();
+    let path = dir.0.join("test.pool.json");
+    let roster = SignerPools::generate(&path, "one", 1, 1, None).unwrap();
+    let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let address = &roster[0].evm[0];
+    let payer = &roster[0].solana[0];
+    for invalid in [
+        json!([payer, payer]),
+        json!([address, address.to_lowercase()]),
+        json!([Address::ZERO.to_string()]),
+        json!([Pubkey::default().to_string()]),
+        json!([address, "bad id"]),
+        json!(null),
+        json!(true),
+        json!([["key"]]),
+    ] {
+        file["pools"][0]["draining"] = invalid;
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(SignerPools::read(&path).is_err());
+    }
+}

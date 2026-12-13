@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 
 mod file;
 mod routing;
+pub use routing::MemberChange;
 
 static INSTALLED: OnceLock<SignerPools> = OnceLock::new();
 
@@ -57,14 +58,24 @@ pub struct SignerPools(BTreeMap<String, Pool>);
 struct Pool {
     evm: BTreeMap<Address, Secp256k1Signer>,
     solana: BTreeMap<Pubkey, Keypair>,
+    // Built once at startup. Fresh dispatch is an indexed lookup and
+    // neither snapshot changes while the process owns its journal.
+    eligible_evm: Vec<Address>,
+    eligible_solana: Vec<Pubkey>,
+    draining: Vec<String>,
 }
 
 /// The only representation exported by the CLI and HTTP discovery endpoint.
 #[derive(Debug, Serialize, utoipa::ToSchema, PartialEq, Eq)]
 pub struct PoolAddresses {
     pub name: String,
+    /// All installed senders, including those finishing existing work.
     pub evm: Vec<String>,
+    /// All installed payers, including those finishing existing work.
     pub solana: Vec<String>,
+    /// These addresses receive no fresh assignments. Omitted if empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draining: Vec<String>,
 }
 
 fn hash(name: &str, chain: &str, id: &str) -> u64 {
@@ -84,27 +95,25 @@ fn hash(name: &str, chain: &str, id: &str) -> u64 {
 
 fn resolve<K: Ord + Copy, V>(
     members: &BTreeMap<K, V>,
+    eligible: &[K],
     name: &str,
     chain: &str,
     id: &str,
     pin: Option<K>,
 ) -> Result<K, EngineError> {
-    let assignment = match pin {
-        Some(key) => Assignment::Pinned(members.keys().position(|member| *member == key)),
-        None => Assignment::Fresh(hash(name, chain, id)),
-    };
-    let index = select(members.len(), assignment).ok_or_else(|| {
-        if pin.is_some() {
-            missing_member()
-        } else {
-            invalid("This pool has no signers for the requested chain family")
-        }
-    })?;
-    members
-        .keys()
-        .nth(index)
-        .copied()
-        .ok_or_else(missing_member)
+    let size = members.len();
+    if let Some(key) = pin {
+        let rank = members.keys().position(|member| *member == key);
+        select(size, eligible.len(), Assignment::Pinned(rank)).ok_or_else(missing_member)?;
+        return Ok(key);
+    }
+    select(
+        size,
+        eligible.len(),
+        Assignment::Fresh(hash(name, chain, id)),
+    )
+    .and_then(|index| eligible.get(index).copied())
+    .ok_or_else(|| invalid("This pool has no eligible signers for the requested chain family"))
 }
 
 impl SignerPools {
@@ -115,6 +124,7 @@ impl SignerPools {
                 name: name.clone(),
                 evm: pool.evm.keys().map(ToString::to_string).collect(),
                 solana: pool.solana.keys().map(ToString::to_string).collect(),
+                draining: pool.draining.clone(),
             })
             .collect()
     }
@@ -132,8 +142,10 @@ impl SignerPools {
         id: &str,
         pin: Option<Address>,
     ) -> Result<Address, EngineError> {
+        let pool = self.pool(name)?;
         resolve(
-            &self.pool(name)?.evm,
+            &pool.evm,
+            &pool.eligible_evm,
             name,
             &format!("evm:{chain}"),
             id,
@@ -148,7 +160,15 @@ impl SignerPools {
         id: &str,
         pin: Option<Pubkey>,
     ) -> Result<Pubkey, EngineError> {
-        resolve(&self.pool(name)?.solana, name, chain.as_str(), id, pin)
+        let pool = self.pool(name)?;
+        resolve(
+            &pool.solana,
+            &pool.eligible_solana,
+            name,
+            chain.as_str(),
+            id,
+            pin,
+        )
     }
 
     pub(crate) fn evm(

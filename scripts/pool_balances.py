@@ -21,6 +21,7 @@ GENESIS = {
 }
 BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
+MAX_PUBLIC_BYTES = 4 * 1024 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
 
 
@@ -54,13 +55,13 @@ def solana_key(value):
 
 def members(raw, name, family):
     error = "Pipe the public JSON array from engine-pool inspect to standard input"
-    require(len(raw) <= 1024 * 1024, error)
+    require(len(raw) <= MAX_PUBLIC_BYTES, error)
     pools = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(pools, list) and 1 <= len(pools) <= 32, error)
     names, evm, solana = set(), set(), set()
     selected = []
     for pool in pools:
-        require(isinstance(pool, dict) and set(pool) == {"name", "evm", "solana"}, error)
+        require(isinstance(pool, dict) and set(pool) - {"draining"} == {"name", "evm", "solana"}, error)
         key = pool["name"]
         require(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", key)
                 and key not in names, error)
@@ -74,7 +75,13 @@ def members(raw, name, family):
         for address in pool["solana"]:
             require(solana_key(address) and address not in solana, error)
             solana.add(address)
+        draining = pool.get("draining", [])
+        installed = set(pool["evm"] + pool["solana"])
+        require(isinstance(draining, list) and len(draining) <= len(installed)
+                and all(isinstance(a, str) and a in installed for a in draining)
+                and len(set(draining)) == len(draining), error)
         if key == name:
+            # Old assignments can still need funding after a drain.
             selected = pool[family]
     require(selected, "No members for that pool and chain family")
     return selected
@@ -192,7 +199,7 @@ def main():
     parser.add_argument("--chain", required=True, help="evm:<ID> or solana:local, solana:devnet, solana:mainnet")
     parser.add_argument("--minimum", required=True, help="positive decimal wei or lamports per address")
     try:
-        report = check(parser.parse_args(), sys.stdin.buffer.read(1024 * 1024 + 1),
+        report = check(parser.parse_args(), sys.stdin.buffer.read(MAX_PUBLIC_BYTES + 1),
                        os.environ.get("ENGINE_POOL_RPC_URL", ""))
     except Invalid as error:
         print(error, file=sys.stderr)

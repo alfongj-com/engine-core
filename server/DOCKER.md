@@ -129,3 +129,8 @@ Engine. Set `ENGINE_SIGNER_POOLS_FILE=/app/keys/next.pool.json` in the
 environment file and run `docker compose up -d --no-deps --force-recreate engine`.
 Verify the public roster at `GET /v1/pools` before resuming traffic.
 Existing IDs keep their original senders.
+
+The same `pool` service accepts [drain, resume, retire and add](../docs/signer-pools.md#pause-and-resume-individual-addresses).
+Use paths inside `/app/keys` and a new output file for each command. A
+draining key can still sign for existing IDs. Keep the old file available
+until every uncertain transaction is reconciled.

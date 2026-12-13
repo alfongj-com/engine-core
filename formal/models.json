@@ -2464,5 +2464,83 @@
     "config": "ReceiptProbe_race.cfg",
     "expected": "invariant:NoMatchingRace",
     "kind": "witness"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_hotEdit.cfg",
+    "expected": "invariant:StableFile",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_missing.cfg",
+    "expected": "invariant:LiveKeys",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_early.cfg",
+    "expected": "invariant:NoEarlyRetirement",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_new.cfg",
+    "expected": "invariant:FreshOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_stale.cfg",
+    "expected": "invariant:FreshOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_fallback.cfg",
+    "expected": "invariant:SameKey",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_freeze.cfg",
+    "expected": "invariant:StillUsable",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_forget.cfg",
+    "expected": "invariant:Archived",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_after.cfg",
+    "expected": "invariant:NoLateRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_drain.cfg",
+    "expected": "invariant:NoDrainedRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_paused.cfg",
+    "expected": "invariant:NoPausedSettlement",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_split.cfg",
+    "expected": "invariant:NoSplit",
+    "kind": "witness"
   }
 ]

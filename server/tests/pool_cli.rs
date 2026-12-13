@@ -164,3 +164,88 @@ fn all_three_help_screens_run_without_configuration_or_side_effects() {
     }
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
+
+#[test]
+fn partial_rotation_uses_public_identities_and_preserves_other_pools() {
+    let dir = PrivateDir::new();
+    let a = dir.json(&[
+        "generate", "--name", "pay", "--out", "a", "--evm", "3", "--solana", "2",
+    ]);
+    let b = dir.json(&[
+        "add", "--name", "refund", "--file", "a", "--out", "b", "--evm", "1",
+    ]);
+    assert_eq!(b[0], a[0]);
+    assert_eq!(b[1]["name"], "refund");
+    let original = fs::read(dir.0.join("b")).unwrap();
+    let evm = b[0]["evm"][1].as_str().unwrap();
+    let sol = b[0]["solana"][0].as_str().unwrap();
+    let lower = evm.to_ascii_lowercase();
+    let other = b[1]["evm"][0].as_str().unwrap();
+    for (command, extra) in [
+        ("drain", vec!["--address", evm, "--address", &lower]),
+        ("drain", vec!["--address", evm, "--address", other]),
+        ("drain", vec!["--address", "secret-must-not-escape"]),
+        ("drain", vec!["--address", sol, "--evm", "1"]),
+        ("resume", vec!["--address", evm]),
+        ("retire", vec!["--address", sol]),
+        ("add", vec!["--evm", "1"]),
+        ("extend", vec!["--address", evm, "--evm", "1"]),
+        ("retire", vec![]),
+    ] {
+        let mut args = vec![command, "--file", "b", "--name", "pay", "--out", "bad"];
+        args.extend(extra);
+        let result = dir.run(&args);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("secret-must-not-escape"));
+        assert!(!dir.0.join("bad").exists());
+    }
+    let mut args = [
+        "drain",
+        "--file",
+        "b",
+        "--name",
+        "pay",
+        "--address",
+        &lower,
+        "--address",
+        sol,
+        "--out",
+        "paused",
+    ];
+    let paused = dir.json(&args);
+    assert_eq!(dir.json(&["inspect", "--file", "paused"]), paused);
+    assert_eq!(paused[1], b[1]);
+    assert_eq!(paused[0]["evm"], b[0]["evm"]);
+    assert_eq!(paused[0]["solana"], b[0]["solana"]);
+    let draining = paused[0]["draining"].as_array().unwrap();
+    assert_eq!(draining.len(), 2);
+    assert!(draining.contains(&Value::from(evm)) && draining.contains(&Value::from(sol)));
+    assert!(!dir.run(&args).status.success());
+    args[2] = "paused";
+    args[10] = "resumed";
+    assert!(!dir.run(&args).status.success());
+    args[0] = "resume";
+    assert_eq!(dir.json(&args), b);
+    let grown = dir.json(&[
+        "extend", "--file", "paused", "--out", "grown", "--name", "pay", "--evm", "1",
+    ]);
+    assert_eq!(grown[0]["draining"], paused[0]["draining"]);
+    assert_eq!(grown[1], b[1]);
+    args[0] = "retire";
+    args[10] = "retired";
+    let retired = dir.json(&args);
+    assert_eq!(retired[1], b[1]);
+    assert!(retired[0].get("draining").is_none());
+    for (family, address) in [("evm", evm), ("solana", sol)] {
+        let expected: Vec<_> = b[0][family]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| *a != address)
+            .cloned()
+            .collect();
+        assert_eq!(retired[0][family], Value::Array(expected));
+    }
+    assert_eq!(fs::read(dir.0.join("b")).unwrap(), original);
+    assert_eq!(dir.json(&["inspect", "--file", "paused"]), paused);
+}

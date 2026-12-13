@@ -10,7 +10,7 @@ assertions in temporary source trees.
 
 | Decision | Production code | Independent check |
 |---|---|---|
-| Choose a signer | [routing.rs](../core/src/pools/routing.rs) | For 1–256 members, the entire 64-bit hash falls in the selected bucket. A retry gets the looked-up index or fails if the pin is absent or invalid. |
+| Choose a signer | [routing.rs](../core/src/pools/routing.rs) | A fresh ID uses only eligible buckets. All 64-bit hash values are covered. A retry uses the full installed roster or fails if its pin is absent or invalid. |
 | Decode the stored phase | [Row and history decisions](../core/src/recovery/policy.rs) | Each stored state tag and binding bit selects the intended one of six nonempty phases. Every action has the reference result on that phase. |
 | Admit a live history on startup | [History check](../core/src/recovery/inventory.rs) | Across all 64-bit counts, unbound work has zero attempts, bound work has at least one, Solana has at most one and no live work has another replay key or terminal evidence. |
 | Authorize an action | [policy.rs](../core/src/recovery/policy.rs) | [The reference matrix](rust/src/state_table.rs) lists all 7 phases × 13 action variants including flag combinations. Check each result and independently exclude sending after unsigned failure, cancellation or quarantine. |
@@ -119,6 +119,42 @@ Six fault cases exercise overwrites, missing pins, changed assignment, premature
 publication, skipped comparison and amnesia. Five witnesses require a changed
 hash bucket after growth, recovery, collision rejection, retirement and archived
 retry to be reachable.
+
+## PoolRotation
+
+[PoolRotation](tla/PoolRotation.tla) models the installed roster and a
+proposed file independently. The model has one family, two keys, two
+transaction IDs and one in-flight proposal. An offline edit may pause,
+resume, remove or restore members while the active owner continues with
+the original file. Switching files requires a restart. A lost proposal
+cannot cross that boundary and reserve an address under a new roster.
+
+The model checks that new assignments use eligible keys. Live IDs can
+resolve their original signer during a drain. Activation requires all
+live pins to be installed, even when a different member could sign.
+An archived ID remains resolvable after retirement. The fault cases break
+each guard. Witnesses cover two independent live keys, a draining retry,
+a paused settlement and an archived retry. The model abstracts the hash
+choice as any eligible key and assumes a valid file, correct key derivation
+and one active owner. It does not grant safety to lost or stolen keys.
+
+The [file loader](../core/src/pools/file.rs) validates the full roster and
+the exact, duplicate-free draining subset. A new [assignment](../core/src/pools.rs)
+indexes a sorted eligible vector. A retry checks the installed map and
+returns the original public key. [Kani](rust/src/lib.rs) checks the whole
+hash range, all member counts and indexes, the distinct upper boundaries
+of the two rosters and the three permitted member changes. This covers
+the index rule, not JSON parsing, addresses or the SHA-256 implementation.
+
+The [configuration test](../core/src/pools/tests.rs) loads all 729
+combinations of three keys per family, each eligible, draining or absent.
+It rejects the empty pool and checks every pin and 16 fresh IDs per family
+in every other configuration. The [CLI tests](../server/tests/pool_cli.rs)
+exercise multiple pools, mixed-family edits, invalid changes and preservation
+of the original files. The [process drill](../LOCAL_TESTING.md#restart-and-rebuild-checks)
+checks activation against real journal rows. Manual replacement files may
+omit a retired key directly. Only the CLI requires the prior draining step.
+The independent startup check protects live pins in either case.
 
 ## PoolNetwork
 

@@ -125,6 +125,12 @@ def check_worker_network(f):
     print("Confirmed restored wallets only probed the mismatched endpoint for its chain ID.")
 
 
+def rotate(f, command, source, destination, members):
+    options = [v for address in members for v in ("--address", address)]
+    return f.pool_command(command, "--file", f.dir / source, "--name", "payments",
+                          "--out", f.dir / destination, *options)
+
+
 def restart_with_more_keys(f, assignments, rebuild):
     """Kill with live assignments, enlarge the pool, then resubmit all original IDs."""
     def attempted():
@@ -154,10 +160,21 @@ def restart_with_more_keys(f, assignments, rebuild):
         # Add an explicit endpoint under a wrong chain id without touching the honest one.
         f.env["APP__EVM_RPC__ENDPOINTS__31338__URL"] = f"http://127.0.0.1:{f.evm.number}"
     output = f.dir / "extended.pool.json"
-    f.public = f.pool_command("extend", "--file", f.keys, "--name", "payments", "--out", output,
+    expanded = f.pool_command("extend", "--file", f.keys, "--name", "payments", "--out", output,
                               "--evm", str(f.members if "evm" in f.families else 0),
                               "--solana", str(f.members if "solana" in f.families else 0))
-    f.env["ENGINE_SIGNER_POOLS_FILE"] = str(output)
+    old = [key for family in f.families for key in f.funded[family]]
+    f.public = rotate(f, "drain", output.name, "draining.pool.json", old)
+    require(all(f.public[k] == expanded[k] for k in expanded) and set(f.public["draining"]) == set(old),
+            "Draining changed installed keys")
+    # Prepare a future roster without the old keys. It must be refused
+    # while even one old assignment needs them, even with new keys available.
+    rotate(f, "retire", "draining.pool.json", "replacement.pool.json", old)
+    early = dict(f.env, ENGINE_SIGNER_POOLS_FILE=str(f.dir / "replacement.pool.json"))
+    result = f.command(env=early, expect_error=True)
+    require(b"missing pool signer" in result.stderr, "Startup accepted early retirement")
+    f.env["ENGINE_SIGNER_POOLS_FILE"] = str(f.dir / "draining.pool.json")
+    print("Rejected early retirement and retained all pending pins on draining keys.")
     check_resume = rebuild and active is not None
     if rebuild:
         rebuild_missing_queues(f, missing)
@@ -371,21 +388,35 @@ def run(f, args):
         require(f.submit(family, identifier) == assignments[identifier], "Terminal retry moved the transaction")
     settled = verify_transfers(f, assignments, all_statuses=True)
     if args.check_restart:
-        # Use the original funded roster for new work. The added keys above
-        # intentionally had no balance when the pinned retries were submitted.
+        # Pause fresh work, leaving every previous assignment readable.
         f.stop_engine()
-        f.public = f.funded
-        f.env["ENGINE_SIGNER_POOLS_FILE"] = str(f.keys)
+        added = [key for family in f.families for key in f.public[family] if key not in f.funded[family]]
+        f.public = rotate(f, "drain", "draining.pool.json", "paused.pool.json", added)
+        f.env["ENGINE_SIGNER_POOLS_FILE"] = str(f.dir / "paused.pool.json")
+        f.start_engine()
+        before = f.counts()
+        for family in f.families:
+            key = f"{family}-0"
+            require(f.submit(family, key) == assignments[key], "Paused retry moved")
+            fresh = f.body(family, f"paused-{family}")
+            require(f.http.request(f"{PREFIX}/{family}", fresh, f.auth)[0] == 400,
+                    "All-draining pool accepted new work")
+        require(f.counts() == before, "Paused admissions changed the journal")
+        # Resume one funded key in each family. New transactions must
+        # choose exactly those keys. The newly generated keys have no funds.
+        f.stop_engine()
+        eligible = [f.funded[family][0] for family in f.families]
+        f.public = rotate(f, "resume", "paused.pool.json", "resumed.pool.json", eligible)
+        f.env["ENGINE_SIGNER_POOLS_FILE"] = str(f.dir / "resumed.pool.json")
         f.start_engine()
         archived = check_outcomes(f)
+        print("Verified that only resumed addresses received new work.")
         before = f.counts()
         # Once all work is durably terminal, retire every original member.
         # Exact retries still return their historical public addresses.
         f.stop_engine()
         retired = f.dir / "replacement.pool.json"
-        f.public = f.pool_command("generate", "--name", "payments", "--out", retired,
-                                  "--evm", str(int("evm" in f.families)),
-                                  "--solana", str(int("solana" in f.families)))
+        f.public = f.pool_command("inspect", "--file", retired)
         f.env["ENGINE_SIGNER_POOLS_FILE"] = str(retired)
         f.start_engine()
         for family in f.families:

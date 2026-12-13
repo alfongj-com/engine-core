@@ -32,6 +32,14 @@ class Balances(unittest.TestCase):
         with self.assertRaises(pb.Invalid):
             pb.members(json.dumps([POOL]), "other", "solana")
 
+    def test_draining_members_still_need_funds(self):
+        roster = [dict(POOL, draining=[B, GENESIS])]
+        self.assertEqual(pb.members(json.dumps(roster), "pay", "evm"), [A, B])
+        self.assertEqual(pb.members(json.dumps(roster), "pay", "solana"), [GENESIS])
+        for invalid in (None, True, [None], ["secret"], [A, A], [A, []], [GENESIS, B, B]):
+            with self.assertRaises(pb.Invalid):
+                pb.members(json.dumps([dict(POOL, draining=invalid)]), "pay", "evm")
+
     def test_network_and_amount_validation_precede_rpc(self):
         for url in ("", "http://example.org", "https://user:pass@example.org/",
                     "file:///tmp/secret", "https://example.org/#fragment"):

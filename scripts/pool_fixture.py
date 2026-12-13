@@ -358,6 +358,9 @@ def expected_member(original, family, identifier):
         digest.update(len(encoded).to_bytes(8, "big") + encoded)
     number = int.from_bytes(digest.digest()[:8], "big")
     members = original[family]
+    if original.get("draining"):
+        members = [key for key in members if key not in original["draining"]]
+    require(members, "No eligible member")
     return members[(number * len(members)) // 2**64]
 
 

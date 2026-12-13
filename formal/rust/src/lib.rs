@@ -697,14 +697,15 @@ mod proofs {
     #[kani::proof]
     fn fresh_pool_assignment_is_in_the_unique_hash_bucket() {
         let members: usize = kani::any();
+        let eligible: usize = kani::any();
         let hash: u64 = kani::any();
-        let result = routing::select(members, routing::Assignment::Fresh(hash));
-        if members == 0 || members > 256 {
-            assert!(result.is_none());
+        let result = routing::select(members, eligible, routing::Assignment::Fresh(hash));
+        if eligible == 0 || eligible > members || members > 256 {
+            assert!(result.is_none(), "reject empty or inconsistent eligibility");
         } else {
             let index = result.unwrap();
-            assert!(index < members, "pool boundary");
-            let scaled = u128::from(hash) * members as u128;
+            assert!(index < eligible, "pool boundary");
+            let scaled = u128::from(hash) * eligible as u128;
             let width = 1u128 << 64;
             assert!(index as u128 * width <= scaled);
             assert!(scaled < (index as u128 + 1) * width);
@@ -714,14 +715,57 @@ mod proofs {
     #[kani::proof]
     fn pool_retries_preserve_identity_or_fail_closed() {
         let members: usize = kani::any();
+        let eligible: usize = kani::any();
         let pin: Option<usize> = kani::any();
-        let result = routing::select(members, routing::Assignment::Pinned(pin));
-        let valid = members > 0 && members <= 256 && pin.is_some_and(|index| index < members);
+        let result = routing::select(members, eligible, routing::Assignment::Pinned(pin));
+        let valid =
+            eligible <= members && members <= 256 && pin.is_some_and(|index| index < members);
         if valid {
             assert!(result == pin, "preserve pin");
         } else {
             assert!(result.is_none(), "never reassign a missing pin");
         }
+    }
+
+    #[kani::proof]
+    fn last_eligible_bucket_and_last_installed_pin_remain_distinct() {
+        use routing::Assignment::{Fresh, Pinned};
+        let total: usize = kani::any();
+        let eligible: usize = kani::any();
+        kani::assume(0 < eligible && eligible < total && total <= 256);
+        let fresh = routing::select(total, eligible, Fresh(u64::MAX));
+        let retained = routing::select(total, eligible, Pinned(Some(total - 1)));
+        assert!(fresh == Some(eligible - 1), "last eligible bucket");
+        assert!(retained == Some(total - 1), "last installed pin");
+        assert!(fresh != retained, "separate key spaces");
+    }
+
+    #[kani::proof]
+    fn only_draining_signers_can_leave_the_roster() {
+        use routing::{MemberChange::*, MemberState::*};
+        let state = match kani::any::<u8>() {
+            0 => Eligible,
+            1 => Draining,
+            _ => Retired,
+        };
+        let change = match kani::any::<u8>() {
+            0 => Drain,
+            1 => Resume,
+            _ => Retire,
+        };
+        let after = routing::transition(state, change);
+        assert!(
+            (after == Some(Draining)) == (state == Eligible && change == Drain),
+            "pause only eligible member"
+        );
+        assert!(
+            (after == Some(Eligible)) == (state == Draining && change == Resume),
+            "resume only draining member"
+        );
+        assert!(
+            (after == Some(Retired)) == (state == Draining && change == Retire),
+            "retire only draining member"
+        );
     }
 
     #[kani::proof]
@@ -1147,10 +1191,43 @@ mod tests {
         assert!(!policy::fits(1, usize::MAX, 1, 1));
         for n in 1..=256 {
             use routing::Assignment::*;
-            assert_eq!(routing::select(n, Fresh(0)), Some(0));
-            assert_eq!(routing::select(n, Fresh(u64::MAX)), Some(n - 1));
-            assert_eq!(routing::select(n, Pinned(None)), None);
-            assert_eq!(routing::select(n, Pinned(Some(n))), None);
+            assert_eq!(routing::select(n, n, Fresh(0)), Some(0));
+            assert_eq!(routing::select(n, n, Fresh(u64::MAX)), Some(n - 1));
+            assert_eq!(routing::select(n, n, Pinned(None)), None);
+            assert_eq!(routing::select(n, n, Pinned(Some(n))), None);
+        }
+    }
+
+    #[test]
+    fn eligibility_and_rotation_reference_table() {
+        use routing::{Assignment::*, MemberChange::*, MemberState::*};
+        for total in 0..=257 {
+            for eligible in 0..=total + 1 {
+                let well_formed = total <= 256 && eligible <= total;
+                let first = well_formed && eligible != 0;
+                assert_eq!(
+                    routing::select(total, eligible, Fresh(0)),
+                    first.then_some(0)
+                );
+                assert_eq!(
+                    routing::select(total, eligible, Fresh(u64::MAX)),
+                    first.then(|| eligible - 1)
+                );
+                assert_eq!(
+                    routing::select(total, eligible, Pinned(Some(0))),
+                    (well_formed && total > 0).then_some(0)
+                );
+            }
+        }
+        let table = [
+            [Some(Draining), None, None],
+            [None, Some(Eligible), Some(Retired)],
+            [None, None, None],
+        ];
+        for (i, state) in [Eligible, Draining, Retired].into_iter().enumerate() {
+            for (j, action) in [Drain, Resume, Retire].into_iter().enumerate() {
+                assert_eq!(routing::transition(state, action), table[i][j]);
+            }
         }
     }
 

@@ -11,15 +11,45 @@ pub enum Assignment {
     Pinned(Option<usize>),
 }
 
-/// Scale the entire 64-bit hash space into equal-sized buckets (up to one
-/// hash value of rounding). A pin is an identity lookup, never an old index.
-pub fn select(members: usize, assignment: Assignment) -> Option<usize> {
-    if members == 0 || members > MAX_MEMBERS {
+/// A fresh index addresses only the sorted eligible keys. A pin addresses
+/// the full installed roster, including keys draining previously signed or
+/// admitted work. The two index spaces must never be interchanged.
+pub fn select(members: usize, eligible: usize, assignment: Assignment) -> Option<usize> {
+    if members == 0 || members > MAX_MEMBERS || eligible > members {
         return None;
     }
     match assignment {
-        Assignment::Fresh(hash) => Some(((u128::from(hash) * members as u128) >> 64) as usize),
+        Assignment::Fresh(_) if eligible == 0 => None,
+        Assignment::Fresh(hash) => Some(((u128::from(hash) * eligible as u128) >> 64) as usize),
         Assignment::Pinned(Some(index)) if index < members => Some(index),
         Assignment::Pinned(_) => None,
+    }
+}
+
+/// Offline operator action on an explicitly named public address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberChange {
+    Drain,
+    Resume,
+    Retire,
+}
+
+/// The only legal changes to the state of an installed key. Retirement
+/// creates a new file. Activation needs a separate live-journal check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MemberState {
+    Eligible,
+    Draining,
+    Retired,
+}
+
+pub(super) fn transition(state: MemberState, change: MemberChange) -> Option<MemberState> {
+    use MemberChange::*;
+    use MemberState::*;
+    match (state, change) {
+        (Eligible, Drain) => Some(Draining),
+        (Draining, Resume) => Some(Eligible),
+        (Draining, Retire) => Some(Retired),
+        _ => None,
     }
 }

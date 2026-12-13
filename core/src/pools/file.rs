@@ -4,7 +4,7 @@ use super::*;
 use serde::Deserialize;
 use solana_signer::Signer;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs::{File, OpenOptions},
     io::{Read, Write},
     path::Path,
@@ -29,6 +29,8 @@ struct Keys {
     evm: Vec<String>,
     #[serde(default)]
     solana: Vec<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    draining: Vec<String>,
 }
 
 impl Drop for Keys {
@@ -49,6 +51,97 @@ fn check_counts(evm: usize, solana: usize) -> Result<(), EngineError> {
         ));
     }
     Ok(())
+}
+
+fn canonical_member(value: &str) -> Result<String, EngineError> {
+    let invalid_address = || invalid("Expected a public EVM address or Solana public key");
+    if value.starts_with("0x") {
+        return value
+            .parse::<Address>()
+            .map(|k| k.to_string())
+            .map_err(|_| invalid_address());
+    }
+    value
+        .parse::<Pubkey>()
+        .map(|k| k.to_string())
+        .map_err(|_| invalid_address())
+}
+
+fn evm_signer(key: &str) -> Result<Secp256k1Signer, EngineError> {
+    key.parse::<Secp256k1Signer>()
+        .map_err(|_| invalid("Invalid EVM private key in signer pool"))
+}
+
+fn solana_payer(bytes: &[u8]) -> Result<Keypair, EngineError> {
+    Keypair::try_from(bytes)
+        .map_err(|_| invalid("Expected a valid 64-byte Solana keypair in signer pool"))
+}
+
+impl Keys {
+    fn change(
+        &mut self,
+        members: &Pool,
+        action: MemberChange,
+        addresses: &[String],
+    ) -> Result<(), EngineError> {
+        use routing::{MemberState::*, transition};
+        if addresses.is_empty() || addresses.len() > self.evm.len() + self.solana.len() {
+            return Err(invalid(
+                "Select one or more distinct members of the named pool",
+            ));
+        }
+        let mut draining: BTreeSet<_> = members.draining.iter().cloned().collect();
+        let installed: HashSet<_> = members
+            .evm
+            .keys()
+            .map(ToString::to_string)
+            .chain(members.solana.keys().map(ToString::to_string))
+            .collect();
+        let mut selected = HashSet::new();
+        for address in addresses {
+            let key = canonical_member(address)?;
+            if !installed.contains(&key) || !selected.insert(key.clone()) {
+                return Err(invalid("Unknown or repeated member in the named pool"));
+            }
+            let current = if draining.contains(&key) {
+                Draining
+            } else {
+                Eligible
+            };
+            match transition(current, action) {
+                Some(Draining) => {
+                    draining.insert(key);
+                }
+                Some(Eligible | Retired) => {
+                    draining.remove(&key);
+                }
+                None => {
+                    return Err(invalid(
+                        "Drain an eligible member before resuming or retiring it",
+                    ));
+                }
+            }
+        }
+        if action == MemberChange::Retire {
+            // Private arrays follow file order, not canonical public order.
+            // Identify each removal by deriving its address again.
+            for i in (0..self.evm.len()).rev() {
+                if selected.remove(&evm_signer(&self.evm[i])?.address().to_string()) {
+                    self.evm.remove(i).zeroize();
+                }
+            }
+            for i in (0..self.solana.len()).rev() {
+                if selected.remove(&solana_payer(&self.solana[i])?.pubkey().to_string()) {
+                    self.solana.remove(i).zeroize();
+                }
+            }
+            if !selected.is_empty() {
+                return Err(invalid_file());
+            }
+        }
+        self.draining = draining.into_iter().collect();
+        Ok(())
+    }
 }
 
 impl Config {
@@ -101,26 +194,58 @@ impl Config {
             check_counts(keys.evm.len(), keys.solana.len())?;
             let mut pool = Pool::default();
             for key in &keys.evm {
-                let signer = key
-                    .parse::<Secp256k1Signer>()
-                    .map_err(|_| invalid("Invalid EVM private key in signer pool"))?;
+                let signer = evm_signer(key)?;
                 if !addresses.insert(signer.address()) {
                     return Err(invalid("Repeated EVM signer in pool configuration"));
                 }
                 pool.evm.insert(signer.address(), signer);
             }
             for bytes in &keys.solana {
-                let keypair = Keypair::try_from(bytes.as_slice()).map_err(|_| {
-                    invalid("Expected a valid 64-byte Solana keypair in signer pool")
-                })?;
+                let keypair = solana_payer(bytes)?;
                 if !payers.insert(keypair.pubkey()) {
                     return Err(invalid("Repeated Solana signer in pool configuration"));
                 }
                 pool.solana.insert(keypair.pubkey(), keypair);
             }
+            let draining = keys
+                .draining
+                .iter()
+                .map(|s| canonical_member(s))
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            pool.eligible_evm = pool
+                .evm
+                .keys()
+                .copied()
+                .filter(|k| !draining.contains(&k.to_string()))
+                .collect();
+            pool.eligible_solana = pool
+                .solana
+                .keys()
+                .copied()
+                .filter(|k| !draining.contains(&k.to_string()))
+                .collect();
+            let excluded = pool.evm.len() + pool.solana.len()
+                - pool.eligible_evm.len()
+                - pool.eligible_solana.len();
+            if draining.len() != keys.draining.len() || draining.len() != excluded {
+                return Err(invalid(
+                    "Unknown or repeated draining member in a signer pool",
+                ));
+            }
+            pool.draining = draining.into_iter().collect();
             pools.0.insert(keys.name.clone(), pool);
         }
         Ok(pools)
+    }
+
+    fn publish(&self, path: &Path) -> Result<Vec<PoolAddresses>, EngineError> {
+        let public = self.load()?.addresses();
+        self.write_new(path)?;
+        // Only return addresses for funding after the persisted keys roundtrip.
+        if SignerPools::read(path)?.addresses() != public {
+            return Err(invalid("Pool verification failed. Do not fund the output"));
+        }
+        Ok(public)
     }
 
     fn write_new(&self, path: &Path) -> Result<(), EngineError> {
@@ -170,6 +295,28 @@ impl SignerPools {
         solana: usize,
         source: Option<&Path>,
     ) -> Result<Vec<PoolAddresses>, EngineError> {
+        Self::provision(path, name, evm, solana, source, source.is_none())
+    }
+
+    /// Provision a distinct pool in an existing private file.
+    pub fn add(
+        path: &Path,
+        name: &str,
+        evm: usize,
+        solana: usize,
+        source: &Path,
+    ) -> Result<Vec<PoolAddresses>, EngineError> {
+        Self::provision(path, name, evm, solana, Some(source), true)
+    }
+
+    fn provision(
+        path: &Path,
+        name: &str,
+        evm: usize,
+        solana: usize,
+        source: Option<&Path>,
+        create: bool,
+    ) -> Result<Vec<PoolAddresses>, EngineError> {
         check_counts(evm, solana)?;
         if !valid_name(name) {
             return Err(invalid("Invalid signer pool name"));
@@ -181,13 +328,20 @@ impl SignerPools {
         } else {
             Config {
                 version: 1,
-                pools: vec![Keys {
-                    name: name.into(),
-                    evm: vec![],
-                    solana: vec![],
-                }],
+                pools: vec![],
             }
         };
+        if create {
+            if config.pools.len() >= MAX_POOLS || config.pools.iter().any(|p| p.name == name) {
+                return Err(invalid("Choose a new name and keep at most 32 pools"));
+            }
+            config.pools.push(Keys {
+                name: name.into(),
+                evm: vec![],
+                solana: vec![],
+                draining: vec![],
+            });
+        }
         let keys = config
             .pools
             .iter_mut()
@@ -202,12 +356,27 @@ impl SignerPools {
         for _ in 0..solana {
             keys.solana.push(Keypair::new().to_bytes().to_vec());
         }
-        let public = config.load()?.addresses();
-        config.write_new(path)?;
-        // Publish addresses for funding only after the persisted keys roundtrip.
-        if Self::read(path)?.addresses() != public {
-            return Err(invalid("Pool verification failed. Do not fund the output"));
-        }
-        Ok(public)
+        config.publish(path)
+    }
+
+    /// Create a proposed configuration without modifying the source file.
+    /// Startup checks every live assignment against the resulting key set.
+    pub fn change_members(
+        path: &Path,
+        name: &str,
+        source: &Path,
+        action: MemberChange,
+        addresses: &[String],
+    ) -> Result<Vec<PoolAddresses>, EngineError> {
+        let mut config = Config::read(source)?;
+        let installed = config.load()?;
+        let members = installed.pool(name)?;
+        let keys = config
+            .pools
+            .iter_mut()
+            .find(|keys| keys.name == name)
+            .ok_or_else(invalid_file)?;
+        keys.change(members, action, addresses)?;
+        config.publish(path)
     }
 }
