@@ -15,7 +15,7 @@ fn wire_matches_sdk_bincode_for_legacy_and_v0_and_preserves_signed_messages() {
     };
     for message in [
         VersionedMessage::Legacy(Message::new_with_blockhash(
-            &[instruction.clone()],
+            std::slice::from_ref(&instruction),
             Some(&payer.pubkey()),
             &blockhash,
         )),
