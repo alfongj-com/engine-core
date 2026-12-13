@@ -2074,5 +2074,83 @@
     "config": "EoaClaim_staleRetry.cfg",
     "expected": "invariant:NoStaleRetry",
     "kind": "witness"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_first.cfg",
+    "expected": "invariant:ExactEvidence",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_short.cfg",
+    "expected": "invariant:ExactEvidence",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_boundary.cfg",
+    "expected": "invariant:ExactEvidence",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_second.cfg",
+    "expected": "invariant:ExactEvidence",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_anchor.cfg",
+    "expected": "invariant:ExactEvidence",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_identity.cfg",
+    "expected": "invariant:ExactEvidence",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_last.cfg",
+    "expected": "invariant:ExactEvidence",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_persist.cfg",
+    "expected": "invariant:QualifiedAnchor",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_drop.cfg",
+    "expected": "invariant:NoDroppedResult",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_status.cfg",
+    "expected": "invariant:SameOutcome",
+    "kind": "fault"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_exact.cfg",
+    "expected": "invariant:NoExactSuccess",
+    "kind": "witness"
+  },
+  {
+    "module": "DepthPoll",
+    "config": "DepthPoll_older.cfg",
+    "expected": "invariant:NoOlderRevert",
+    "kind": "witness"
   }
 ]

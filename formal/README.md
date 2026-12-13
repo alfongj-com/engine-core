@@ -11,8 +11,9 @@ decisions cannot erase prior events or reopen execution. The
 decisions to actual SQLite and Redis. [Model replay](pools.md#replay-the-journal)
 also exercises every distinct durable change in the two-intent pool model
 through the Rust journal. [Receipt replay](finality.md#replay-finalized-receipts)
-feeds every distinct completed poll in the finalized EVM model through the
-production confirmation worker. [Solana replay](solana.md#replay-reconciliation-rounds)
+feeds every distinct completed poll from the finalized and
+[depth](finality.md#replay-depth-receipts) EVM models through the production
+confirmation worker. [Solana replay](solana.md#replay-reconciliation-rounds)
 checks the last two reconciliation and broadcast credits, including a second
 history query after expiry. Other tests exercise signed transactions, HTTP
 and local chains.
@@ -45,6 +46,7 @@ and local chains.
 | Redis admission projection | Immutable request per retained Redis ID; atomic identity/queue admission; active identity survives cancellation; finite Redis retention boundary | [Admission model](admission.md); the server's independent journal adds longer-lived identity protection |
 | Finality | Provisional inclusion, orphaning and re-inclusion; both success and revert wait for canonical finality evidence | [Finality model](finality.md); honest RPC/stable consensus assumptions, explicit depth and catastrophic boundaries |
 | Checkpoint races | Concurrent advancement, fork and policy conflicts, restart and the terminal halt fence | [CheckpointRace and Rust proofs](finality.md#checkpointrace) |
+| EVM depth observations | Exact and higher heads require stable receipt, checkpoint and tip reads for both execution outcomes | [DepthPoll and worker replay](finality.md#replay-depth-receipts) |
 | Depth checkpoint continuity | A shallow tip reorg above the qualified boundary must not halt; a qualified-boundary contradiction must halt | [Depth checkpoint model](depth-checkpoint.md); one checkpoint, explicit rollback boundary |
 | Redis disaster recovery | Durable attempt before authorization; immutable global replay binding; durable pending transitions and acknowledgement; exact restart repair/rollback halt; offline quarantine and original-payload retries | [Recovery authority model](disaster-recovery.md); one host/owner, retained local authority, not SQLite/filesystem refinement |
 | Fee arithmetic | Supplied caps, priority/total ordering, nondecrease when permitted, overflow-safe computation | [Production Rust proofs](fees.md) |

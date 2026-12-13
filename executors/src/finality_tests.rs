@@ -99,7 +99,7 @@ struct State {
     block_overrides: std::collections::BTreeMap<u64, B256>,
     unsupported: bool,
     calls: Vec<String>,
-    scripted: Option<std::collections::VecDeque<(&'static str, u64, B256)>>,
+    scripted: Option<observations::Replies>,
 }
 struct Fixture {
     state: Arc<Mutex<State>>,
@@ -178,18 +178,24 @@ impl Fixture {
                         "tw_getTransactionHash" => {
                             json!({"result":{"status":"success","transactionHash":B256::repeat_byte(1)}})
                         }
+                        // A scheduling hint. Depth observations script a separate
+                        // latest block and all numbered reads as settlement evidence.
+                        "eth_blockNumber" if state.scripted.is_some() => json!({"result":"0xd"}),
                         "eth_getTransactionCount" => json!({"result":"0x1"}),
                         "eth_getBalance" => json!({"result":"0xde0b6b3a7640000"}),
                         "eth_getBlockByNumber" => {
                             let tag = request["params"][0].as_str().unwrap();
                             if let Some(replies) = &mut state.scripted {
-                                let (expected, number, hash) =
+                                let (expected, header) =
                                     replies.pop_front().expect("unexpected finality read");
                                 assert_eq!(tag, expected);
-                                let mut block: Block = Block::default();
-                                block.header.number = number;
-                                block.header.hash = hash;
-                                json!({"result": block})
+                                let value = header.map(|(number, hash)| {
+                                    let mut block: Block = Block::default();
+                                    block.header.number = number;
+                                    block.header.hash = hash;
+                                    block
+                                });
+                                json!({"result": value})
                             } else if tag == "finalized" && state.unsupported {
                                 json!({"error":{"code":-32602,"message":"finalized unsupported"}})
                             } else {

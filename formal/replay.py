@@ -25,6 +25,8 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/tla/Finality.tla", "formal/tla/Finality.cfg", "formal/FinalityObservations.tla",
           "formal/finality-observations.json", "executors/src/finality_observations.rs",
           "executors/src/finality_tests.rs",
+          "formal/tla/DepthPoll.tla", "formal/tla/DepthPoll.cfg",
+          "formal/DepthPollObservations.tla", "formal/depth-observations.json",
           "formal/tla/SolanaRecovery.tla", "formal/tla/SolanaRecoveryRounds.cfg",
           "formal/SolanaObservations.tla", "formal/solana-observations.json",
           "executors/src/solana_executor/observations.rs", "executors/src/solana_executor/recovery_tests.rs",
@@ -74,17 +76,29 @@ def check_polls(rows):
     return len(actual)
 
 
+DEPTH_POLL_STATES = 98
+
+
+def check_depth(rows):
+    actual = sorted(set(map(tuple, rows)))
+    expected = json.loads((HERE / "depth-observations.json").read_text())
+    if len(actual) != 73 or list(map(list, actual)) != expected:
+        raise RuntimeError(f"Review the changed DepthPoll projection: {actual}")
+    return len(actual)
+
+
 def replay_polls(directory, binary):
     count = check_polls(observe(directory, "Finality", "FinalityObservations", 752))
+    depth = check_depth(observe(directory, "DepthPoll", "DepthPollObservations", DEPTH_POLL_STATES))
     os.environ["ENGINE_TLC_POLL_RESULTS"] = str(directory)
     os.environ.pop("ENGINE_TEST_FINALITY_OBSERVATION", None)
     local_redis_tests.run(binary, [
         ["cargo", "test", "--locked", "-p", "engine-executors", "--lib",
          "finality::tests::observations::projected_polls", "--", "--exact", "--ignored"]
     ])
-    if (directory / "polls").read_text() != str(count):
+    if (directory / "polls").read_text() != str(count + depth):
         raise RuntimeError("Rust did not confirm every finality poll")
-    return count
+    return count, depth
 
 
 SOLANA_ROUND_STATES = 683
@@ -148,8 +162,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
-        polls = replay_polls(directory, binary)
-        print(f"{polls} finality observations matched in both stores", flush=True)
+        polls, depth = replay_polls(directory, binary)
+        print(f"{polls} finalized and {depth} depth observations matched in both stores", flush=True)
         rounds = replay_rounds(directory, binary)
         print(f"{rounds} Solana reconciliation rounds matched in the worker and Redis", flush=True)
         edges = capture(directory)
@@ -177,6 +191,7 @@ def main():
                   projection_sha256=digest, source_sha256=sources, passed=True,
                   solana={"model": "SolanaRecovery", "config": "SolanaRecoveryRounds",
                           "states": SOLANA_ROUND_STATES, "observations": rounds},
+                  depth={"model": "DepthPoll", "states": DEPTH_POLL_STATES, "observations": depth},
                   finality={"model": "Finality", "states": 752, "observations": polls})
     report.parent.mkdir(exist_ok=True)
     report.write_text(json.dumps(result, indent=2) + "\n")

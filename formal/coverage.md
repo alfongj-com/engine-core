@@ -43,6 +43,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 | Expired/absent Solana status cannot justify a fresh signature | Solana model, [32 round replays](solana.md#replay-reconciliation-rounds) and actual stale-history fixtures | Durable nonce intentionally unsupported; provider honesty is an assumption |
 | Solana send budgets survive crash/resume/restoration | Redis worker model plus retained-attempt model: conditional 20 original grants and independently durable 20 recovery grants; lost return burns credit | Original-counter rollback before mode activation is an explicit negative boundary; repeated restoration resets local read allowance; clocks and lifetime read counts are not proved |
 | Ordinary pre-finality reorgs cannot produce a terminal outcome | [Finality model and completed-poll replay](finality.md#replay-finalized-receipts), checkpoint CAS, executor tests and Anvil success/revert cases | One height in replay. Provider qualification, continuous monitoring, independent consensus verification, legacy policy migration, dishonest RPC and finalized rollback remain outside the guarantee. |
+| Depth settlement requires stable evidence and retains the qualified checkpoint | [DepthPoll and 73 worker replays](finality.md#replay-depth-receipts) cover short, exact and higher tips for both outcomes | One receipt at height 10 with depth two. Independent RPC observations cannot establish consensus or rule out a later rollback. |
 | Shallow reorg above the depth-qualified boundary must not halt settlement | DepthCheckpoint model with old-tip and ignored-conflict mutations; five TLC cases and core/executor regressions passed | Migration and cross-model composition; deeper depth rollback remains a negative boundary |
 | Redis loss/rollback cannot authorize a fresh identity when local authority survives | DisasterRecovery model + journal failure-cut/SIGKILL tests + integrated process harness | Real power-loss/fsync assurance, authority loss/rollback, multi-host fencing, projection repair availability; no SQLite/filesystem refinement proof |
 | Interrupted journal-to-Redis publication does not authorize a send before acknowledgement | DisasterRecoveryProjection model + SIGKILL at commit/CAS/ack, lost reply, migration, rollback and cancellation regressions | FULL SQLite durability and exclusive owner are assumed; no automatic repair without exact pending witness |
@@ -74,7 +75,7 @@ recovery scheduler's liveness or a new TLC case.
 ## Next verification work
 
 1. Qualify actual chain/provider finality semantics, model policy migration
-   for legacy work, and extend finality replay to depth and concurrent checkpoints.
+   for legacy work, and extend finality replay to concurrent checkpoints.
    Do not treat a provider's returned tag as a consensus proof.
 2. Exercise real power-loss/storage failures, specify authoritative-ledger backup
    and multi-host fencing, and improve safe projection repair. An older ledger

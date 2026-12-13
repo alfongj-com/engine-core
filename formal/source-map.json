@@ -23,7 +23,8 @@
       "models": [
         "Finality",
         "DepthCheckpoint",
-        "CheckpointRace"
+        "CheckpointRace",
+        "DepthPoll"
       ]
     },
     {
@@ -209,7 +210,8 @@
         "EoaRecovery",
         "Finality",
         "NonceAllocator",
-        "JournalGroup"
+        "JournalGroup",
+        "DepthPoll"
       ]
     },
     {
@@ -353,17 +355,19 @@
         "DisasterRecovery",
         "Finality",
         "DepthCheckpoint",
-        "CheckpointRace"
+        "CheckpointRace",
+        "DepthPoll"
       ]
     },
     {
       "path": "executors/src/finality_tests.rs",
-      "sha256": "6466c406655526a0ce3c91281a6c16af24afe03fe6f90f750a4cc1831d2c4dd3",
+      "sha256": "086888ae3c5f31a1eb13be4b6f6d77e0e55c60ec5bfc65a96c45baee8967a756",
       "models": [
         "DisasterRecovery",
         "Finality",
         "DepthCheckpoint",
-        "CheckpointRace"
+        "CheckpointRace",
+        "DepthPoll"
       ]
     },
     {
@@ -1328,7 +1332,8 @@
       "models": [
         "DepthCheckpoint",
         "Finality",
-        "CheckpointRace"
+        "CheckpointRace",
+        "DepthPoll"
       ]
     },
     {
@@ -1361,11 +1366,12 @@
     },
     {
       "path": "executors/src/finality_observations.rs",
-      "sha256": "d5cd644ce33f9993c560813e2ce1ddb8dbc1ab6251a9bca839e96b026943a0a1",
+      "sha256": "f5661138c8115d329a7a605bb36c5b9316a64aa341e853c5c7636c7db922537f",
       "models": [
         "Finality",
         "PooledExecution",
-        "CheckpointRace"
+        "CheckpointRace",
+        "DepthPoll"
       ]
     },
     {

@@ -52,8 +52,8 @@ SQLite replay binding, checkpoint and exact terminal evidence.
 
 The fixture uses a synthetic attempt, one signer, one height and a fixed
 candidate nonce count. It does not exercise signing, prove RPC honesty, or
-replay every scheduling or crash interleaving. Depth, catastrophic rollback
-and Solana have separate checks.
+replay every scheduling or crash interleaving. Catastrophic rollback and
+Solana have separate checks.
 
 The model collapses block heights to a checkpoint that either covers the
 receipt or does not. It does not model the arithmetic for a configured depth;
@@ -63,6 +63,38 @@ the later discovered depth-tip checkpoint availability defect. The separate
 boundary and cross-cycle continuity; all five cases and the corresponding
 implementation regressions pass in the [candidate record](https://github.com/alfongj-com/engine-core/blob/load-tests/formal/evidence/capacity-review/README.md). Both block identities
 and the weaker depth policy remain explicit.
+
+## Replay depth receipts
+
+The local EVM benchmark uses a two-block depth policy. The
+[DepthPoll model](tla/DepthPoll.tla) separates the receipt block, observed
+tip and qualified checkpoint in one poll. The receipt, if present, is at
+height 10. A tip at 11 is too early. Tips at 12 and 13 qualify checkpoints at
+10 and 11 respectively. When the receipt and checkpoint heights coincide,
+their hashes must agree even if two checkpoint reads agree with each other.
+
+The [observer](DepthPollObservations.tla) extracts all 73 distinct completed
+polls across 98 states. Each [row](depth-observations.json) contains the
+receipt outcome, first canonical read, tip, qualified boundary, second
+canonical read, boundary recheck, tip recheck, public decision and saved
+checkpoint height. A skipped read differs from an RPC returning no block.
+A different hash and a wrong block number are separate observations.
+
+`python3 formal/replay.py` compares the full projection with the reviewed
+rows. The [executor test](../executors/src/finality_observations.rs)
+runs each row through the same confirmation flow as the finalized-policy
+replay. A fixed high candidate count only allows polling to start. The four
+settling cases cover success and revert at each qualified height. For all
+other rows the submitted transaction retains its attempt without an expiry
+and the journal records neither terminal evidence nor a checkpoint.
+
+Ten fault cases remove individual reads or checks, allow early settlement,
+misclassify a revert, drop a result or save the tip. Two witnesses require
+settlement at the exact threshold and a revert beyond it. This model checks
+the evidence accepted from the RPC. It assumes a trusted provider and cannot
+prevent later rollbacks. [DepthCheckpoint](depth-checkpoint.md) covers
+cross-cycle continuity and [CheckpointRace](#checkpointrace) covers
+concurrent journal advancement separately.
 
 ## Configurations
 

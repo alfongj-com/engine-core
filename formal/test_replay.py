@@ -31,6 +31,17 @@ class PathTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             replay.check_polls(rows)
 
+    def test_depth_rejects_missing_reads_and_persisting_the_tip(self):
+        rows = json.loads((replay.HERE / "depth-observations.json").read_text())
+        self.assertEqual(73, replay.check_depth(rows + rows))
+        with self.assertRaises(RuntimeError):
+            replay.check_depth([r for r in rows if r[6] != "wrongHeight"])
+        reverted = next(r for r in rows if r[-2] == "revert" and r[2] == "beyond")
+        self.assertEqual(11, reverted[-1])
+        reverted[-1] = 13
+        with self.assertRaises(RuntimeError):
+            replay.check_depth(rows)
+
     def test_branches_merge_and_cyclic_edges_survive_prefix_removal(self):
         a, b, c, d = map(vertex, ["ready", "b", "c", "d"])
         edges = {(a, b), (a, c), (c, d), (b, d), (d, b)}
