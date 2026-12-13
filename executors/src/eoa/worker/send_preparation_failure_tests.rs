@@ -137,13 +137,14 @@ async fn durable_failure_resumes_pending_projection_without_signing_or_revival()
             .await
             .unwrap();
         assert_eq!(next, 0);
-        let observed = fixture.state.lock().unwrap();
-        assert!(observed.wires.is_empty());
-        assert!(
-            observed.rpc_methods.is_empty(),
-            "terminal cleanup cannot contact the RPC"
-        );
-        drop(observed);
+        {
+            let observed = fixture.state.lock().unwrap();
+            assert!(observed.wires.is_empty());
+            assert!(
+                observed.rpc_methods.is_empty(),
+                "terminal cleanup cannot contact the RPC"
+            );
+        }
         fixture.cleanup().await;
     })
     .await

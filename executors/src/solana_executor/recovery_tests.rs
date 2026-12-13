@@ -418,13 +418,14 @@ async fn persisted_before_send_crash_recovers_identical_bytes_without_signing() 
         SolanaExecutorError::TransactionSent { .. }
     ));
     finish(server).await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(
-        seen[2]["params"][0],
-        f.attempt.signed_transaction.as_ref().unwrap().as_str()
-    );
-    assert_eq!(seen[2]["params"][1]["maxRetries"], 0);
-    drop(seen);
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen[2]["params"][0],
+            f.attempt.signed_transaction.as_ref().unwrap().as_str()
+        );
+        assert_eq!(seen[2]["params"][1]["maxRetries"], 0);
+    }
     let stored = f.stored(&lock).await;
     assert_eq!(stored.signature, f.attempt.signature);
     assert_eq!(stored.broadcast_attempts, 1);
@@ -515,26 +516,27 @@ async fn serialized_hash_admission_and_rebroadcast_are_independent_of_finality()
         f.attempt.signature.to_string()
     );
     finish(server).await;
-    let requests = seen.lock().unwrap();
-    for index in [0, 4] {
-        assert_eq!(
-            requests[index]["params"][0],
-            f.attempt.blockhash.to_string()
-        );
-        assert_eq!(requests[index]["params"][1]["commitment"], "processed");
+    {
+        let requests = seen.lock().unwrap();
+        for index in [0, 4] {
+            assert_eq!(
+                requests[index]["params"][0],
+                f.attempt.blockhash.to_string()
+            );
+            assert_eq!(requests[index]["params"][1]["commitment"], "processed");
+        }
+        for index in [1, 5] {
+            assert_eq!(
+                requests[index]["params"][0],
+                f.attempt.signed_transaction.as_ref().unwrap().as_str()
+            );
+            assert_eq!(
+                requests[index]["params"][1]["preflightCommitment"],
+                "processed"
+            );
+        }
+        assert_eq!(requests[7]["params"][1]["commitment"], "finalized");
     }
-    for index in [1, 5] {
-        assert_eq!(
-            requests[index]["params"][0],
-            f.attempt.signed_transaction.as_ref().unwrap().as_str()
-        );
-        assert_eq!(
-            requests[index]["params"][1]["preflightCommitment"],
-            "processed"
-        );
-    }
-    assert_eq!(requests[7]["params"][1]["commitment"], "finalized");
-    drop(requests);
     let stored = f.stored(&lock).await;
     assert_eq!(stored.broadcast_attempts, 2);
     assert_eq!(stored.signed_transaction, f.attempt.signed_transaction);
@@ -574,10 +576,11 @@ async fn serialized_hash_not_visible_is_retried_before_signing() {
         ))
     ));
     finish(server).await;
-    let requests = seen.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0]["params"][1]["commitment"], "processed");
-    drop(requests);
+    {
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["params"][1]["commitment"], "processed");
+    }
     lock.release().await.unwrap();
     f.cleanup().await;
 }
@@ -860,15 +863,16 @@ async fn lost_response_and_already_processed_reconcile_one_signature() {
         f.attempt.signature.to_string()
     );
     finish(server).await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen[0]["params"][0], seen[3]["params"][0]);
-    assert_eq!(
-        seen.iter()
-            .filter(|r| r["method"] == "sendTransaction")
-            .count(),
-        2
-    );
-    drop(seen);
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0]["params"][0], seen[3]["params"][0]);
+        assert_eq!(
+            seen.iter()
+                .filter(|r| r["method"] == "sendTransaction")
+                .count(),
+            2
+        );
+    }
     assert_eq!(f.stored(&lock).await.broadcast_attempts, 2);
     lock.release().await.unwrap();
     f.cleanup().await;
@@ -1396,15 +1400,16 @@ async fn confirmed_revert_then_reorg_cannot_terminate_or_resign_a_legacy_confirm
         "finalized matching success should reconcile the original attempt"
     );
     finish(server).await;
-    let requests = seen.lock().unwrap();
-    assert_eq!(requests.len(), 6);
-    assert_eq!(requests[5]["params"][1]["commitment"], "finalized");
-    assert!(
-        !requests
-            .iter()
-            .any(|request| request["method"] == "sendTransaction")
-    );
-    drop(requests);
+    {
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[5]["params"][1]["commitment"], "finalized");
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request["method"] == "sendTransaction")
+        );
+    }
     assert_eq!(
         f.stored(&lock).await.signed_transaction,
         f.attempt.signed_transaction
@@ -2197,22 +2202,25 @@ async fn lost_terminal_publication_reply_retries_original_signature_without_sign
         f.stored(&lock).await.signed_transaction,
         f.attempt.signed_transaction
     );
-    let requests = seen.lock().unwrap();
-    assert_eq!(requests.len(), 4);
-    for request in requests.iter() {
-        match request["method"].as_str().unwrap() {
-            "getSignatureStatuses" => assert_eq!(
-                request["params"][0],
-                json!([f.attempt.signature.to_string()])
-            ),
-            "getTransaction" => {
-                assert_eq!(request["params"][0], f.attempt.signature.to_string());
-                assert_eq!(request["params"][1]["commitment"], "finalized");
+    {
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        for request in requests.iter() {
+            match request["method"].as_str().unwrap() {
+                "getSignatureStatuses" => assert_eq!(
+                    request["params"][0],
+                    json!([f.attempt.signature.to_string()])
+                ),
+                "getTransaction" => {
+                    assert_eq!(request["params"][0], f.attempt.signature.to_string());
+                    assert_eq!(request["params"][1]["commitment"], "finalized");
+                }
+                method => {
+                    panic!("recovery must not sign, fetch a blockhash, or broadcast: {method}")
+                }
             }
-            method => panic!("recovery must not sign, fetch a blockhash, or broadcast: {method}"),
         }
     }
-    drop(requests);
     lock.release().await.unwrap();
 
     // A mismatched marker remains a permanent halt even after this legitimate
