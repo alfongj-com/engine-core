@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::ops::Deref;
 use twmq::redis::{AsyncCommands, aio::ConnectionManager};
 
+mod admission;
 mod atomic;
 mod borrowed;
 mod pending;
@@ -429,26 +430,6 @@ static SUBMITTED_PAGE_SCRIPT: std::sync::LazyLock<twmq::redis::Script> =
             "#,
         )
     });
-
-static ADD_TRANSACTION_SCRIPT: std::sync::LazyLock<twmq::redis::Script> = std::sync::LazyLock::new(
-    || {
-        twmq::redis::Script::new(
-            r#"
-            local existing = redis.call('HGET', KEYS[1], 'user_request')
-            if existing then
-                if existing == ARGV[2] then return 0 end
-                return -1
-            end
-            -- A partial/corrupt record also needs reconciliation, not overwrite.
-            if redis.call('EXISTS', KEYS[1]) == 1 then return -1 end
-            if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then return -2 end
-            redis.call('HSET', KEYS[1], 'user_request', ARGV[2], 'status', 'pending', 'created_at', ARGV[3])
-            redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
-            return 1
-        "#,
-        )
-    },
-);
 
 /// Type of nonce allocation for transaction processing
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1027,39 +1008,6 @@ impl EoaExecutorStore {
             Some(count) => Ok(count),
             None => Err(self.nonce_sync_required_error()),
         }
-    }
-
-    /// Add a transaction to the pending queue and store its data
-    /// This is called when a new transaction request comes in for an EOA
-    pub async fn add_transaction(
-        &self,
-        transaction_request: EoaTransactionRequest,
-    ) -> Result<(), TransactionStoreError> {
-        let transaction_id = &transaction_request.transaction_id;
-        let user_request_json = serde_json::to_string(&transaction_request)?;
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-
-        // Admission is immutable for the lifetime of the retained request. A
-        // retry must never turn a borrowed/submitted/completed intent pending.
-        let outcome: i64 = ADD_TRANSACTION_SCRIPT
-            .key(self.transaction_data_key_name(transaction_id))
-            .key(self.pending_transactions_zset_name())
-            .arg(transaction_id)
-            .arg(user_request_json)
-            .arg(now)
-            .arg(MAX_PENDING_TRANSACTIONS)
-            .invoke_async(&mut self.redis.clone())
-            .await?;
-
-        if outcome == -2 {
-            return Err(TransactionStoreError::CapacityExceeded);
-        }
-        if outcome == -1 {
-            return Err(TransactionStoreError::TransactionConflict {
-                transaction_id: transaction_id.clone(),
-            });
-        }
-        Ok(())
     }
 
     /// Reject a full queue before writing a new durable admission. The atomic

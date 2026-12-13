@@ -19,7 +19,7 @@ use engine_executors::{
         send::{Eip7702SendHandler, Eip7702SendJobData},
     },
     eoa::{
-        EoaExecutorJobHandler, EoaExecutorStore, EoaExecutorWorkerJobData, EoaTransactionRequest,
+        EoaExecutorJobHandler, EoaExecutorStore, EoaTransactionRequest,
         authorization_cache::EoaAuthorizationCache,
     },
     external_bundler::{
@@ -435,9 +435,13 @@ impl ExecutionRouter {
             return Ok(());
         };
 
-        // Add transaction to the store
+        // Project pending state, registry and wallet wakeup in one Redis command.
         eoa_executor_store
-            .add_transaction(eoa_transaction_request)
+            .admit(
+                eoa_transaction_request,
+                &self.transaction_registry,
+                &self.eoa_executor_queue,
+            )
             .await
             .map_err(|e| {
                 crate::recovery::eoa_enqueue_error(
@@ -446,34 +450,6 @@ impl ExecutionRouter {
                     engine_core::recovery::global().is_some(),
                 )
             })?;
-
-        // Register transaction in registry
-        self.transaction_registry
-            .set_transaction_queue(&base_execution_options.idempotency_key, "eoa_executor")
-            .await
-            .map_err(|e| TwmqError::Runtime {
-                message: format!("Failed to register transaction: {e}"),
-            })?;
-
-        // Ensure an idempotent job exists for this EOA:chain combination
-        let eoa_job_data = EoaExecutorWorkerJobData {
-            eoa_address: eoa_execution_options.from,
-            chain_id: base_execution_options.chain_id,
-            noop_signing_credential: signing_credential,
-        };
-
-        // Create idempotent job for this EOA:chain - only one will exist
-        let job_id = format!(
-            "eoa_{}_{}",
-            eoa_execution_options.from, base_execution_options.chain_id
-        );
-
-        self.eoa_executor_queue
-            .clone()
-            .job(eoa_job_data)
-            .with_id(&job_id)
-            .push()
-            .await?;
 
         tracing::debug!(
             transaction_id = base_execution_options.idempotency_key,

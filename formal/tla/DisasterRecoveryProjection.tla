@@ -135,7 +135,10 @@ Publish ==
     /\ s.owner /\ s.halt = None /\ ValidPending
     /\ s.observed # None /\ s.observed.run = s.pending.run /\ s.observed.primary
     /\ s.observed.marker \in {s.pending.old, Current}
-    /\ IF s.marker = s.pending.old
+    \* Production also checks the run and role inside the CAS. A process
+    \* switch after a pre-observation can never write the new process.
+    /\ IF ~ExactRun THEN s' = [s EXCEPT !.halt = ObservedMismatch, !.ready = FALSE]
+       ELSE IF s.marker = s.pending.old
        THEN s' = [s EXCEPT !.marker = Current, !.observed = None]
        ELSE IF s.marker = Current
             THEN s' = [s EXCEPT !.observed = None]

@@ -61,7 +61,12 @@ async fn projection_crash_child() {
     )
     .await
     .unwrap();
-    if action == "solana_recovery" {
+    if action == "group" {
+        journal
+            .before_broadcast_batch(group::tests::crash_group())
+            .await
+            .unwrap();
+    } else if action == "solana_recovery" {
         let payload: Value =
             serde_json::from_slice(&fs::read(path.with_file_name("solana-job.json")).unwrap())
                 .unwrap();
@@ -1007,5 +1012,80 @@ async fn rollback_between_observation_and_acknowledgement_does_not_return_send_p
     assert_eq!(state.attempts, 1);
     drop(j);
     assert!(reopen(&f).await.is_err());
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn health_snapshot_covers_only_earlier_waiters_and_never_caches_a_success() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let old = stage_pending(&j).await;
+    let (entered, entering) = tokio::sync::oneshot::channel();
+    let (resume, resuming) = tokio::sync::oneshot::channel();
+    *j.before_ack.lock().unwrap() = Some((entered, resuming));
+    let held = j.serial.lock().await;
+    let chain = fairness::ChainScope::Evm(1);
+    let mut first = Box::pin(fairness::scope(chain, j.ensure_healthy()));
+    poll_pending_once(first.as_mut()).await;
+    // Force concurrent probes to remain behind the same lane until the
+    // snapshot is frozen. No additional journal owners should be registered.
+    let mut probes = Vec::new();
+    for _ in 0..64 {
+        let mut peer = Box::pin(fairness::scope(chain, j.ensure_healthy()));
+        poll_pending_once(peer.as_mut()).await;
+        probes.push(peer);
+    }
+    assert_eq!(j.probes.lock().unwrap().receiver_count(), 65);
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), entering)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(j.probes.lock().unwrap().receiver_count(), 0);
+    let mut late = Box::pin(fairness::scope(chain, j.ensure_healthy()));
+    poll_pending_once(late.as_mut()).await;
+    assert_eq!(j.probes.lock().unwrap().receiver_count(), 1);
+    resume.send(()).unwrap();
+    first.await.unwrap();
+    // Redis changes after the first observation. Old waiters are covered by
+    // that observation. The later subscriber MUST make a new observation.
+    let _: () = j.redis.clone().del(old.key()).await.unwrap();
+    for peer in probes {
+        peer.await.unwrap();
+    }
+    assert!(late.await.is_err());
+    assert!(RecoveryJournal::status(&f.path).unwrap().halted);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn publish_checks_the_actual_primary_run_before_writing_or_accepting_a_retry() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let old = stage_pending(&j).await;
+    let current = j.db(|db| control(db)).await.unwrap();
+    let mut redis = j.redis.clone();
+    for token in [old.token(), current.token()] {
+        let _: () = redis.set(current.key(), &token).await.unwrap();
+        let result: i32 = PUBLISH_CHECKPOINT_SCRIPT
+            .key(current.key())
+            .arg(old.token())
+            .arg(current.token())
+            .arg("stale-run")
+            .invoke_async(&mut redis)
+            .await
+            .unwrap();
+        assert_eq!(result, -2);
+        assert_eq!(redis.get::<_, String>(current.key()).await.unwrap(), token);
+        assert!(RecoveryJournal::status(&f.path).unwrap().projection_pending);
+    }
+    j.ensure_healthy().await.unwrap();
+    assert!(!RecoveryJournal::status(&f.path).unwrap().projection_pending);
+    drop(j);
     f.cleanup(&[]).await;
 }

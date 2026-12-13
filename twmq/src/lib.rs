@@ -80,6 +80,36 @@ static PUSH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
+// Runs *inside* the lease-watched EXEC. Redis scripts do not roll back on
+// type errors. Fail before consuming the lease if any target is malformed.
+const COMPLETE_DRAIN: &str = r#"
+    local types = {'zset','string','hash','hash','set','list','list','hash'}
+    for i, expected in ipairs(types) do
+        local actual = redis.call('TYPE', KEYS[i]).ok
+        if actual ~= 'none' and actual ~= expected then
+            return redis.error_reply('invalid drain key type')
+        end
+    end
+    local id = ARGV[1]
+    if redis.call('SISMEMBER', KEYS[5], id) ~= 1 or redis.call('HEXISTS', KEYS[3], id) ~= 1 then
+        return redis.error_reply('missing active drain owner')
+    end
+    redis.call('DEL', KEYS[2])
+    redis.call('HDEL', KEYS[3], id)
+    redis.call('HDEL', KEYS[4], 'lease_token')
+    if redis.call('ZCARD', KEYS[1]) > 0 then
+        redis.call('HDEL', KEYS[4], 'finished_at')
+        redis.call('HDEL', KEYS[8], id)
+        redis.call('RPUSH', KEYS[6], id)
+        return 0
+    end
+    redis.call('LPUSH', KEYS[7], id)
+    redis.call('HSET', KEYS[4], 'finished_at', ARGV[2])
+    redis.call('HSET', KEYS[8], id, ARGV[3])
+    redis.call('SREM', KEYS[5], id)
+    return 1
+"#;
+
 static CANCEL_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
         r#"
@@ -389,6 +419,14 @@ pub trait DurableExecution: Sized + Send + Sync + 'static {
         &self,
         job: &BorrowedJob<Self::JobData>,
     ) -> impl Future<Output = JobResult<Self::Output, Self::ErrorData>> + Send;
+
+    /// Single-lane Active jobs which drain a sorted set can close the gap
+    /// between their last empty read and retiring their deduplication ID. The
+    /// success hook still runs for that iteration. A nonempty set at commit
+    /// schedules the same job once more, without publishing a terminal result.
+    fn drain_zset(&self, _data: &Self::JobData) -> Option<String> {
+        None
+    }
 
     fn on_success(
         &self,
@@ -1098,6 +1136,30 @@ impl<H: DurableExecution> Queue<H> {
             .as_secs();
 
         let keys = self.keys();
+
+        if let Some(pending) = self.handler.drain_zset(job.data()) {
+            if self.options.idempotency_mode != IdempotencyMode::Active {
+                return Err(TwmqError::Runtime {
+                    message: "draining jobs require active deduplication".into(),
+                });
+            }
+            pipeline
+                .cmd("EVAL")
+                .arg(COMPLETE_DRAIN)
+                .arg(8)
+                .arg(pending)
+                .arg(lease_key)
+                .arg(&keys.active_hash)
+                .arg(meta_key)
+                .arg(&keys.dedupe_set)
+                .arg(&keys.pending_list)
+                .arg(&keys.success_list)
+                .arg(&keys.job_result_hash)
+                .arg(&job.job.id)
+                .arg(now)
+                .arg(serde_json::to_string(result)?);
+            return Ok(());
+        }
 
         // Delete the lease key to consume it
         pipeline.del(lease_key);

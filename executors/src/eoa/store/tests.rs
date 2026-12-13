@@ -1444,3 +1444,170 @@ async fn timing_separates_local_connection_wait_from_redis_conflict_and_commit()
     assert!(!text.contains(&fixture.namespace));
     fixture.cleanup().await;
 }
+
+/// Park after the final empty read, exactly where the old completion protocol
+/// lost a concurrent wakeup. All queue actions use the production Redis paths.
+struct WalletDrain {
+    redis: ConnectionManager,
+    pending: String,
+    observed: tokio::sync::mpsc::UnboundedSender<Vec<String>>,
+    release: tokio::sync::Notify,
+}
+
+impl twmq::DurableExecution for WalletDrain {
+    type Output = ();
+    type ErrorData = crate::eoa::worker::error::EoaExecutorWorkerError;
+    type JobData = crate::eoa::worker::EoaExecutorWorkerJobData;
+    fn drain_zset(&self, _: &Self::JobData) -> Option<String> {
+        Some(self.pending.clone())
+    }
+
+    async fn process(
+        &self,
+        _: &twmq::BorrowedJob<Self::JobData>,
+    ) -> twmq::job::JobResult<(), Self::ErrorData> {
+        let (ids,): (Vec<String>,) = twmq::redis::pipe()
+            .atomic()
+            .zrange(&self.pending, 0, -1)
+            .del(&self.pending)
+            .ignore()
+            .query_async(&mut self.redis.clone())
+            .await
+            .unwrap();
+        self.observed.send(ids).unwrap();
+        self.release.notified().await;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn atomic_admission_and_drain_cover_both_sides_of_the_final_empty_read() {
+    use crate::transaction_registry::TransactionRegistry;
+    use twmq::{IdempotencyMode, job::JobStatus, queue::QueueOptions};
+    let fixture = Fixture::new().await;
+    let mut redis = fixture.shared.clone();
+    let store = fixture.store();
+    let registry = TransactionRegistry::new(redis.clone(), Some(fixture.namespace.clone()));
+    let (observed, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let queue = Arc::new(
+        twmq::Queue::new(
+            &std::env::var("TEST_REDIS_URL").unwrap(),
+            &format!("{}:wallet", fixture.namespace),
+            Some(QueueOptions {
+                idempotency_mode: IdempotencyMode::Active,
+                local_concurrency: 1,
+                polling_interval: Duration::from_millis(10),
+                ..Default::default()
+            }),
+            WalletDrain {
+                redis: redis.clone(),
+                pending: store.pending_transactions_zset_name(),
+                observed,
+                release: tokio::sync::Notify::new(),
+            },
+        )
+        .await
+        .unwrap(),
+    );
+
+    // A malformed *last* key may not leave earlier writes behind.
+    let _: () = redis
+        .set(queue.pending_cancellation_set_name(), 1)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .admit(serializable_request("first"), &registry, &queue)
+            .await
+            .is_err()
+    );
+    assert_eq!(store.get_pending_transactions_count().await.unwrap(), 0);
+    assert!(
+        registry
+            .get_transaction_queue("first")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.get_transaction_data("first").await.unwrap().is_none());
+    let _: () = redis
+        .del(queue.pending_cancellation_set_name())
+        .await
+        .unwrap();
+    let admit = |id: &str| store.admit(serializable_request(id), &registry, &queue);
+    admit("first").await.unwrap();
+    let worker = queue.work();
+    let id = format!("eoa_{}_31337", Address::ZERO);
+    let bounded = Duration::from_secs(5);
+    assert_eq!(
+        tokio::time::timeout(bounded, receiver.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ["first"]
+    );
+    for result in futures::future::join_all((0..16).map(|_| admit("during"))).await {
+        result.unwrap();
+    }
+    assert_eq!(store.get_pending_transactions_count().await.unwrap(), 1);
+    assert_eq!(
+        registry
+            .get_transaction_queue("during")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("eoa_executor")
+    );
+    assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 0);
+    queue.handler.release.notify_one();
+    assert_eq!(
+        tokio::time::timeout(bounded, receiver.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ["during"]
+    );
+    assert_eq!(queue.count(JobStatus::Success).await.unwrap(), 0);
+    queue.handler.release.notify_one();
+    tokio::time::timeout(bounded, async {
+        while queue.count(JobStatus::Success).await.unwrap() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !redis
+            .sismember::<_, _, bool>(queue.dedupe_set_name(), &id)
+            .await
+            .unwrap()
+    );
+    admit("after").await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(bounded, receiver.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ["after"]
+    );
+    assert!(
+        queue
+            .get_job(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .finished_at
+            .is_none()
+    );
+    queue.handler.release.notify_one();
+    tokio::time::timeout(bounded, worker.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 0);
+    assert_eq!(queue.count(JobStatus::Active).await.unwrap(), 0);
+    assert_eq!(store.get_pending_transactions_count().await.unwrap(), 0);
+    assert!(receiver.try_recv().is_err());
+    fixture.cleanup().await;
+}

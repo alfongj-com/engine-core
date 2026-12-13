@@ -1,0 +1,377 @@
+use super::super::{
+    projection_tests::kill_action_at,
+    tests::{Fixture, admit, request},
+};
+use super::*;
+use alloy::primitives::B256;
+use serde_json::json;
+use tokio::task::JoinHandle;
+
+fn key(nonce: u64) -> String {
+    format!("evm:31337:0x1111111111111111111111111111111111111111:{nonce}")
+}
+
+fn attempt(nonce: u64) -> Value {
+    json!({"transactionHash": B256::repeat_byte(nonce as u8), "signedTransaction": format!("wire-{nonce}")})
+}
+
+fn wire(id: &str, nonce: u64) -> Broadcast {
+    Broadcast::new("eoa", id, &key(nonce), &request(id), attempt(nonce)).unwrap()
+}
+
+fn proof(nonce: u64) -> Value {
+    json!({"chainId":31337, "transactionHash":B256::repeat_byte(nonce as u8),
+        "outcome":"success","finality":{"blockNumber":10,"blockHash":"0xdef",
+        "checkpointNumber":11,"checkpointHash":"hash-11","policy":{"mode":"finalized"}}})
+}
+
+async fn queued<T>(group: &Group<T>, count: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting = group
+                .waiting
+                .lock()
+                .unwrap()
+                .values()
+                .map(VecDeque::len)
+                .sum::<usize>();
+            if waiting == count {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("calls must register before releasing the serial lock");
+}
+
+fn submit(
+    j: &Arc<RecoveryJournal>,
+    id: &str,
+    payload: Value,
+) -> JoinHandle<Result<AdmissionReservation>> {
+    let j = j.clone();
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        let fingerprint = admission_fingerprint("eoa", &payload)?;
+        j.reserve_admission("eoa", &id, &fingerprint, payload).await
+    })
+}
+
+#[test]
+fn packing_is_bounded_isolated_and_fifo_even_for_an_oversized_singleton() {
+    let group = Group::new("test");
+    let a = fairness::ChainScope::Evm(1);
+    let b = fairness::ChainScope::Evm(2);
+    for (chain, rows, bytes) in [
+        (a, 1, MAX_BYTES + 1),
+        (b, 3, 3),
+        (a, 32, 4),
+        (a, 32, 5),
+        (a, 1, 6),
+        (a, 3, MAX_BYTES),
+    ] {
+        group
+            .waiting
+            .lock()
+            .unwrap()
+            .entry(chain)
+            .or_default()
+            .push_back(Entry {
+                rows,
+                bytes,
+                apply: Box::new(|_| Ok(Change::Unchanged(()))),
+                reply: oneshot::channel().0,
+            });
+    }
+    let take = |chain| {
+        group
+            .take(chain)
+            .into_iter()
+            .map(|e| e.bytes)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(take(a), [MAX_BYTES + 1]);
+    assert_eq!(take(a), [4, 5]);
+    assert_eq!(take(b), [3]);
+    assert_eq!(take(a), [6]);
+    assert_eq!(take(a), [MAX_BYTES]);
+    assert!(group.waiting.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn same_id_conflicts_are_local_and_cancelled_callers_keep_capacity_until_ack() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let serial = j.serial.lock().await;
+    let (entered, paused) = oneshot::channel();
+    let (resume, resumed) = oneshot::channel();
+    *j.before_ack.lock().unwrap() = Some((entered, resumed));
+    let first = submit(&j, "a", request("a"));
+    queued(&j.admissions, 1).await;
+    let same = submit(&j, "a", request("a"));
+    let bad = submit(&j, "a", request("changed"));
+    let other = submit(&j, "b", request("b"));
+    queued(&j.admissions, 4).await;
+    drop(serial);
+    tokio::time::timeout(Duration::from_secs(5), paused)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !first.is_finished() && !same.is_finished() && !bad.is_finished() && !other.is_finished()
+    );
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert_eq!(
+        (state.admissions, state.checkpoint, state.projection_pending),
+        (2, 1, true)
+    );
+    first.abort();
+    assert!(first.await.is_err());
+    assert_eq!(
+        j.admission_slots.available_permits(),
+        MAX_CONCURRENT_ADMISSIONS - 4
+    );
+    let close = tokio::spawn({
+        let j = j.clone();
+        async move { j.close_and_drain().await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!close.is_finished());
+    resume.send(()).unwrap();
+    assert_eq!(same.await.unwrap().unwrap().payload, request("a"));
+    assert!(matches!(bad.await.unwrap(), Err(RecoveryError::Conflict)));
+    assert_eq!(other.await.unwrap().unwrap().payload, request("b"));
+    close.await.unwrap();
+    assert_eq!(
+        j.admission_slots.available_permits(),
+        MAX_CONCURRENT_ADMISSIONS
+    );
+    assert!(matches!(
+        submit(&j, "late", request("late")).await.unwrap(),
+        Err(RecoveryError::Busy)
+    ));
+    drop(j);
+    let j = f.open().await;
+    assert_eq!(
+        j.admission("eoa", "a").await.unwrap().unwrap().payload,
+        request("a")
+    );
+    assert!(!RecoveryJournal::status(&f.path).unwrap().projection_pending);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn failed_range_rolls_back_its_prefix_and_cannot_steal_a_peer_nonce() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    for id in ["a", "b", "c", "d"] {
+        admit(&j, "eoa", id, request(id)).await;
+    }
+    let serial = j.serial.lock().await;
+    let submit = |values| {
+        let j = j.clone();
+        tokio::spawn(async move { j.before_broadcast_batch(values).await })
+    };
+    let conflict = submit(vec![wire("a", 1), wire("b", 1)]);
+    queued(&j.broadcasts, 1).await;
+    let winner = submit(vec![wire("c", 1), wire("d", 2)]);
+    queued(&j.broadcasts, 2).await;
+    let loser = submit(vec![wire("b", 2)]);
+    queued(&j.broadcasts, 3).await;
+    drop(serial);
+    assert!(matches!(
+        conflict.await.unwrap(),
+        Err(RecoveryError::Conflict)
+    ));
+    winner.await.unwrap().unwrap();
+    assert!(matches!(loser.await.unwrap(), Err(RecoveryError::Conflict)));
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert_eq!((state.checkpoint, state.attempts), (5, 2));
+    for id in ["a", "b"] {
+        assert!(
+            j.admission("eoa", id)
+                .await
+                .unwrap()
+                .unwrap()
+                .replay_key
+                .is_none()
+        );
+    }
+    let changed = Broadcast::new("eoa", "a", &key(3), &request("wrong"), attempt(3)).unwrap();
+    assert!(matches!(
+        j.before_broadcast_batch(vec![changed]).await,
+        Err(RecoveryError::Conflict)
+    ));
+    assert!(j.before_broadcast_batch(vec![]).await.is_err());
+    assert!(
+        j.before_broadcast_batch((0..65).map(|_| wire("c", 1)).collect())
+            .await
+            .is_err()
+    );
+    j.before_broadcast_batch(vec![wire("c", 1), wire("d", 2)])
+        .await
+        .unwrap();
+    assert_eq!(RecoveryJournal::status(&f.path).unwrap().checkpoint, 5);
+    // An exact hash belonging to a *different* reservation or projected nonce
+    // must not participate in terminal cleanup.
+    assert!(
+        !j.record_eoa_terminal("eoa", "c", &key(2), proof(1))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !j.record_eoa_terminal("eoa", "c", &key(1), proof(2))
+            .await
+            .unwrap()
+    );
+    assert!(
+        j.record_eoa_terminal("eoa", "c", &key(1), proof(1))
+            .await
+            .unwrap()
+    );
+    assert_eq!(RecoveryJournal::status(&f.path).unwrap().terminal, 1);
+    assert!(j.before_broadcast_batch(vec![wire("c", 1)]).await.is_err());
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn sqlite_error_rolls_back_the_whole_group_and_latches_the_safety_gate() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    j.db(|c| {
+        c.execute_batch(
+            "CREATE TRIGGER fail_second BEFORE INSERT ON admissions WHEN NEW.id='b'
+                         BEGIN SELECT RAISE(ABORT,'injected group storage fault'); END;",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let serial = j.serial.lock().await;
+    let first = submit(&j, "a", request("a"));
+    queued(&j.admissions, 1).await;
+    let second = submit(&j, "b", request("b"));
+    queued(&j.admissions, 2).await;
+    drop(serial);
+    for result in [first, second] {
+        assert!(matches!(
+            result.await.unwrap(),
+            Err(RecoveryError::RecoveryRequired(_))
+        ));
+    }
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert_eq!(
+        (state.admissions, state.checkpoint, state.halted),
+        (0, 0, true)
+    );
+    assert!(j.ensure_healthy().await.is_err());
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn conflicting_terminal_in_same_group_retains_both_witnesses_without_a_success_reply() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    admit(&j, "eoa", "a", request("a")).await;
+    j.before_broadcast_batch(vec![wire("a", 1)]).await.unwrap();
+    let serial = j.serial.lock().await;
+    let submit = |value| {
+        let j = j.clone();
+        tokio::spawn(async move { j.record_eoa_terminal("eoa", "a", &key(1), value).await })
+    };
+    let first = submit(proof(1));
+    queued(&j.terminals, 1).await;
+    let mut reverted = proof(1);
+    reverted["outcome"] = json!("reverted");
+    let second = submit(reverted);
+    queued(&j.terminals, 2).await;
+    drop(serial);
+    for reply in [first, second] {
+        assert!(matches!(
+            reply.await.unwrap(),
+            Err(RecoveryError::RecoveryRequired(
+                "terminal evidence conflict"
+            ))
+        ));
+    }
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert!(state.halted && state.projection_pending);
+    assert_eq!(
+        j.terminal_evidence("eoa", "a").await.unwrap().unwrap(),
+        proof(1)
+    );
+    let count: i64 = connection(&f.path, true)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM terminal_evidence WHERE id='a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 2);
+    drop(j);
+    assert!(
+        RecoveryJournal::open(&f.path, &f.url, state.namespace)
+            .await
+            .is_err()
+    );
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL; subprocess SIGKILL"]
+async fn grouped_attempts_reopen_as_one_complete_checkpoint_at_every_crash_cut() {
+    for cut in [
+        "after_authority_commit",
+        "after_redis_apply",
+        "before_ack",
+        "after_ack",
+    ] {
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        for id in ["a", "b", "c"] {
+            admit(&j, "eoa", id, request(id)).await;
+        }
+        drop(j);
+        kill_action_at(&f, cut, "group").await;
+        let state = RecoveryJournal::status(&f.path).unwrap();
+        assert_eq!(
+            (state.attempts, state.checkpoint, state.projection_pending),
+            (3, 4, cut != "after_ack")
+        );
+        let j = f.open().await;
+        let wires = crash_group();
+        j.before_broadcast_batch(wires).await.unwrap();
+        let state = RecoveryJournal::status(&f.path).unwrap();
+        assert_eq!(
+            (state.attempts, state.checkpoint, state.projection_pending),
+            (3, 4, false)
+        );
+        for (index, id) in ["a", "b", "c"].into_iter().enumerate() {
+            let nonce = index as u64 + 1;
+            assert_eq!(
+                j.latest_eoa_attempt(id, &key(nonce)).await.unwrap(),
+                Some(attempt(nonce))
+            );
+        }
+        drop(j);
+        f.cleanup(&[]).await;
+    }
+}
+
+pub(in crate::recovery) fn crash_group() -> Vec<Broadcast> {
+    vec![wire("a", 1), wire("b", 2), wire("c", 3)]
+}

@@ -32,7 +32,10 @@ their original schema until acknowledged.
 A numeric checkpoint gap alone is never evidence of an interrupted transition.
 
 The health gate accepts only the recorded predecessor or target from the same
-Redis process acting as primary. It applies an idempotent CAS, observes the
+Redis process acting as primary. The CAS checks the marker, role and run ID
+in one Lua invocation, including retries where the target already exists.
+A reconnect cannot splice an old process observation onto a new primary.
+After this idempotent CAS the owner independently observes the
 result, then compare-deletes the pending record in a second FULL SQLite commit.
 **Only after that acknowledgement may the caller obtain permission.** A lost
 CAS response remains blocked and retryable; it is not evidence that the CAS

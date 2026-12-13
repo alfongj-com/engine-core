@@ -10,8 +10,7 @@ use alloy::{
 use serde_json::json;
 use std::{io::Write, time::Instant};
 
-/// Bare is the existing probe. EoaCaller repeats today's executor preflight,
-/// without changing the production journal or terminal commit implementation.
+/// Bare uses the generic API. EoaCaller includes the executor's wallet/nonce fence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TerminalMode {
     Bare,
@@ -37,13 +36,7 @@ impl TerminalMode {
     fn calls(self) -> &'static [&'static str] {
         match self {
             Self::Bare => &["record_terminal"],
-            Self::EoaCaller => &[
-                "admission",
-                "compare_expected_replay_key",
-                "validate_attempt_identity",
-                "check_chain_healthy",
-                "record_terminal",
-            ],
+            Self::EoaCaller => &["compare_expected_replay_key_and_record_eoa_terminal"],
         }
     }
 }
@@ -52,7 +45,6 @@ struct Input {
     chain_id: u64,
     sender: Address,
     nonce: u64,
-    transaction_hash: B256,
     id: String,
     payload: Value,
     fingerprint: String,
@@ -85,7 +77,7 @@ fn inputs(count: usize) -> Vec<Input> {
             "signingCredential":crate::credentials::SigningCredential::Environment {address:sender},
             "rpcCredentials":crate::chain::RpcCredentials::Configured,"webhookOptions":[]});
         Input {
-            chain_id:31337,sender,nonce:nonce as u64,transaction_hash:hash,
+            chain_id:31337,sender,nonce:nonce as u64,
             fingerprint:admission_fingerprint("eoa", &payload).unwrap(),
             id,payload,replay_key:format!("evm:31337:{sender:#x}:{nonce}"),
             attempt:json!({"chainId":31337,"sender":sender,"nonce":nonce,"transactionHash":hash,"signedTransaction":wire}),
@@ -130,24 +122,25 @@ async fn phase(
                         .unwrap(),
                     "terminal" => {
                         if terminal_mode == TerminalMode::EoaCaller {
-                            // Match validate_eoa_confirmation_with_journal then
-                            // record_evm_terminal in executors/src/finality.rs.
-                            // Derive the expected key from caller inputs, not
-                            // the admission record being checked.
-                            let record = journal.admission("eoa", &item.id).await.unwrap()
-                                .expect("missing durable confirmation admission");
-                            let expected = format!(
-                                "evm:{}:{:#x}:{}", item.chain_id, item.sender, item.nonce
+                            let expected =
+                                format!("evm:{}:{:#x}:{}", item.chain_id, item.sender, item.nonce);
+                            assert!(
+                                journal
+                                    .record_eoa_terminal(
+                                        "eoa",
+                                        &item.id,
+                                        &expected,
+                                        item.terminal.clone()
+                                    )
+                                    .await
+                                    .unwrap()
                             );
-                            assert_eq!(record.replay_key.as_deref(), Some(expected.as_str()));
-                            journal.validate_attempt_identity(
-                                "eoa", &item.id,
-                                &json!({"chainId":item.chain_id,"transactionHash":item.transaction_hash}),
-                            ).await.unwrap();
-                            journal.check_chain_healthy(item.chain_id).await.unwrap();
+                        } else {
+                            journal
+                                .record_terminal("eoa", &item.id, item.terminal.clone())
+                                .await
+                                .unwrap();
                         }
-                        journal.record_terminal("eoa", &item.id, item.terminal.clone())
-                            .await.unwrap();
                     }
                     _ => unreachable!(),
                 }
@@ -230,20 +223,34 @@ async fn journal_throughput_probe() {
     journal.ensure_healthy().await.unwrap();
     let state = RecoveryJournal::status(&f.path).unwrap();
     assert_eq!(
-        (
-            state.admissions,
-            state.attempts,
-            state.terminal,
-            state.checkpoint
-        ),
-        (count as u64, count as u64, count as u64, (count * 3) as i64)
+        (state.admissions, state.attempts, state.terminal),
+        (count as u64, count as u64, count as u64)
     );
-    assert!(!state.halted);
+    // One checkpoint per committing group, with at most one operation
+    // outstanding per worker and no grouping across the three phases.
+    assert!(
+        ((3 * count.div_ceil(concurrency)) as i64..=(3 * count) as i64).contains(&state.checkpoint)
+    );
+    assert!(!state.halted && !state.projection_pending);
+    for item in records.iter() {
+        let admission = journal.admission("eoa", &item.id).await.unwrap().unwrap();
+        assert_eq!(admission.payload, item.payload);
+        assert_eq!(admission.replay_key.as_ref(), Some(&item.replay_key));
+        assert_eq!(admission.state, AdmissionState::Terminal);
+        assert_eq!(
+            journal
+                .terminal_evidence("eoa", &item.id)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&item.terminal)
+        );
+    }
     let elapsed: f64 = phases
         .iter()
         .map(|p| p["elapsedSeconds"].as_f64().unwrap())
         .sum();
-    let report = json!({"schema":"engine-recovery-journal-probe-v2","os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+    let report = json!({"schema":"engine-recovery-journal-probe-v3","os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "count":count,"concurrency":concurrency,
         "terminalMode":terminal_mode.name(),"terminalCallSequence":terminal_mode.calls(),
         "durability":{"journalMode":"WAL","synchronous":"FULL","fullfsync":true},

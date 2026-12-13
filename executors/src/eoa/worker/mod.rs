@@ -14,8 +14,7 @@ use std::{sync::Arc, time::Duration};
 use twmq::Queue;
 use twmq::redis::aio::ConnectionManager;
 use twmq::{
-    DurableExecution, FailHookData, NackHookData, SuccessHookData,
-    hooks::TransactionContext,
+    DurableExecution,
     job::{BorrowedJob, JobResult, RequeuePosition, ToJobResult},
 };
 
@@ -297,31 +296,15 @@ where
         result
     }
 
-    async fn on_success(
-        &self,
-        _job: &BorrowedJob<Self::JobData>,
-        _success_data: SuccessHookData<'_, Self::Output>,
-        _tx: &mut TransactionContext<'_>,
-    ) {
-        // Lock is already released in process() with ownership checking
-    }
-
-    async fn on_nack(
-        &self,
-        _job: &BorrowedJob<Self::JobData>,
-        _nack_data: NackHookData<'_, Self::ErrorData>,
-        _tx: &mut TransactionContext<'_>,
-    ) {
-        // Lock is already released in process() with ownership checking
-    }
-
-    async fn on_fail(
-        &self,
-        _job: &BorrowedJob<Self::JobData>,
-        _fail_data: FailHookData<'_, Self::ErrorData>,
-        _tx: &mut TransactionContext<'_>,
-    ) {
-        // Lock is already released in process() with ownership checking
+    fn drain_zset(&self, data: &Self::JobData) -> Option<String> {
+        Some(
+            crate::eoa::store::EoaExecutorStoreKeys::new(
+                data.eoa_address,
+                data.chain_id,
+                self.namespace.clone(),
+            )
+            .pending_transactions_zset_name(),
+        )
     }
 }
 

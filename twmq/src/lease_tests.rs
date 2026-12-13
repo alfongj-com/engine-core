@@ -818,3 +818,55 @@ async fn zero_second_lease_rejects_pop_without_removing_pending_jobs() {
     );
     cleanup(&mut conn, &format!("twmq:{}", queue.name())).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn expired_drain_owner_cannot_requeue_a_successors_work() {
+    struct Drain(String);
+    impl DurableExecution for Drain {
+        type Output = ();
+        type ErrorData = TestError;
+        type JobData = ();
+        async fn process(&self, _: &BorrowedJob<()>) -> JobResult<(), TestError> {
+            Ok(())
+        }
+        fn drain_zset(&self, _: &()) -> Option<String> {
+            Some(self.0.clone())
+        }
+    }
+    let name = format!("drain-{}", nanoid::nanoid!());
+    let pending = format!("twmq:{name}:work");
+    let queue = Queue::new(
+        &redis_url(),
+        &name,
+        Some(QueueOptions {
+            idempotency_mode: IdempotencyMode::Active,
+            ..Default::default()
+        }),
+        Drain(pending.clone()),
+    )
+    .await
+    .unwrap();
+    let queue = Arc::new(queue);
+    let mut conn = queue.redis.clone();
+    queue
+        .push(JobOptions::new(()).with_id("wallet"))
+        .await
+        .unwrap();
+    let stale = queue.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    let _: () = conn
+        .del(queue.lease_key_name(stale.id(), &stale.lease_token))
+        .await
+        .unwrap();
+    let current = queue.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    let _: () = conn.zadd(&pending, "arrival", 1).await.unwrap();
+    queue.complete_job(&stale, Ok(())).await.unwrap();
+    assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 0);
+    assert_eq!(queue.count(JobStatus::Active).await.unwrap(), 1);
+    queue.complete_job(&current, Ok(())).await.unwrap();
+    queue.complete_job(&current, Ok(())).await.unwrap();
+    assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 1);
+    assert_eq!(queue.count(JobStatus::Active).await.unwrap(), 0);
+    assert_eq!(queue.count(JobStatus::Success).await.unwrap(), 0);
+    cleanup(&mut conn, &format!("twmq:{name}")).await;
+}

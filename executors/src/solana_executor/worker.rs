@@ -1370,21 +1370,25 @@ impl SolanaExecutorJobHandler {
             ));
         }
         if let Some(journal) = engine_core::recovery::global() {
-            crate::recovery::validate("solana", &job_data.transaction_id, job_data)
-                .await
-                .map_err(Self::recovery_nack)?;
+            let payload = serde_json::to_value(job_data).map_err(|_| {
+                Self::recovery_nack(crate::recovery::error("Cannot encode Solana admission"))
+            })?;
             let replay_key = format!(
                 "solana:{}:{}",
                 job_data.transaction.execution_options.chain_id.as_str(),
                 attempt.signature
             );
+            let broadcast = engine_core::recovery::Broadcast::new(
+                "solana",
+                &job_data.transaction_id,
+                &replay_key,
+                &payload,
+                Self::durable_attempt_payload(job_data, attempt),
+            )
+            .map_err(crate::recovery::from_journal_error)
+            .map_err(Self::recovery_nack)?;
             journal
-                .before_broadcast(
-                    "solana",
-                    &job_data.transaction_id,
-                    &replay_key,
-                    Self::durable_attempt_payload(job_data, attempt),
-                )
+                .before_broadcast_batch(vec![broadcast])
                 .await
                 .map_err(crate::recovery::from_journal_error)
                 .map_err(Self::recovery_nack)?;

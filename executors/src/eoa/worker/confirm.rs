@@ -407,7 +407,9 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .buffer_unordered(FINALITY_RPC_CONCURRENCY)
             .collect()
             .await;
-        for tx in confirmed_txs {
+        // Queue a bounded number of terminal decisions together. Keep the
+        // transaction, its receipt and its policy witness in the same future.
+        let candidates = confirmed_txs.into_iter().filter_map(|tx| {
             use alloy::consensus::TxReceipt;
             if tx
                 .receipt
@@ -416,20 +418,20 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 .as_eip658()
                 .is_none()
             {
-                continue;
+                return None;
             }
             let expected_hash = tx.receipt.transaction_hash;
             let key = (tx.receipt.block_number, tx.receipt.block_hash);
             let Some(assessment) = block_assessments.get(&key) else {
-                continue;
+                return None;
             };
             let finality = match assessment {
                 Ok(FinalityAssessment::Finalized(evidence)) => evidence.clone(),
-                Ok(_) => continue, // Inclusion/orphaning never authorizes cleanup or a new nonce.
+                Ok(_) => return None, // Inclusion/orphaning never authorizes cleanup or a new nonce.
                 Err(error) => {
                     tracing::warn!(transaction_id = tx.transaction_id, error = %error,
                         "Finality unavailable; preserving submitted identity");
-                    continue;
+                    return None;
                 }
             };
             let (kind, id) = if tx.transaction_id == crate::eoa::store::NO_OP_TRANSACTION_ID {
@@ -443,30 +445,30 @@ impl<C: Chain> EoaExecutorWorker<C> {
             } else {
                 ("eoa", tx.transaction_id.clone())
             };
-            if let Err(error) = crate::finality::validate_eoa_confirmation(
-                kind,
-                &id,
-                self.chain_id,
-                self.eoa,
-                tx.nonce,
-                expected_hash,
-            )
-            .await
-            {
-                tracing::warn!(transaction_id = tx.transaction_id, error = %error,
-                    "Receipt does not match the durable reservation; retaining submitted evidence");
+            Some(async move {
+                if let Some(journal) = engine_core::recovery::global() {
+                    let replay = format!("evm:{}:{:#x}:{}", self.chain_id, self.eoa, tx.nonce);
+                    let matched = journal
+                        .record_eoa_terminal(kind, &id, &replay, serde_json::json!({
+                            "chainId": self.chain_id, "transactionHash": expected_hash,
+                            "outcome": if tx.receipt.status() { "success" } else { "reverted" },
+                            "finality": finality,
+                        }))
+                        .await
+                        .map_err(crate::recovery::eoa_journal_error)?;
+                    if !matched {
+                        tracing::warn!(transaction_id = tx.transaction_id, "Receipt does not match the durable reservation; retaining submitted evidence");
+                        return Ok::<_, EoaExecutorWorkerError>(None);
+                    }
+                }
+                Ok(Some((tx, finality)))
+            })
+        });
+        let mut settled = futures::stream::iter(candidates).buffered(RECEIPT_RPC_CONCURRENCY);
+        while let Some(result) = settled.next().await {
+            let Some((tx, finality)) = result? else {
                 continue;
-            }
-            crate::finality::record_evm_terminal(
-                kind,
-                &id,
-                self.chain_id,
-                expected_hash,
-                tx.receipt.status(),
-                &finality,
-            )
-            .await
-            .map_err(crate::recovery::eoa_error)?;
+            };
             let receipt_data = match serde_json::to_string(&tx.receipt) {
                 Ok(receipt_json) => receipt_json,
                 Err(e) => {

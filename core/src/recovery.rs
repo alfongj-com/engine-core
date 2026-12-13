@@ -17,7 +17,13 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore};
 use twmq::redis::{self, aio::ConnectionManager};
 
+mod broadcast;
 pub mod fairness;
+pub use broadcast::Broadcast;
+mod group;
+mod health;
+mod terminal;
+use group::{Change, Group};
 pub mod metrics;
 
 struct SerialGuard<'a> {
@@ -59,7 +65,7 @@ const MAX_CONCURRENT_ADMISSIONS: usize = 64;
 // cancelled caller. Bound those retained tasks; waiting for a slot is cancellable.
 const MAX_CONCURRENT_HEALTH_CHECKS: usize = 32;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum RecoveryError {
     #[error("Redis checkpoint publication is pending; retry the same transaction ID")]
     PublicationPending,
@@ -194,8 +200,14 @@ static PUBLISH_CHECKPOINT_SCRIPT: std::sync::LazyLock<redis::Script> =
         redis::Script::new(
             r#"
             local current = redis.call('GET', KEYS[1])
+            if current ~= ARGV[1] and current ~= ARGV[2] then return 0 end
+            -- Inspect the actual process executing this CAS. A reconnect
+            -- between a separate INFO and EVAL must not publish on a new run.
+            local role = string.match(redis.call('INFO','replication'), '\nrole:([^\r\n]+)')
+            local run = string.match(redis.call('INFO','server'), '\nrun_id:([^\r\n]+)')
+            if role ~= 'master' then return -1 end
+            if run ~= ARGV[3] then return -2 end
             if current == ARGV[2] then return 1 end
-            if current ~= ARGV[1] then return 0 end
             redis.call('SET', KEYS[1], ARGV[2])
             return 1
         "#,
@@ -210,8 +222,13 @@ pub struct RecoveryJournal {
     redis: ConnectionManager,
     serial: AsyncMutex<()>,
     fairness: fairness::JournalFairness,
+    admissions: Group<AdmissionReservation>,
+    broadcasts: Group<()>,
+    terminals: Group<bool>,
+    preflights: Group<()>,
     admission_slots: Arc<Semaphore>,
     health_slots: Arc<Semaphore>,
+    probes: health::Probes,
     // Read guards register owned work; true permanently closes registration.
     owned_operations: Arc<RwLock<bool>>,
     failed: AtomicBool,
@@ -872,8 +889,13 @@ impl RecoveryJournal {
             redis: redis_connection(redis_url).await?,
             serial: AsyncMutex::new(()),
             fairness: fairness::JournalFairness::new(),
+            admissions: Group::new("admission"),
+            broadcasts: Group::new("broadcast"),
+            terminals: Group::new("terminal"),
+            preflights: Group::new("replay_validation"),
             admission_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_ADMISSIONS)),
             health_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_HEALTH_CHECKS)),
+            probes: Mutex::new(tokio::sync::watch::Sender::new(None)),
             owned_operations: Arc::new(RwLock::new(false)),
             failed: AtomicBool::new(false),
             #[cfg(test)]
@@ -1082,29 +1104,6 @@ impl RecoveryJournal {
         Ok(())
     }
 
-    pub async fn ensure_healthy(self: &Arc<Self>) -> Result<()> {
-        // Wait cancellably in this chain's lane before reserving global health
-        // capacity. A hot chain must not fill all slots with its lane waiters.
-        // Both permits transfer to the owned task before any repair can begin.
-        let lane_wait = metrics::timer("health", "lane_wait");
-        let lane = self.fairness.acquire_health().await;
-        drop(lane_wait);
-        let capacity_wait = metrics::timer("health", "health_capacity_wait");
-        let permit = self
-            .health_slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| RecoveryError::Storage)?;
-        drop(capacity_wait);
-        self.run_owned(move |journal| async move {
-            let _permit = permit;
-            let _guard = journal.serial_guard_with_lane("health", lane).await;
-            journal.healthy_locked().await.map(|_| ())
-        })
-        .await
-    }
-
     async fn complete_pending(
         &self,
         current: &Control,
@@ -1115,11 +1114,14 @@ impl RecoveryJournal {
             .key(&pending.redis_key)
             .arg(&pending.previous_token)
             .arg(&pending.target_token)
+            .arg(&pending.run_id)
             .invoke_async(&mut self.redis.clone())
             .await;
         drop(mirror_timer);
         match result {
             Ok(1) => {}
+            Ok(-1) => return Err(self.halt("Redis primary role changed").await),
+            Ok(-2) => return Err(self.halt("Redis process changed").await),
             Ok(_) => return Err(self.halt("Redis checkpoint mismatch").await),
             Err(_) => return Err(RecoveryError::PublicationPending),
         }
@@ -1172,7 +1174,8 @@ impl RecoveryJournal {
         let PendingTransition {
             current, pending, ..
         } = transition;
-        self.observe_checkpoint(&current, Some(&pending)).await?;
+        // The primary/run/marker observation and application share one Redis
+        // command. Post-apply and post-ack checks remain independent.
         self.complete_pending(&current, pending).await
     }
     pub async fn reserve_admission(
@@ -1200,35 +1203,25 @@ impl RecoveryJournal {
         let (kind, id, fingerprint) = (kind.to_owned(), id.to_owned(), fingerprint.to_owned());
         self.run_owned(move |journal| async move {
             let _permit = _permit;
-            let _guard = journal.serial_guard("admission").await;
-            journal.healthy_locked().await?;
-            let result = journal.db(move |conn| {
-                let tx = conn.transaction()?;
-                if let Some(old) = lookup(&tx, &id)? {
+            journal.admissions.submit(&journal, 1, encoded.len(), move |conn| {
+                if let Some(old) = lookup(conn, &id)? {
                     if old.kind != kind || old.fingerprint != fingerprint {
                         return Err(RecoveryError::Conflict);
                     }
                     if old.state == AdmissionState::Quarantined {
                         return Err(RecoveryError::RecoveryRequired("transaction is quarantined"));
                     }
-                    return Ok((AdmissionReservation {
+                    return Ok(Change::Unchanged(AdmissionReservation {
                         payload: old.payload,
                         terminal: old.state == AdmissionState::Terminal,
-                    }, None));
+                    }));
                 }
-                tx.prepare_cached(
+                conn.prepare_cached(
                     "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES(?,?,?,?,'admitted')",
                 )?
                 .execute(params![id, kind, fingerprint, encoded])?;
-                let transition = advance(&tx)?;
-                commit_transaction(tx)?;
-                Ok((AdmissionReservation { payload, terminal: false }, Some(transition)))
-        }).await;
-        let (reservation, transition) = journal.storage_result(result).await?;
-        if let Some(transition) = transition {
-            journal.mirror(transition).await?;
-        }
-        Ok(reservation)
+                Ok(Change::Changed(AdmissionReservation { payload, terminal: false }))
+            }).await
         }).await
     }
     async fn storage_result<T>(&self, result: Result<T>) -> Result<T> {
@@ -1435,146 +1428,6 @@ impl RecoveryJournal {
         })
         .await
     }
-    /// Read-only pre-sign check. Network emission still requires before_broadcast,
-    /// which atomically binds the identity and commits the exact attempted wire.
-    pub async fn validate_replay_binding(
-        self: &Arc<Self>,
-        kind: &str,
-        id: &str,
-        replay_key: &str,
-    ) -> Result<()> {
-        identity(kind, id)?;
-        validate_replay_key(kind, replay_key)?;
-        let (kind, id, key) = (kind.to_owned(), id.to_owned(), replay_key.to_owned());
-        self.run_owned(move |journal| async move {
-            let _guard = journal.serial_guard("replay_validation").await;
-            journal.healthy_locked().await?;
-            journal
-                .db(move |c| {
-                    let record = lookup_meta(c, &id)?
-                        .ok_or(RecoveryError::RecoveryRequired("untracked signing intent"))?;
-                    if record.kind != kind || record.replay_key.as_ref().is_some_and(|k| k != &key)
-                    {
-                        return Err(RecoveryError::Conflict);
-                    }
-                    if record.state != AdmissionState::Admitted {
-                        return Err(RecoveryError::RecoveryRequired(
-                            "transaction is terminal or quarantined",
-                        ));
-                    }
-                    let owner: Option<String> = c
-                        .prepare_cached("SELECT id FROM admissions WHERE replay_key=?")?
-                        .query_row([&key], |r| r.get(0))
-                        .optional()?;
-                    if owner.as_ref().is_some_and(|owner| owner != &id) {
-                        return Err(RecoveryError::Conflict);
-                    }
-                    if kind != "solana" {
-                        let chain = key
-                            .split(':')
-                            .nth(1)
-                            .ok_or(RecoveryError::Invalid("missing replay chain"))?;
-                        ensure_chain_not_halted(c, chain)?;
-                    }
-                    Ok(())
-                })
-                .await
-        })
-        .await
-    }
-    /// Commit exact attempted wire/request BEFORE network I/O. A committed record
-    /// is conservatively possibly broadcast even if the process dies before send.
-    pub async fn before_broadcast(
-        self: &Arc<Self>,
-        kind: &str,
-        id: &str,
-        replay_key: &str,
-        attempt: Value,
-    ) -> Result<()> {
-        identity(kind, id)?;
-        validate_replay_key(kind, replay_key)?;
-        let encoded = canonical(&attempt)?;
-        let digest = format!("{:x}", Sha256::digest(encoded.as_bytes()));
-        let (kind, id, replay_key) = (kind.to_owned(), id.to_owned(), replay_key.to_owned());
-        self.run_owned(move |journal| async move {
-            let _guard = journal.serial_guard("broadcast").await;
-            journal.healthy_locked().await?;
-            let result = journal
-                .db(move |conn| {
-                    let tx = conn.transaction()?;
-                    let record = lookup_meta(&tx, &id)?
-                        .ok_or(RecoveryError::RecoveryRequired("untracked broadcast"))?;
-                    if record.kind != kind {
-                        return Err(RecoveryError::Conflict);
-                    }
-                    if record.state != AdmissionState::Admitted {
-                        return Err(RecoveryError::RecoveryRequired(
-                            "transaction is terminal or quarantined",
-                        ));
-                    }
-                    if kind == "solana" && solana_projection::recovery_mode(&tx, &id)? {
-                        return Err(RecoveryError::RecoveryRequired(
-                            "restored Solana intent requires a durable recovery broadcast claim",
-                        ));
-                    }
-                    if kind != "solana" {
-                        let chain = replay_key
-                            .split(':')
-                            .nth(1)
-                            .ok_or(RecoveryError::Invalid("replay key has no chain identity"))?;
-                        ensure_chain_not_halted(&tx, chain)?;
-                    }
-                    if record
-                        .replay_key
-                        .as_ref()
-                        .is_some_and(|key| key != &replay_key)
-                    {
-                        return Err(RecoveryError::Conflict);
-                    }
-                    let owner: Option<String> = tx
-                        .prepare_cached("SELECT id FROM admissions WHERE replay_key=?")?
-                        .query_row([&replay_key], |r| r.get(0))
-                        .optional()?;
-                    if owner.as_ref().is_some_and(|owner| owner != &id) {
-                        return Err(RecoveryError::Conflict);
-                    }
-                    // An exact retry already has FULL-committed evidence. Check its
-                    // current owner/state/chain above, but do not fsync the same wire
-                    // again or advance the checkpoint merely for a retransmission.
-                    let existing: Option<(String, String)> = tx
-                        .prepare_cached(
-                            "SELECT replay_key,payload FROM attempts WHERE id=? AND digest=?",
-                        )?
-                        .query_row(params![id, digest], |row| Ok((row.get(0)?, row.get(1)?)))
-                        .optional()?;
-                    if let Some((stored_key, stored_payload)) = existing {
-                        if stored_key != replay_key
-                            || stored_payload != encoded
-                            || record.replay_key.as_deref() != Some(replay_key.as_str())
-                        {
-                            return Err(RecoveryError::Storage);
-                        }
-                        return Ok(None);
-                    }
-                    tx.prepare_cached("UPDATE admissions SET replay_key=? WHERE id=?")?
-                        .execute(params![replay_key, id])?;
-                    tx.prepare_cached(
-                        "INSERT INTO attempts(id,replay_key,digest,payload) VALUES(?,?,?,?)",
-                    )?
-                    .execute(params![id, replay_key, digest, encoded])?;
-                    let transition = advance(&tx)?;
-                    commit_transaction(tx)?;
-                    Ok(Some(transition))
-                })
-                .await;
-            let transition = journal.storage_result(result).await?;
-            if let Some(transition) = transition {
-                journal.mirror(transition).await?;
-            }
-            Ok(())
-        })
-        .await
-    }
     /// Read one already persisted attempt for exact-wire gap recovery. This is
     /// not broadcast authorization: callers must decode/validate the wire and
     /// pass before_broadcast again immediately before dispatch.
@@ -1640,63 +1493,6 @@ impl RecoveryJournal {
         })
         .await
     }
-    /// Only a trusted chain reconciliation path may supply terminal evidence.
-    /// A null receipt or nonce progress cannot supply a terminal outcome.
-    pub async fn record_terminal(
-        self: &Arc<Self>,
-        kind: &str,
-        id: &str,
-        evidence: Value,
-    ) -> Result<()> {
-        identity(kind, id)?;
-        let normalized = terminal_identity(&evidence)?;
-        let encoded = canonical(&evidence)?;
-        let (kind, id) = (kind.to_owned(), id.to_owned());
-        self.run_owned(move |journal| async move {
-            let _guard = journal.serial_guard("terminal").await;
-            journal.healthy_locked().await?;
-            let result = journal.db(move |conn| {
-                let tx = conn.transaction()?;
-                let record = lookup_meta(&tx, &id)?
-                    .ok_or(RecoveryError::RecoveryRequired("untracked terminal observation"))?;
-                if record.kind != kind { return Err(RecoveryError::Conflict); }
-                validate_attempt_identity_in_db(&tx, &record, &evidence)?;
-                if record.state == AdmissionState::Terminal {
-                    let previous: String = tx
-                        .prepare_cached(
-                            "SELECT evidence FROM terminal_evidence WHERE id=? ORDER BY sequence LIMIT 1",
-                        )?
-                        .query_row([&id], |row| row.get(0))?;
-                    let previous: Value = serde_json::from_str(&previous).map_err(|_| RecoveryError::Storage)?;
-                    if terminal_identity(&previous)? == normalized { return Ok((None, false)); }
-                    tx.prepare_cached("INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)")?
-                        .execute(params![id, encoded])?;
-                    tx.execute("UPDATE control SET halted=1,reason='terminal evidence conflict' WHERE singleton=1", [])?;
-                    commit_transaction(tx)?;
-                    return Ok((None, true));
-                }
-                tx.prepare_cached("INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)")?
-                    .execute(params![id, encoded])?;
-                tx.prepare_cached("UPDATE admissions SET state='terminal' WHERE id=?")?
-                    .execute([id])?;
-                let transition = advance(&tx)?;
-                commit_transaction(tx)?;
-                Ok((Some(transition), false))
-        }).await;
-        let (transition, conflict) = journal.storage_result(result).await?;
-        if conflict {
-            journal.failed.store(true, Ordering::SeqCst);
-            return Err(RecoveryError::RecoveryRequired(
-                "terminal evidence conflict",
-            ));
-        }
-        if let Some(transition) = transition {
-            journal.mirror(transition).await?;
-        }
-        Ok(())
-        }).await
-    }
-
     pub async fn check_chain_healthy(self: &Arc<Self>, chain_id: u64) -> Result<()> {
         self.ensure_healthy().await?;
         self.db(move |c| ensure_chain_not_halted(c, &chain_id.to_string()))
@@ -1815,6 +1611,20 @@ fn validate_attempt_identity_in_db(
     record: &AdmissionMeta,
     identity: &Value,
 ) -> Result<()> {
+    if attempt_identity_matches(conn, record, identity)? {
+        Ok(())
+    } else {
+        Err(RecoveryError::RecoveryRequired(
+            "confirmation identity is not a recorded broadcast attempt",
+        ))
+    }
+}
+
+fn attempt_identity_matches(
+    conn: &Connection,
+    record: &AdmissionMeta,
+    identity: &Value,
+) -> Result<bool> {
     use alloy::primitives::{Address, B256, U256};
     fn field<T: serde::de::DeserializeOwned>(value: &Value, name: &str) -> Result<T> {
         let raw = value.get(name).ok_or(RecoveryError::Conflict)?;
@@ -1965,12 +1775,10 @@ fn validate_attempt_identity_in_db(
             }
         };
         if matches {
-            return Ok(());
+            return Ok(true);
         }
     }
-    Err(RecoveryError::RecoveryRequired(
-        "confirmation identity is not a recorded broadcast attempt",
-    ))
+    Ok(false)
 }
 
 fn load_chain_checkpoint(

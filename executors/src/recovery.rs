@@ -87,12 +87,10 @@ pub(crate) async fn validate_eoa_nonce(
     nonce: u64,
 ) -> Result<(), EoaExecutorWorkerError> {
     if let Some(journal) = recovery::global() {
-        validate("eoa", &request.transaction_id, request)
-            .await
-            .map_err(eoa_error)?;
         let key = format!("evm:{}:{:#x}:{nonce}", request.chain_id, request.from);
+        let payload = serde_json::to_value(request).map_err(eoa_required)?;
         journal
-            .validate_replay_binding("eoa", &request.transaction_id, &key)
+            .validate_eoa_preparation(&request.transaction_id, &key, &payload)
             .await
             .map_err(eoa_journal_error)?;
     }
@@ -106,30 +104,48 @@ pub(crate) async fn before_eoa(
     let Some(journal) = recovery::global() else {
         return Ok(());
     };
-    validate("eoa", &request.transaction_id, request)
-        .await
-        .map_err(eoa_error)?;
-    let wire_bytes = validate_eoa_wire_bytes(request, tx)?;
-    let transaction = tx.tx();
-    let replay_key = format!(
-        "evm:{}:{:#x}:{}",
-        request.chain_id,
-        request.from,
-        transaction.nonce()
-    );
     journal
-        .before_broadcast(
-            "eoa",
-            &request.transaction_id,
-            &replay_key,
-            json!({
-                "transactionHash": tx.hash().to_string(), "chainId": request.chain_id,
-                "sender": request.from, "nonce": transaction.nonce(),
-                "signedTransaction": format!("0x{}", hex::encode(&wire_bytes)),
-            }),
-        )
+        .before_broadcast_batch(vec![eoa_attempt(request, tx)?])
         .await
         .map_err(eoa_journal_error)
+}
+
+pub(crate) async fn before_eoa_range(
+    transactions: &[crate::eoa::store::BorrowedTransaction],
+) -> Result<(), EoaExecutorWorkerError> {
+    let Some(journal) = recovery::global() else {
+        return Ok(());
+    };
+    let requests = transactions
+        .iter()
+        .map(|borrowed| eoa_attempt(&borrowed.user_request, &borrowed.signed_transaction))
+        .collect::<Result<Vec<_>, _>>()?;
+    journal
+        .before_broadcast_batch(requests)
+        .await
+        .map_err(eoa_journal_error)
+}
+
+fn eoa_attempt(
+    request: &EoaTransactionRequest,
+    tx: &Signed<TypedTransaction>,
+) -> Result<recovery::Broadcast, EoaExecutorWorkerError> {
+    let wire_bytes = validate_eoa_wire_bytes(request, tx)?;
+    let nonce = tx.tx().nonce();
+    let key = format!("evm:{}:{:#x}:{nonce}", request.chain_id, request.from);
+    let payload = serde_json::to_value(request).map_err(eoa_required)?;
+    recovery::Broadcast::new(
+        "eoa",
+        &request.transaction_id,
+        &key,
+        &payload,
+        json!({
+            "transactionHash": tx.hash().to_string(), "chainId": request.chain_id,
+            "sender": request.from, "nonce": nonce,
+            "signedTransaction": format!("0x{}", hex::encode(&wire_bytes)),
+        }),
+    )
+    .map_err(eoa_journal_error)
 }
 
 pub(crate) fn validate_eoa_wire(

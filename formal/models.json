@@ -730,5 +730,173 @@
     "config": "EoaPreparationFailure_broadcast_witness.cfg",
     "expected": "invariant:BroadcastWinnerNotReached",
     "kind": "witness"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_snapshot.cfg",
+    "expected": "invariant:OneOwner",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_partial.cfg",
+    "expected": "invariant:WholeRanges",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_sql.cfg",
+    "expected": "invariant:StorageRollsBack",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_prefix.cfg",
+    "expected": "invariant:HaltStopsAll",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_all.cfg",
+    "expected": "invariant:EveryReplyBacked",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_early.cfg",
+    "expected": "invariant:NoEarlyReply",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_revive.cfg",
+    "expected": "invariant:NoRevival",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_skip.cfg",
+    "expected": "invariant:Continuity",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_shared.cfg",
+    "expected": "invariant:NoSharedSuccess",
+    "kind": "witness"
+  },
+  {
+    "module": "JournalGroup",
+    "config": "JournalGroup_repair.cfg",
+    "expected": "invariant:NoRepair",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_lost.cfg",
+    "expected": "invariant:HasWork",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_duplicate.cfg",
+    "expected": "invariant:NoDuplicate",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_lease.cfg",
+    "expected": "invariant:NoDuplicate",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_forget.cfg",
+    "expected": "invariant:OwnsId",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_partial.cfg",
+    "expected": "invariant:Atomic",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_revive.cfg",
+    "expected": "invariant:Immutable",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_wakeup.cfg",
+    "expected": "invariant:NoReawakening",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_reuse.cfg",
+    "expected": "invariant:NoReuse",
+    "kind": "witness"
+  },
+  {
+    "module": "HealthSnapshot",
+    "config": "HealthSnapshot.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "HealthSnapshot",
+    "config": "HealthSnapshot_cache.cfg",
+    "expected": "invariant:Fresh",
+    "kind": "fault"
+  },
+  {
+    "module": "HealthSnapshot",
+    "config": "HealthSnapshot_late.cfg",
+    "expected": "invariant:Fresh",
+    "kind": "fault"
+  },
+  {
+    "module": "HealthSnapshot",
+    "config": "HealthSnapshot_failure.cfg",
+    "expected": "invariant:NoFalseSuccess",
+    "kind": "fault"
+  },
+  {
+    "module": "HealthSnapshot",
+    "config": "HealthSnapshot_revive.cfg",
+    "expected": "invariant:NoRevival",
+    "kind": "fault"
+  },
+  {
+    "module": "HealthSnapshot",
+    "config": "HealthSnapshot_close.cfg",
+    "expected": "invariant:Closed",
+    "kind": "fault"
+  },
+  {
+    "module": "HealthSnapshot",
+    "config": "HealthSnapshot_share.cfg",
+    "expected": "invariant:NoSharing",
+    "kind": "witness"
+  },
+  {
+    "module": "HealthSnapshot",
+    "config": "HealthSnapshot_split.cfg",
+    "expected": "invariant:NoLateFailure",
+    "kind": "witness"
   }
 ]

@@ -109,19 +109,28 @@ impl<C: Chain> EoaExecutorWorker<C> {
         &self,
         transactions: &[BorrowedTransaction],
     ) -> Result<Vec<SubmissionResult>, EoaExecutorWorkerError> {
+        // Commit a bounded contiguous range per durable authorization. The
+        // producer visits indices in order and stops on the first error, so
+        // no suffix can use an uncommitted range. Each later dispatch also
+        // rechecks ownership as its slot opens, even if prior RPCs were slow.
+        let width = self.broadcast_concurrency.min(PREPARATION_CONCURRENCY);
         authorize_then_dispatch(
             transactions.len(),
             self.broadcast_concurrency,
-            |index| {
-                let borrowed = &transactions[index];
+            |index| async move {
+                if index % width != 0 {
+                    self.store.ensure_eoa_lock_owned().await?;
+                    return Ok(());
+                }
+                let end = (index + width).min(transactions.len());
                 measure_eoa(
                     self.chain_id,
                     ExecutorOperation::DurableAuthorization,
-                    self.authorize_while_owned(crate::recovery::before_eoa(
-                        &borrowed.user_request,
-                        &borrowed.signed_transaction,
+                    self.authorize_while_owned(crate::recovery::before_eoa_range(
+                        &transactions[index..end],
                     )),
                 )
+                .await
             },
             |index| async move {
                 let borrowed = &transactions[index];
