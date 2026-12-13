@@ -18,7 +18,7 @@ import time
 
 from capacity_campaign import (SOLANA_LEDGER_SHRED_LIMIT, BoundedPool, Offer, distribution, open_loop,
                                rate_assessment)
-from pool_fixture import (EVM_RECIPIENT, build_binaries,
+from pool_fixture import (EVM_RECIPIENT, AdmissionOverloaded, build_binaries,
                           local_fixture, preflight, require, verify_transfers)
 
 
@@ -146,10 +146,12 @@ def trial(fixture, args, rate):
     lateness = {f: [] for f in rates}
     dropped = {f: Counter() for f in rates}
     errors = {f: Counter() for f in rates}
+    uncertain = False
     samples, sampling_errors, finished = [], [], threading.Event()
     lock = threading.Lock()
 
     def submit(offer):
+        nonlocal uncertain
         family = offer.chain
         identifier = f"{family}-{offer.index}"
         begin = time.monotonic()
@@ -157,6 +159,7 @@ def trial(fixture, args, rate):
             signer = fixture.submit(family, identifier)
         except (AssertionError, OSError, ValueError) as exc:
             with lock:
+                uncertain |= not isinstance(exc, AdmissionOverloaded)
                 errors[family][str(exc) if isinstance(exc, AssertionError) else type(exc).__name__] += 1
             return
         end = time.monotonic()
@@ -216,7 +219,9 @@ def trial(fixture, args, rate):
     verified = None
     failure = None
     exact = all(set(final["chains"][f].values()) == {len(latency[f])} for f in rates)
-    if drained and exact and not any(errors.values()) and not pool.failures and assignments:
+    # A definite 429 still fails the run, but we can audit the accepted IDs
+    # if every count matches. Never infer a rejection from a missing reply.
+    if drained and exact and not uncertain and not pool.failures and assignments:
         try:
             require(journal_counts(fixture) == {f: (len(latency[f]),) * 3 for f in rates},
                     "Full journal counts differ from completed progress")

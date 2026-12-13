@@ -59,6 +59,9 @@ growing queue inside Engine. Engine limits both concurrent HTTP mutations
 and outstanding journal admissions to 64 each. A burst above that can
 produce HTTP 429 responses. The benchmark never silently retries them.
 A dropped arrival or rejected request disqualifies that run.
+After an explicit 429 the driver can still audit accepted IDs if the
+journal and chain totals agree. It exits nonzero for incomplete admission
+even when `verified` is true. An ambiguous error prevents that audit.
 
 The [driver](../pool_benchmark.py) records the settings, release binary
 digest, validator version, counts, latencies and per-signer totals.

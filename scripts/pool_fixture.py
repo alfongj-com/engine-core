@@ -26,6 +26,10 @@ PREFIX = "/v1/pools/payments"
 TOKEN_HEADER = "x-engine-signing-token"
 
 
+class AdmissionOverloaded(AssertionError):
+    """A definite HTTP 429 from the local server, distinct from a lost reply."""
+
+
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
@@ -285,6 +289,8 @@ class Fixture:
 
     def submit(self, family, identifier, *, archived_signer=None):
         code, data = self.http.request(f"{PREFIX}/{family}", self.body(family, identifier), self.auth)
+        if code == 429:
+            raise AdmissionOverloaded(f"{family} admission returned 429")
         require(code == 202, f"{family} admission returned {code}")
         record = data["result"]
         expected = [archived_signer] if archived_signer is not None else self.public[family]

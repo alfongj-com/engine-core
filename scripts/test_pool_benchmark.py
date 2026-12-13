@@ -13,7 +13,7 @@ from local_redis_tests import child_ready
 from capacity_campaign import Offer, rate_assessment
 from pool_benchmark import (JournalProgress, arguments, fixed_batch, journal_counts, main,
                             qualification_failures, trial)
-from pool_fixture import (SOL_AMOUNT, SOL_FUNDS, Fixture, check_sol_wire, expected_member,
+from pool_fixture import (SOL_AMOUNT, SOL_FUNDS, AdmissionOverloaded, Fixture, check_sol_wire, expected_member,
                           preflight, settlement_rows)
 
 
@@ -355,6 +355,32 @@ class PoolBenchmark(unittest.TestCase):
                 """)
             db.close()
             self.assertEqual(journal_counts(fixture), {"evm": (2, 1, 1), "solana": (1, 1, 0)})
+
+    def test_only_explicit_overload_allows_a_partial_audit_and_still_fails_the_run(self):
+        fixture = mock.Mock(families=("evm",), members=1, version={})
+        fixture.settled.return_value = True
+        fixture.http.request.return_value = (429, {})
+        with self.assertRaises(AdmissionOverloaded) as rejected:
+            Fixture.submit(fixture, "evm", "evm-1")
+        args = mock.Mock(seconds=5, batch=2, drain_seconds=5, clients=1)
+        for error, count, audited in [(rejected.exception, 1, True), (rejected.exception, 2, False),
+                                      (AssertionError("evm admission returned 429"), 1, False),
+                                      (TimeoutError(), 1, False)]:
+            fixture.submit.side_effect = ["key", error]
+            progress = {"phase": "load", "seconds": .02, "chains": {"evm": dict.fromkeys(
+                ["admitted", "attempted", "included", "terminal"], count)}}
+            with mock.patch("pool_benchmark.sample", return_value=progress), \
+                    mock.patch("pool_benchmark.journal_counts", return_value={"evm": (1, 1, 1)}), \
+                    mock.patch("pool_benchmark.verify_transfers", return_value={"evm": [1]}) as audit:
+                row, = trial(fixture, args, None)
+            self.assertEqual(row["verified"], audited)
+            self.assertFalse(row["sustainable"])
+            self.assertIn("incomplete admission", row["qualification_failures"])
+            self.assertEqual(sum(row["load_errors"].values()), 1)
+            if audited:
+                audit.assert_called_once_with(fixture, {"evm-0": "key"})
+            else:
+                audit.assert_not_called()
 
     def test_mixed_audit_requires_both_chains_even_when_total_matches(self):
         fixture = mock.Mock(families=("evm", "solana"), members=1, version={})
