@@ -10,7 +10,6 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use solana_pubkey::Pubkey;
 use tower::ServiceExt;
 use twmq::redis::{AsyncCommands, Client};
 
@@ -43,14 +42,14 @@ impl Reply {
     }
 
     /// Construct input from the captured row, never from the model's answer.
-    async fn seed(&self, journal: &Arc<RecoveryJournal>, n: u8) {
+    async fn seed(&self, journal: &Arc<RecoveryJournal>, n: u8, members: &PoolAddresses) {
         if self.row == "missing" {
             return;
         }
         let id = format!("invoice-{n}");
         let evm = self.family == "evm";
         let kind = if evm { "eoa" } else { "solana" };
-        let address = Address::repeat_byte(7);
+        let address: Address = members.evm[0].parse().unwrap();
         let signature = Signature::from([n + 1; 64]).to_string();
         let credential = if evm {
             SigningCredential::EvmPool {
@@ -62,7 +61,7 @@ impl Reply {
             assert_eq!(self.family, "solana");
             SigningCredential::SolanaPool {
                 pool: "pay".into(),
-                public_key: Pubkey::new_from_array([8; 32]),
+                public_key: members.solana[0].parse().unwrap(),
             }
         };
         let payload = json!({
@@ -144,7 +143,7 @@ impl Reply {
     }
 
     /// Compare the complete public JSON so unmodeled private fields cannot leak.
-    fn expected(&self, n: u8) -> (StatusCode, Value) {
+    fn expected(&self, n: u8, members: &PoolAddresses) -> (StatusCode, Value) {
         if self.answer == "missing" {
             assert_eq!(self.outcome, "unknown");
             assert_eq!(self.wire, 0);
@@ -157,7 +156,7 @@ impl Reply {
         let mut result = json!({
             "transactionId":format!("invoice-{n}"),"pool":"pay",
             "chainId":if evm {"evm:1"} else {"solana:local"},
-            "signerAddress":if evm {Address::repeat_byte(7).to_string()} else {Pubkey::new_from_array([8;32]).to_string()},
+            "signerAddress":if evm {&members.evm[0]} else {&members.solana[0]},
             "state":self.answer,
         });
         if self.outcome != "unknown" {
@@ -189,7 +188,16 @@ async fn request(
     n: u8,
     credentials: &[(&str, &str)],
 ) -> (StatusCode, Value) {
-    let mut request = Request::builder().uri(format!("/v1/pools/{pool}/transactions/invoice-{n}"));
+    get_json(
+        app,
+        &format!("/v1/pools/{pool}/transactions/invoice-{n}"),
+        credentials,
+    )
+    .await
+}
+
+async fn get_json(app: &Router, path: &str, credentials: &[(&str, &str)]) -> (StatusCode, Value) {
+    let mut request = Request::builder().uri(path);
     for (header, token) in credentials {
         request = request.header(*header, *token);
     }
@@ -246,9 +254,24 @@ async fn projected_replies() {
     let journal = RecoveryJournal::open(&file, &url, Some(first.clone()))
         .await
         .unwrap();
+    use pools::{MemberChange, SignerPools};
+    let pay = directory.join("pay.json");
+    let both = directory.join("both.json");
+    let active = directory.join("active.json");
+    let mut roster = SignerPools::generate(&pay, "pay", 1, 1, None).unwrap();
+    let members = roster.pop().unwrap();
+    let other = SignerPools::add(&both, "other", 1, 1, &pay)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "other")
+        .unwrap();
+    SignerPools::change_members(&active, "pay", &both, MemberChange::Drain, &members.solana)
+        .unwrap();
+    pools::install(SignerPools::read(&active).unwrap()).unwrap();
+
     // Recover into an empty namespace to produce real fenced rows.
     for (n, row) in cases().filter(|(_, row)| row.held()) {
-        row.seed(&journal, n).await;
+        row.seed(&journal, n, &members).await;
     }
     journal.close_and_drain().await;
     drop(journal);
@@ -262,20 +285,38 @@ async fn projected_replies() {
     let journal = RecoveryJournal::open(&file, &url, Some(second.clone()))
         .await
         .unwrap();
+    // Quarantined assignments retained under the original pool name must
+    // remain visible in aggregate after the corresponding keys are retired.
+    let absent = journal
+        .pool_activity(PoolAddresses {
+            name: members.name.clone(),
+            evm: vec![],
+            solana: vec![],
+            draining: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(absent.uninstalled_quarantined, recovered.quarantined);
+    assert!(absent.evm.is_empty() && absent.solana.is_empty());
     for (n, row) in cases().filter(|(_, row)| !row.held()) {
-        row.seed(&journal, n).await;
+        row.seed(&journal, n, &members).await;
     }
     recovery::install(journal.clone()).unwrap();
-    let app = Router::new().route(
-        "/v1/pools/{pool}/transactions/{id}",
-        get(super::super::pool_status),
-    );
+    let app = Router::new()
+        .route(
+            "/v1/pools/{pool}/activity",
+            get(super::super::pool_activity),
+        )
+        .route(
+            "/v1/pools/{pool}/transactions/{id}",
+            get(super::super::pool_status),
+        );
     let valid = (HEADER, TOKEN);
     for (n, row) in cases() {
         let pool = if row.own == 1 { "pay" } else { "other" };
         assert_eq!(
             request(&app, pool, n, &[valid]).await,
-            row.expected(n),
+            row.expected(n, &members),
             "{row:?}"
         );
         let candidate = load(&journal, pool, &format!("invoice-{n}")).await.unwrap();
@@ -304,6 +345,62 @@ async fn projected_replies() {
             assert!(body.get("result").is_none());
         }
     }
+    // Count every ID according to the model's answer for its owner.
+    // A hidden observation belongs to pay too. A replacement is one ID.
+    let counts = |family: &str, draining: bool| {
+        let count = |state: &str| {
+            rows.iter()
+                .filter(|r| r.family == family && r.own == 1 && r.answer == state)
+                .count()
+                * 2
+        };
+        json!({"draining":draining,"admitted":count("admitted"),"attempted":count("attempted"),
+            "quarantined":count("quarantined")})
+    };
+    for row in rows.iter().filter(|r| r.own == 0) {
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.own == 1
+                    && r.row == row.row
+                    && r.receipt == row.receipt
+                    && r.family == row.family)
+                .count(),
+            1
+        );
+    }
+    let route = "/v1/pools/pay/activity";
+    for denied in [
+        &[][..],
+        &[(HEADER, "wrong")],
+        &[valid, valid],
+        &[valid, ("x-wallet-access-token", "mixed")],
+    ] {
+        let (status, body) = get_json(&app, route, denied).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.get("result").is_none());
+    }
+    assert_eq!(
+        get_json(&app, route, &[valid]).await,
+        (
+            StatusCode::OK,
+            json!({"result":{"name":"pay","evm":{(members.evm[0].clone()):counts("evm",false)},
+              "solana":{(members.solana[0].clone()):counts("solana",true)},"uninstalledQuarantined":0}})
+        )
+    );
+    assert_eq!(
+        get_json(&app, "/v1/pools/other/activity", &[valid]).await,
+        (
+            StatusCode::OK,
+            json!({"result":{"name":"other","evm":{(other.evm[0].clone()):counts("none",false)},
+              "solana":{(other.solana[0].clone()):counts("none",false)},"uninstalledQuarantined":0}})
+        )
+    );
+    assert_eq!(
+        get_json(&app, "/v1/pools/unknown/activity", &[valid])
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
     // Even an authentic read of a settled intent must fail closed when the
     // authority no longer agrees with its published checkpoint.
     let mut redis = Client::open(url)
@@ -323,6 +420,10 @@ async fn projected_replies() {
         .unwrap();
     assert_eq!(
         request(&app, "pay", n, &[valid]).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        get_json(&app, route, &[valid]).await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
     journal.close_and_drain().await;

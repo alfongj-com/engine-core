@@ -16,6 +16,7 @@ None == <<0,0>>
 Proposals == {<<i,k>> : i \in Ids, k \in Keys} \cup {None}
 Live == {i \in Ids : s.pin[i] # 0 /\ i \notin s.done}
 Required == {s.pin[i] : i \in Live}
+Assigned(k) == {i \in Live : s.pin[i] = k}
 Valid(r) == Required \subseteq Installed(r)
 CanUse(i,k) ==
     IF s.pin[i] = 0 THEN
@@ -85,6 +86,15 @@ LiveKeys == s.running => Valid(s.active)
 NoEarlyRetirement == ~s.early
 FreshOnly == ~s.badAssign
 SameKey == ~s.moved
+\* While this roster is in use, a drained key's active set can only
+\* shrink. A report of zero remains zero until the next owner starts.
+DrainStep == \A k \in Keys :
+    (s.running /\ s'.running /\ s.active[k] = "draining")
+        => (Assigned(k))' \subseteq Assigned(k)
+DrainingOnlyShrinks == [][DrainStep]_vars
+NoPendingDrain == IF s.running /\ s.pending # None
+                  THEN s.active[s.pending[2]] = "draining" => s.pin[s.pending[1]] # 0
+                  ELSE TRUE
 StillUsable == s.running => \A i \in Live : CanUse(i,s.pin[i])
 Archived == s.running => \A i \in s.done : CanUse(i,s.pin[i])
 NoLateRetry == ~s.lateRetry

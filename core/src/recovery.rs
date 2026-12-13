@@ -17,6 +17,8 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore};
 use twmq::redis::{self, aio::ConnectionManager};
 
+mod activity;
+pub use activity::{MemberActivity, PoolActivity};
 mod broadcast;
 mod chain_checkpoint;
 use chain_checkpoint::{ensure_chain_not_halted, load_chain_checkpoint};
@@ -63,6 +65,7 @@ const HISTORY_INDEX_SQL: &str = "
     CREATE INDEX IF NOT EXISTS terminal_evidence_id_sequence ON terminal_evidence(id,sequence);
     CREATE INDEX IF NOT EXISTS attempts_id_sequence ON attempts(id,sequence);
     CREATE INDEX IF NOT EXISTS live_admission_ids ON admissions(id) WHERE state='admitted';
+    CREATE INDEX IF NOT EXISTS quarantined_admission_ids ON admissions(id) WHERE state='quarantined';
 ";
 const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 // Admission waits are bounded; reconciliation and existing broadcasts do not
@@ -233,6 +236,7 @@ pub struct RecoveryJournal {
     group: Group,
     admission_slots: Arc<Semaphore>,
     health_slots: Arc<Semaphore>,
+    activity_slot: Arc<Semaphore>,
     probes: health::Probes,
     // Read guards register owned work; true permanently closes registration.
     owned_operations: Arc<RwLock<bool>>,
@@ -906,6 +910,7 @@ impl RecoveryJournal {
             group: Group::default(),
             admission_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_ADMISSIONS)),
             health_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_HEALTH_CHECKS)),
+            activity_slot: Arc::new(Semaphore::new(1)),
             probes: Mutex::new(tokio::sync::watch::Sender::new(None)),
             owned_operations: Arc::new(RwLock::new(false)),
             failed: AtomicBool::new(false),

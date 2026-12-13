@@ -75,6 +75,7 @@ impl EngineServer {
 
         let v1_router = OpenApiRouter::new()
             .routes(routes!(crate::http::routes::pools::list_pools))
+            .routes(routes!(crate::http::routes::pools::pool_activity))
             .routes(routes!(crate::http::routes::pools::submit_evm))
             .routes(routes!(crate::http::routes::pools::submit_solana))
             .routes(routes!(crate::http::routes::pools::pool_status))

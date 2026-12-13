@@ -38,6 +38,7 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/tla/PoolRotation.tla", "formal/tla/PoolRotation.cfg",
           "formal/PoolRotationObservations.tla", "formal/rotation-observations.json",
           "core/src/recovery/rotation_observations.rs", "core/src/pools/file.rs",
+          "core/src/recovery/activity.rs",
           "scripts/local_redis_tests.py", "formal/source-map.json", "Cargo.lock")
 
 

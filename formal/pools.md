@@ -138,6 +138,12 @@ a paused settlement and an archived retry. The model abstracts the hash
 choice as any eligible key and assumes a valid file, correct key derivation
 and one active owner. It does not grant safety to lost or stolen keys.
 
+The temporal property `DrainingOnlyShrinks` checks the set of live IDs on
+each draining signer before and after every transition inside one running
+owner. Once that set is empty it stays empty until restart. `NoPendingDrain`
+also rules out a fresh proposal waiting to pin that key. The corresponding
+fault permits a fresh proposal on a draining key and must fail before admission.
+
 The [file loader](../core/src/pools/file.rs) validates the full roster and
 the exact, duplicate-free draining subset. A new [assignment](../core/src/pools.rs)
 indexes a sorted eligible vector. A retry checks the installed map and
@@ -171,7 +177,8 @@ creates each two-ID history for each family, reopens its SQLite journal
 against a disposable Redis and loads nine private candidate files.
 An absent key is installed under another pool name. An unrelated signer
 of the other family keeps both pools valid. The test compares every
-startup check to TLC and verifies both admission records stay unchanged.
+startup check to TLC, compares the [activity report](../core/src/recovery/activity.rs)
+with the live IDs on each member and verifies both admission records stay unchanged.
 An archived ID is represented by a permanent preparation failure. The
 replay covers configuration checks only. See the [restart drill](../LOCAL_TESTING.md#restart-and-rebuild-checks)
 for process restarts with signed transfers.
@@ -335,6 +342,13 @@ body and HTTP status. A different pool must get the same 404 as a missing
 transaction. The test also checks four rejected credential combinations on
 every case and verifies that an authenticated read of a settled transaction
 fails after checkpoint loss.
+
+The same fixture loads two private rosters and drains one payer. It aggregates
+the modeled replies by the owning pool, even when a particular request queried
+a different pool name. It checks the complete JSON of both authenticated
+[activity reports](../docs/signer-pools.md#check-for-unfinished-work),
+including zero counts, replaced attempts and quarantined IDs. A lost
+checkpoint must prevent the activity read too.
 
 An independent [extractor test](../server/src/http/extractors.rs) enumerates
 the 1,024 subsets of ten conflicting credential headers under eleven token

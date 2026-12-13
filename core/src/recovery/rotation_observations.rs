@@ -137,6 +137,29 @@ async fn check_history(evm: bool, cases: &[[u8; 5]]) {
             Err(error) => panic!("unexpected activation error: {error}"),
         };
         assert_eq!(u8::from(accepted), allowed, "{kind} {a} {b} {x} {y}");
+        let snapshot = journal
+            .pool_activity(pools.addresses_for("pay").unwrap())
+            .await;
+        if accepted {
+            let view = snapshot.unwrap();
+            assert_eq!(view.uninstalled_quarantined, 0);
+            let report = if evm { view.evm } else { view.solana };
+            for (i, mode) in [x, y].into_iter().enumerate() {
+                let count = [a, b]
+                    .into_iter()
+                    .filter(|&p| usize::from(p) == i + 1)
+                    .count();
+                let expected = (mode != 0).then_some(MemberActivity {
+                    draining: mode == 1,
+                    admitted: count as u64,
+                    attempted: 0,
+                    quarantined: 0,
+                });
+                assert_eq!(report.get(&members[i].address), expected.as_ref());
+            }
+        } else {
+            assert!(matches!(snapshot, Err(RecoveryError::Storage)));
+        }
         for (id, expected) in ids.into_iter().zip(&before) {
             let actual = serde_json::to_value(journal.admission(kind, id).await.unwrap()).unwrap();
             assert!(actual == *expected, "activation changed {id}");

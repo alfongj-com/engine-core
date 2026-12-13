@@ -135,5 +135,7 @@ Existing IDs keep their original senders.
 
 The same `pool` service accepts [drain, resume, retire and add](../docs/signer-pools.md#pause-and-resume-individual-addresses).
 Use paths inside `/app/keys` and a new output file for each command. A
-draining key can still sign for existing IDs. Keep the old file available
-until every uncertain transaction is reconciled.
+draining key can still sign for existing IDs. Check
+[`GET /v1/pools/payments/activity`](../docs/signer-pools.md#check-for-unfinished-work)
+before retiring a member. Keep the old file available until every uncertain
+transaction is reconciled.

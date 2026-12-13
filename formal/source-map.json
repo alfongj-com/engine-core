@@ -46,7 +46,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "90019b34de358c96a5a927057e276f60f927ff8eb2dcde42e913bfcbdd2f6f28",
+      "sha256": "e944a6e00e30fb4dc1ac04136f3cb611b0df13cc39598f26d91a7fc9f22d56d8",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -67,7 +67,8 @@
         "JournalPeers",
         "UserOpSend",
         "UserOpReceipt",
-        "PoolRotation"
+        "PoolRotation",
+        "PoolStatus"
       ]
     },
     {
@@ -90,14 +91,15 @@
     },
     {
       "path": "core/src/recovery/history_index_tests.rs",
-      "sha256": "63cc76f8f274ba3c62c8bf3bc8d852083b00416019c556264435f4440bd9e8bf",
+      "sha256": "15a564f8076d4a48a70ad0265046a7028e577bb901b2d161802d40f80486a884",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
         "PoolAssignment",
         "PooledExecution",
-        "SolanaRetainedAttempt"
+        "SolanaRetainedAttempt",
+        "PoolRotation"
       ]
     },
     {
@@ -578,12 +580,14 @@
     },
     {
       "path": "server/src/http/server.rs",
-      "sha256": "ee1ddd4d827ac98dd3fe39f24337b03ce078852198a03914e99e59684b6daaa7",
+      "sha256": "d8c9984c6f1db293fc996ed15b5bf025427ae4b58195e37605cdf36cb1294cd0",
       "models": [
         "DisasterRecovery",
         "PoolAssignment",
         "HealthSnapshot",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "PoolStatus",
+        "PoolRotation"
       ]
     },
     {
@@ -1087,10 +1091,11 @@
     },
     {
       "path": "core/src/pools.rs",
-      "sha256": "8ed5e54b5e95fc03b0a5cf1bf5cc75d3a86aaf265966130d0af240934ed517e2",
+      "sha256": "dab694551ec01526dd7e757e2c3e576ee4bd9feb575cff127b9b464e66153892",
       "models": [
         "PoolAssignment",
-        "PoolRotation"
+        "PoolRotation",
+        "PoolStatus"
       ]
     },
     {
@@ -1159,7 +1164,7 @@
     },
     {
       "path": "server/src/http/routes/pools.rs",
-      "sha256": "e853f608bf1cc86ea43a10b985e4e649b835389d80111f99e6ee5d25827662f1",
+      "sha256": "e7723b91b7fe8a826b211a7eda332b582b179de0710c19c1fb5c688b3ed716d6",
       "models": [
         "PoolAssignment",
         "PoolNetwork",
@@ -1212,7 +1217,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "ec529d68f1e3869b79200d88316a8da8e1fbd941a0bf537481566e481808a390",
+      "sha256": "95c97f95619f04dd272076ad823b54f2132b745e7e02f7d5aeb341725c85068f",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1552,10 +1557,11 @@
     },
     {
       "path": "server/src/http/routes/pools/status_observations.rs",
-      "sha256": "249f76eb736733c24c14b44e3935796bceaa16690079cf3e0f981b6216f5f4db",
+      "sha256": "34bf781f2c19a6ca4653f54d1c8006d1fa39af73b8f83c7acec48c7ba5017b35",
       "models": [
         "PoolStatus",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "PoolRotation"
       ]
     },
     {
@@ -1574,9 +1580,19 @@
     },
     {
       "path": "core/src/recovery/rotation_observations.rs",
-      "sha256": "060724115b74c01e78289334da90677533f532096b793e3ec302595cb6ac04e6",
+      "sha256": "80f925b6793ea8441fe2f88c2fcfc667fd4a99bb7aa3380fa3734462a17e9fe9",
       "models": [
-        "PoolRotation"
+        "PoolRotation",
+        "PoolStatus"
+      ]
+    },
+    {
+      "path": "core/src/recovery/activity.rs",
+      "sha256": "506f76f81c78645a34f565dfafc86510f714a14ca8f4fa16a3efc5d764d95d60",
+      "models": [
+        "PoolRotation",
+        "PoolStatus",
+        "SqlDispatch"
       ]
     }
   ],

@@ -21,7 +21,7 @@ use engine_core::{
         eoa::EoaExecutionOptions,
     },
     pools::{self, PoolAddresses},
-    recovery::{self, AdmissionState, RecoveryJournal},
+    recovery::{self, AdmissionState, PoolActivity, RecoveryJournal},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -107,6 +107,31 @@ impl PoolSubmission {
 /// List the public addresses to fund. All pool endpoints require the signing token.
 pub async fn list_pools(_: PoolAuth) -> Result<impl IntoResponse, ApiEngineError> {
     Ok(Json(SuccessResponse::new(pools::configured()?.addresses())))
+}
+
+#[utoipa::path(get, path="/pools/{pool}/activity", tag="Pools", operation_id="getPoolActivity",
+    params(("pool"=String, Path), ("x-engine-signing-token"=String, Header)),
+    responses((status=200, description="Unfinished journal assignments per public address", body=SuccessResponse<PoolActivity>),
+              (status=400, description="Unknown signer pool"),
+              (status=429, description="A pool activity query is already running"),
+              (status=503, description="Journal information unavailable")))]
+/// Inspect the currently installed roster before retiring a drained signer.
+/// The counts are a snapshot across networks. Startup checks live work again.
+pub async fn pool_activity(
+    _: PoolAuth,
+    Path(pool): Path<String>,
+) -> Result<impl IntoResponse, ApiEngineError> {
+    let roster = pools::configured()?.addresses_for(&pool)?;
+    let activity = journal()?
+        .pool_activity(roster)
+        .await
+        .map_err(|e| match e {
+            recovery::RecoveryError::Busy => EngineError::Overloaded {
+                message: "Another pool activity scan is in progress".into(),
+            },
+            other => crate::recovery::recovery_error(other),
+        })?;
+    Ok(Json(SuccessResponse::new(activity)))
 }
 
 #[utoipa::path(post, path="/pools/{pool}/evm", tag="Pools", operation_id="submitPooledEvmTransaction",

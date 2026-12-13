@@ -2542,5 +2542,11 @@
     "config": "PoolRotation_split.cfg",
     "expected": "invariant:NoSplit",
     "kind": "witness"
+  },
+  {
+    "module": "PoolRotation",
+    "config": "PoolRotation_pending.cfg",
+    "expected": "invariant:NoPendingDrain",
+    "kind": "fault"
   }
 ]

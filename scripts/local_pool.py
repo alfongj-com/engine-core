@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run real pooled transactions locally. The processes, funds and keys are disposable."""
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -21,7 +22,7 @@ def rejection_checks(f):
     """Reject ambiguous or unsafe input before allocating any journal identity."""
     code, schema = f.http.request("/api.json")
     require(code == 200, "Missing OpenAPI document")
-    for path in ["/v1/pools", "/v1/pools/{pool}/evm", "/v1/pools/{pool}/solana",
+    for path in ["/v1/pools", "/v1/pools/{pool}/activity", "/v1/pools/{pool}/evm", "/v1/pools/{pool}/solana",
                  "/v1/pools/{pool}/transactions/{id}",
                  "/v1/pools/{pool}/transactions/{id}/reconcile-solana"]:
         require(path in schema["paths"], f"Undocumented pool route {path}")
@@ -32,7 +33,7 @@ def rejection_checks(f):
     probe = definitions["CheckSolanaReceipt"]
     require(probe["additionalProperties"] is False and list(probe["properties"]) == ["signature"]
             and probe["required"] == ["signature"], "Unexpected receipt request type")
-    for path in ["/v1/pools", f"{PREFIX}/transactions/unknown"]:
+    for path in ["/v1/pools", f"{PREFIX}/activity", f"{PREFIX}/transactions/unknown"]:
         require(f.http.request(path)[0] in (400, 401, 403), "Unauthenticated pool read")
     require(f.http.request(f"{PREFIX}/transactions/unknown", headers=f.auth)[0] == 404, "Unknown ID")
     for family in f.families:
@@ -139,6 +140,30 @@ def rotate(f, command, source, destination, members):
                           "--out", f.dir / destination, *options)
 
 
+def check_activity(f, assignments=None):
+    """No new work enters while we read. The live set can only shrink."""
+    def counts():
+        with f.read() as db:
+            rows = db.execute("SELECT id FROM admissions WHERE state='admitted'")
+            return Counter((assignments or {})[row[0]] for row in rows)
+
+    before = counts()
+    code, response = f.http.request(f"{PREFIX}/activity", headers=f.auth)
+    after = counts()
+    require(code == 200, "Pool activity unavailable")
+    report = response["result"]
+    require(set(report) == {"name", "evm", "solana", "uninstalledQuarantined"}
+            and report["name"] == "payments" and report["uninstalledQuarantined"] == 0, "Wrong activity")
+    for family in ("evm", "solana"):
+        require(set(report[family]) == set(f.public[family]), "Activity roster mismatch")
+        for key, item in report[family].items():
+            require(set(item) == {"admitted", "attempted", "draining", "quarantined"}
+                    and item["draining"] == (key in f.public.get("draining", []))
+                    and item["quarantined"] == 0, "Wrong public activity fields")
+            require(after[key] <= item["admitted"] + item["attempted"] <= before[key],
+                    "Activity differs from the surrounding journal snapshots")
+
+
 def restart_with_more_keys(f, assignments, rebuild):
     """Kill with live assignments, enlarge the pool, then resubmit all original IDs."""
     def attempted():
@@ -189,6 +214,7 @@ def restart_with_more_keys(f, assignments, rebuild):
     if check_resume:
         check_worker_network(f)
     f.start_engine()
+    check_activity(f, assignments)
     if check_resume:
         f.wait(lambda: f.settled(len(assignments)), "recovery without resubmission", 150)
     if "evm" in f.families:
@@ -232,6 +258,8 @@ def verify_halt(f):
             code, _ = f.http.request(f"{PREFIX}/{family}", f.body(family, identifier), f.auth)
             require(code == 503, "Submission bypassed a missing checkpoint")
     require(f.http.request("/health")[0] == 503, "Readiness reported success after continuity loss")
+    require(f.http.request(f"{PREFIX}/activity", headers=f.auth)[0] == 503,
+            "Broken continuity allowed an activity report")
     require(f.counts() == before, "A failed continuity check admitted work")
     with f.read() as db:
         require(db.execute("SELECT halted FROM control").fetchone() == (1,), "Expected durable halt")
@@ -395,6 +423,7 @@ def run(f, args):
         identifier = f"{family}-0"
         require(f.submit(family, identifier) == assignments[identifier], "Terminal retry moved the transaction")
     settled = verify_transfers(f, assignments, all_statuses=True)
+    check_activity(f)
     if args.check_restart:
         # Pause fresh work, leaving every previous assignment readable.
         f.stop_engine()
@@ -402,6 +431,7 @@ def run(f, args):
         f.public = rotate(f, "drain", "draining.pool.json", "paused.pool.json", added)
         f.env["ENGINE_SIGNER_POOLS_FILE"] = str(f.dir / "paused.pool.json")
         f.start_engine()
+        check_activity(f)
         before = f.counts()
         for family in f.families:
             key = f"{family}-0"
@@ -427,6 +457,7 @@ def run(f, args):
         f.public = f.pool_command("inspect", "--file", retired)
         f.env["ENGINE_SIGNER_POOLS_FILE"] = str(retired)
         f.start_engine()
+        check_activity(f)
         for family in f.families:
             identifier = f"{family}-0"
             f.submit(family, identifier, archived_signer=assignments[identifier])

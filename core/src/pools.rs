@@ -116,17 +116,27 @@ fn resolve<K: Ord + Copy, V>(
     .ok_or_else(|| invalid("This pool has no eligible signers for the requested chain family"))
 }
 
+impl Pool {
+    fn addresses(&self, name: &str) -> PoolAddresses {
+        PoolAddresses {
+            name: name.to_owned(),
+            evm: self.evm.keys().map(ToString::to_string).collect(),
+            solana: self.solana.keys().map(ToString::to_string).collect(),
+            draining: self.draining.clone(),
+        }
+    }
+}
+
 impl SignerPools {
     pub fn addresses(&self) -> Vec<PoolAddresses> {
         self.0
             .iter()
-            .map(|(name, pool)| PoolAddresses {
-                name: name.clone(),
-                evm: pool.evm.keys().map(ToString::to_string).collect(),
-                solana: pool.solana.keys().map(ToString::to_string).collect(),
-                draining: pool.draining.clone(),
-            })
+            .map(|(name, pool)| pool.addresses(name))
             .collect()
+    }
+
+    pub fn addresses_for(&self, name: &str) -> Result<PoolAddresses, EngineError> {
+        Ok(self.pool(name)?.addresses(name))
     }
 
     fn pool(&self, name: &str) -> Result<&Pool, EngineError> {
