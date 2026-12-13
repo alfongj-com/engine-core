@@ -6,7 +6,7 @@ SQLite journal and Redis AOF data. The server can only read the keys. A
 separate provisioning command runs without a network. Only the API port is
 published, on host loopback.
 
-You need Docker with Compose, OpenSSL and your own RPC endpoints. For a
+You need Docker with Compose, OpenSSL, curl 7.71+ and your own RPC endpoints. For a
 disposable chain with automatic test funding, use the [local demo](../LOCAL_TESTING.md).
 Run the commands below from the repository root. Keep the same Compose
 project name and storage on every restart. Changing the project name
@@ -74,8 +74,13 @@ docker compose up -d --wait redis
 docker compose run --rm --no-deps engine --initialize-recovery
 
 docker compose up -d --no-deps engine
-curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
+curl --fail --retry 25 --retry-delay 1 --retry-all-errors --max-time 5 \
+  --retry-max-time 40 http://127.0.0.1:8080/health
 ```
+
+The health check retries while the container opens its listener. Apply
+these curl options only to the read-only health check. Follow the
+[retry rules](../docs/signer-pools.md#retry-rules) for submissions.
 
 Use [the pool API](../docs/signer-pools.md#3-submit-and-follow-an-operation)
 to submit operations and read outcomes. Supply the signing token from your
