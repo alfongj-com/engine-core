@@ -203,7 +203,7 @@
     },
     {
       "path": "executors/src/eoa/store/tests.rs",
-      "sha256": "b86bceb310efbefee127ced9d82d620cddfad050cd0e5aa1720a3bc859aced2c",
+      "sha256": "17c3cf2f9bed168f23ea6a38e0058ff4282d8f86e703309f03b3450a7283dae3",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -1742,6 +1742,13 @@
       "sha256": "b70f937e2f7d4a3c4ee99a56e06d19df552a3b606bcd667710281ec9c2260155",
       "models": [
         "QueueDeadline"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/store/wake_observations.rs",
+      "sha256": "5924012180a5d91d0ca5558a64bf90d795f01e3377d25f98f3dd2c70deed0e54",
+      "models": [
+        "EoaWake"
       ]
     }
   ],

@@ -196,6 +196,25 @@ and out-of-memory behavior lie outside the successful atomic script abstraction.
 The admission script checks key types before the first write. The independent
 journal and offline queue rebuild remain necessary for projection loss.
 
+### Replay wallet admissions
+
+The [observer](EoaWakeObservations.tla) evaluates all three IDs at each
+reachable state. Repeated requests matter even when the transition leaves
+the state unchanged. The [table](wake-observations.json) encodes the sets
+of seen and pending IDs as three-bit masks. Each row lists the two masks
+and the wallet state, the ID presented, and the three resulting fields.
+The model has **605 states**, **86 distinct admission inputs** before
+choosing the ID, and **258 decisions**.
+
+The [Redis replay](../executors/src/eoa/store/wake_observations.rs) exercises
+the admission script for all 258 decisions. A ready wallet can already be
+queued or have a timer due for promotion. An elapsed interruptible timer
+is possible while the pending set is empty. Testing those representations
+gives **357 executions**. Each checks request contents, status, registry,
+pending IDs, job ownership and timer changes. The fixture sets up the
+keys read by admission. Separate worker tests exercise leases and the
+transitions that create those inputs.
+
 ## SqlDispatch
 
 [SqlDispatch.tla](tla/SqlDispatch.tla) models two registered operations and

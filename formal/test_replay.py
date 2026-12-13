@@ -79,6 +79,34 @@ class PathTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             replay.check_dispatch(rows)
 
+    def test_all_wallet_admissions_including_no_op_retries(self):
+        rows = json.loads((replay.HERE / "wake-observations.json").read_text())
+        self.assertEqual(258, replay.check_wake(rows + rows))
+        expected = []
+        for seen, pending in product(range(8), repeat=2):
+            if pending & ~seen:
+                continue
+            owners = []
+            if not pending:
+                owners.append("idle")
+                if seen:
+                    owners.append("armed")
+            if seen:
+                owners.extend(["active", "ready"])
+                if pending != seen:
+                    owners.append("backoff")
+            for before, id_ in product(owners, range(1, 4)):
+                bit = 1 << (id_ - 1)
+                fresh = bit & ~seen
+                after = "ready" if before == "idle" or (before == "armed" and fresh) else before
+                expected.append([seen, pending, before, id_, seen | bit, pending | fresh, after])
+        self.assertEqual(sorted(expected), rows)
+        with self.assertRaises(RuntimeError):
+            replay.check_wake(rows[1:])
+        rows[rows.index([1, 0, "armed", 1, 1, 0, "armed"])][-1] = "ready"
+        with self.assertRaises(RuntimeError):
+            replay.check_wake(rows)
+
     def test_hydration_validates_both_slots_and_all_request_fields(self):
         rows = json.loads((replay.HERE / "hydration-observations.json").read_text())
         self.assertEqual(136, replay.check_hydration(rows + rows))

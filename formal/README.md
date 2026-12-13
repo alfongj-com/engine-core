@@ -44,7 +44,7 @@ and local chains.
 | Sharing spare journal capacity | A full turn for the current chain, then at most one disjoint peer prefix | [JournalPeers](group-commit.md#journalpeers) |
 | Journal groups | Serial staging, atomic range rollback, no early success, fresh health snapshots, durable contradictory terminal halt | [Model and crash cuts](group-commit.md) |
 | EVM dispatch | Bounded groups, exact acknowledgements, lease changes and 243 replayed outcomes | [EoaDispatch and Rust proofs](group-commit.md#eoadispatch) |
-| Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake model and Redis tests](group-commit.md#eoawake) |
+| Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake](group-commit.md#eoawake) and [357 Redis admissions](group-commit.md#replay-wallet-admissions) |
 | Server restart | A new journal owner can reclaim an earlier execution lease. A stale pop cannot steal a newer lease. | [WorkerGeneration and 60 Redis decisions](queue.md#workergeneration) |
 | Lane order | Oldest-first service, bounded batches and the next turn, with 1,134 Redis replays | [LaneOrder](queue.md#laneorder) |
 | Worker lifecycle | A lost reply or handler panic preserves recovery. Graceful stop joins active handlers and waits for owned journal work. | [WorkerSlots and ServiceDrain](queue.md#shutdown-correspondence) |

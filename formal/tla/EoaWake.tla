@@ -17,20 +17,21 @@ Init ==
          queued |-> 0, active |-> FALSE, dedup |-> FALSE, observedEmpty |-> FALSE,
          stale |-> FALSE, wait |-> "ready", badWake |-> FALSE, advanced |-> FALSE, reawakened |-> FALSE, reused |-> FALSE]
 
-Admit ==
-    \E i \in Ids :
-        LET fresh == i \notin s.seen
-            advance == (s.wait = "armed" /\ Fault # "miss" /\ (fresh \/ Fault = "retry"))
-                       \/ (s.wait = "backoff" /\ Fault = "backoff")
-            schedule == ~s.dedup \/ Fault = "duplicate"
-        IN s' = [s EXCEPT !.seen = @ \cup {i},
-              !.pending = IF fresh \/ Fault = "revive" THEN @ \cup {i} ELSE @,
-              !.registry = IF Fault = "partial" THEN @ ELSE @ \cup {i},
-              !.queued = IF schedule THEN @ + 1 ELSE @, !.dedup = TRUE,
-              !.badWake = @ \/ (advance /\ (~fresh \/ s.wait # "armed")),
-              !.advanced = @ \/ advance,
-              !.wait = IF advance THEN "ready" ELSE @,
-              !.reused = @ \/ (fresh /\ schedule /\ s.done # {})]
+Admission(i) ==
+    LET fresh == i \notin s.seen
+        advance == (s.wait = "armed" /\ Fault # "miss" /\ (fresh \/ Fault = "retry"))
+                   \/ (s.wait = "backoff" /\ Fault = "backoff")
+        schedule == ~s.dedup \/ Fault = "duplicate"
+    IN [s EXCEPT !.seen = @ \cup {i},
+          !.pending = IF fresh \/ Fault = "revive" THEN @ \cup {i} ELSE @,
+          !.registry = IF Fault = "partial" THEN @ ELSE @ \cup {i},
+          !.queued = IF schedule THEN @ + 1 ELSE @, !.dedup = TRUE,
+          !.badWake = @ \/ (advance /\ (~fresh \/ s.wait # "armed")),
+          !.advanced = @ \/ advance,
+          !.wait = IF advance THEN "ready" ELSE @,
+          !.reused = @ \/ (fresh /\ schedule /\ s.done # {})]
+
+Admit == \E i \in Ids : s' = Admission(i)
 
 Pop ==
     /\ s.queued > 0 /\ ~s.active /\ s.wait = "ready"

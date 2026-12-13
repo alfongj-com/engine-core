@@ -58,6 +58,9 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "executors/src/eoa/worker/dispatch_observations.rs", "executors/src/eoa/worker/dispatch.rs",
           "executors/src/eoa/worker/send_dispatch_tests.rs", "executors/src/eoa/worker/send.rs",
           "executors/src/eoa/worker/error.rs",
+          "formal/tla/EoaWake.tla", "formal/tla/EoaWake.cfg",
+          "formal/EoaWakeObservations.tla", "formal/wake-observations.json",
+          "executors/src/eoa/store/wake_observations.rs", "executors/src/eoa/store/admission.rs",
           "formal/tla/EoaHydration.tla", "formal/tla/EoaHydration.cfg",
           "formal/EoaHydrationObservations.tla", "formal/hydration-observations.json",
           "executors/src/eoa/store/hydration_observations.rs", "executors/src/eoa/store/tests.rs",
@@ -230,6 +233,27 @@ def replay_dispatch(directory, binary):
     if (directory / "dispatch").read_text() != "550 2430 1940":
         raise RuntimeError("Rust did not confirm every EOA send and receipt set")
     return count
+
+
+WAKE_STATES = 605
+
+
+def check_wake(rows):
+    return check_projection(rows, "EoaWake", "wake-observations.json", 258)
+
+
+def replay_wake(directory, binary):
+    rows = observe(directory, "EoaWake", "EoaWakeObservations", WAKE_STATES)
+    count = check_wake(rows)
+    os.environ["ENGINE_TLC_WAKE"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "engine-executors", "--lib",
+         "eoa::store::atomic::tests::wake_observations::projected_admissions",
+         "--", "--exact", "--ignored"]
+    ])
+    if (directory / "wake").read_text() != "357":
+        raise RuntimeError("Rust did not confirm every wallet admission")
+    return dict(model="EoaWake", states=WAKE_STATES, observations=count, executions=357)
 
 
 HYDRATION_STATES = 278
@@ -446,6 +470,8 @@ def main():
         print(f"{leases} lease decisions matched Redis across worker generations", flush=True)
         sent = replay_dispatch(directory, binary)
         print(f"{sent} EOA dispatch projections matched through HTTP and both stores", flush=True)
+        wake = replay_wake(directory, binary)
+        print(f"{wake['executions']} wallet admissions matched Redis", flush=True)
         hydrated = replay_hydration(directory, binary)
         print(f"{hydrated} EOA request observations and all repaired reads matched Redis", flush=True)
         restarts = replay_rotation(directory, binary)
@@ -483,7 +509,7 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
-                  checkpoints=fences, deadlines=deadlines, lanes=lanes,
+                  checkpoints=fences, deadlines=deadlines, lanes=lanes, wake=wake,
                   generation={"model": "WorkerGeneration", "states": GENERATION_STATES,
                               "observations": leases, "replaced": 7},
                   dispatch={"model": "EoaDispatch", "states": DISPATCH_STATES, "observations": sent,

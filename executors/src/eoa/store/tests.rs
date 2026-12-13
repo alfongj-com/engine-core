@@ -15,6 +15,8 @@ use twmq::redis::{Client, aio::ConnectionManager};
 
 #[path = "hydration_observations.rs"]
 mod hydration_observations;
+#[path = "wake_observations.rs"]
+mod wake_observations;
 
 struct Fixture {
     client: Client,
