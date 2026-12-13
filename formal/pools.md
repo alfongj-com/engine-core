@@ -121,6 +121,17 @@ publication, skipped comparison and amnesia. Five witnesses require a changed
 hash bucket after growth, recovery, collision rejection, retirement and archived
 retry to be reachable.
 
+### Signer distribution
+
+For `n` eligible keys, the Kani proof checks that a hash `h` selects
+index `i` exactly where `i × 2⁶⁴ ≤ h × n < (i + 1) × 2⁶⁴`. The
+[reference test](rust/src/lib.rs) computes the interval boundaries with
+ceiling division. It checks both ends of all 2,829,056 intervals across
+all installed and eligible counts through 256. Each interval contains
+either ⌊2⁶⁴ / n⌋ hashes or one more. Exactly `2⁶⁴ mod n` intervals get
+the extra hash. This bounds rounding bias. It does not guarantee equal
+loads for any particular set of IDs or an even cost per transaction.
+
 ## PoolRotation
 
 [PoolRotation](tla/PoolRotation.tla) models the installed roster and a

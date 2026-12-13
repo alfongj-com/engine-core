@@ -1322,13 +1322,18 @@ mod tests {
     #[test]
     fn split_only_when_the_complete_record_exceeds_the_remaining_bytes() {
         let limit = 1_048_576;
-        for split in [[limit, 0, 0], [0, limit, 0], [0, 0, limit], [limit-2, 1, 1]] {
+        for split in [
+            [limit, 0, 0],
+            [0, limit, 0],
+            [0, 0, limit],
+            [limit - 2, 1, 1],
+        ] {
             assert_eq!(policy::charge_status(limit, split), Some(0));
-            assert_eq!(policy::charge_status(limit-1, split), None);
-            assert_eq!(policy::charge_status(limit+1, split), Some(1));
+            assert_eq!(policy::charge_status(limit - 1, split), None);
+            assert_eq!(policy::charge_status(limit + 1, split), Some(1));
         }
-        assert_eq!(policy::charge_status(u32::MAX,[u32::MAX,1,0]),None);
-        assert_eq!(policy::charge_status(u32::MAX,[0,1,u32::MAX]),None);
+        assert_eq!(policy::charge_status(u32::MAX, [u32::MAX, 1, 0]), None);
+        assert_eq!(policy::charge_status(u32::MAX, [0, 1, u32::MAX]), None);
     }
 
     #[test]
@@ -1358,6 +1363,34 @@ mod tests {
             assert_eq!(routing::select(n, n, Fresh(u64::MAX)), Some(n - 1));
             assert_eq!(routing::select(n, n, Pinned(None)), None);
             assert_eq!(routing::select(n, n, Pinned(Some(n))), None);
+        }
+    }
+
+    #[test]
+    fn every_eligible_signer_gets_an_equal_share_to_within_one_hash() {
+        use routing::{select, Assignment::Fresh, MAX_MEMBERS};
+        // The symbolic proof places any chosen hash inside one interval.
+        // Invert that inequality independently for all possible intervals.
+        let space = 1u128 << 64;
+        for total in 1..=MAX_MEMBERS {
+            for active in 1..=total {
+                let n = active as u128;
+                let mut start = 0;
+                let mut larger = 0;
+                for index in 0..active {
+                    let end = ((index as u128 + 1) * space).div_ceil(n);
+                    let size = end - start;
+                    assert!(size == space / n || size == space / n + 1);
+                    larger += u128::from(size > space / n);
+                    for edge in [start, end - 1] {
+                        let hash = u64::try_from(edge).unwrap();
+                        assert_eq!(select(total, active, Fresh(hash)), Some(index));
+                    }
+                    start = end;
+                }
+                assert_eq!(start, space);
+                assert_eq!(larger, space % n);
+            }
         }
     }
 
