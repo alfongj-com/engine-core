@@ -6,6 +6,7 @@ mod finality;
 pub mod metrics;
 mod recovery;
 mod retry;
+mod shared_read;
 pub mod solana_executor;
 pub mod transaction_registry;
 pub mod webhook;

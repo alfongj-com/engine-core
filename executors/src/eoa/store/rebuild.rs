@@ -143,7 +143,7 @@ impl super::atomic::AtomicEoaExecutorStore {
             let tx = envelope.into_signed();
             crate::recovery::validate_eoa_wire(request, &tx).map_err(|_| conflict())?;
             let n = tx.nonce();
-            if n >= (1u64 << 53) - 1
+            if n >= crate::eoa::nonce::MAX_CURSOR
                 || nonce.is_some_and(|old| old != n)
                 || replay_key != Some(format!("evm:{}:{:#x}:{n}", self.chain_id, self.eoa).as_str())
                 || value.get("transactionHash").and_then(Value::as_str)

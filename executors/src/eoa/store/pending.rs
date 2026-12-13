@@ -30,7 +30,7 @@ pub struct MovePendingToBorrowedWithIncrementedNonces<'a> {
 }
 
 impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
-    type ValidationData = Vec<String>; // serialized borrowed transactions
+    type ValidationData = (Vec<String>, u64); // serialized transactions and checked exclusive end
     type OperationResult = (usize, Option<u64>); // number of transactions processed, new optimistic nonce
 
     fn name(&self) -> &str {
@@ -84,26 +84,11 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
             .collect();
         nonces.sort_unstable();
 
-        // Check that nonces are sequential with no gaps
-        for (i, &nonce) in nonces.iter().enumerate() {
-            let expected_nonce =
-                current_optimistic_nonce
-                    .checked_add(i as u64)
-                    .ok_or_else(|| TransactionStoreError::InternalError {
-                        message: "Nonce range overflow".into(),
-                    })?;
-            if nonce != expected_nonce {
-                return Err(TransactionStoreError::InternalError {
-                    message: format!(
-                        "Non-sequential nonces detected: expected {expected_nonce}, found {nonce} at position {i}"
-                    ),
-                });
-            }
-        }
-
-        if nonces.last() == Some(&u64::MAX) {
+        let end = crate::eoa::nonce::end(current_optimistic_nonce, nonces.len() as u64)
+            .ok_or_else(invalid_nonce_range)?;
+        if !nonces.into_iter().eq(current_optimistic_nonce..end) {
             return Err(TransactionStoreError::InternalError {
-                message: "Nonce range overflow".into(),
+                message: "Non-sequential nonce reservation".into(),
             });
         }
 
@@ -125,13 +110,13 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
             serialized_transactions.push(borrowed_json);
         }
 
-        Ok(serialized_transactions)
+        Ok((serialized_transactions, end))
     }
 
     fn operation(
         &self,
         pipeline: &mut Pipeline,
-        serialized_transactions: Self::ValidationData,
+        (serialized_transactions, end): Self::ValidationData,
     ) -> Self::OperationResult {
         let borrowed_key = self.keys.borrowed_transactions_hashmap_name();
         let pending_key = self.keys.pending_transactions_zset_name();
@@ -156,19 +141,8 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithIncrementedNonces<'_> {
             pipeline.hset_multiple(&borrowed_key, &borrowed_entries);
         }
 
-        let new_optimistic_tx_count = self
-            .transactions
-            .iter()
-            .map(|tx| tx.signed_transaction.nonce())
-            .max()
-            .map(|nonce| nonce + 1);
-
-        // Update optimistic tx count to highest nonce + 1, if we have a new optimistic nonce
-        if let Some(new_optimistic_tx_count) = new_optimistic_tx_count {
-            pipeline.set(&optimistic_key, new_optimistic_tx_count);
-        }
-
-        (self.transactions.len(), new_optimistic_tx_count)
+        pipeline.set(&optimistic_key, end);
+        (self.transactions.len(), Some(end))
     }
 }
 
@@ -296,13 +270,23 @@ impl SafeRedisTransaction for MovePendingToBorrowedWithRecycledNonces<'_> {
     }
 }
 
+fn invalid_nonce_range() -> TransactionStoreError {
+    TransactionStoreError::InternalError {
+        message: "Nonce range exceeds exact storage bounds".into(),
+    }
+}
+
 fn validate_unique_allocations(
     transactions: &[BorrowedTransactionData],
 ) -> Result<(), TransactionStoreError> {
     let mut nonces = HashSet::with_capacity(transactions.len());
     let mut ids = HashSet::with_capacity(transactions.len());
     for tx in transactions {
-        if !nonces.insert(tx.signed_transaction.nonce()) || !ids.insert(&tx.transaction_id) {
+        let nonce = tx.signed_transaction.nonce();
+        if nonce >= crate::eoa::nonce::MAX_CURSOR {
+            return Err(invalid_nonce_range());
+        }
+        if !nonces.insert(nonce) || !ids.insert(&tx.transaction_id) {
             return Err(TransactionStoreError::InternalError {
                 message: "A nonce allocation batch must contain unique transaction IDs and nonces"
                     .into(),

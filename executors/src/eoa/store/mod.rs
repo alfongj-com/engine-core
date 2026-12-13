@@ -848,7 +848,7 @@ impl EoaExecutorStore {
         let last_tx_count_key = self.last_transaction_count_key_name();
         let mut conn = self.redis.clone();
 
-        // Read both values atomically to avoid race conditions
+        // Scheduling hint only. The transfer to borrowed state rechecks the watched cursor.
         let (optimistic_nonce, last_tx_count, submitted, borrowed): (
             Option<u64>,
             Option<u64>,
@@ -871,12 +871,18 @@ impl EoaExecutorStore {
             None => return Err(self.nonce_sync_required_error()),
         };
 
-        let current_inflight = optimistic.saturating_sub(last_count);
-        let available_budget = max_inflight
-            .saturating_sub(current_inflight)
-            .min(MAX_UNFINALIZED_ATTEMPTS.saturating_sub(submitted.saturating_add(borrowed)));
-
-        Ok(available_budget)
+        super::nonce::budget(
+            optimistic,
+            last_count,
+            max_inflight,
+            submitted,
+            borrowed,
+            MAX_UNFINALIZED_ATTEMPTS,
+        )
+        .ok_or_else(|| TransactionStoreError::InternalError {
+            message: "Nonce cursor is below the consumed count or outside the exact storage range"
+                .into(),
+        })
     }
 
     /// Get current optimistic nonce (without incrementing)

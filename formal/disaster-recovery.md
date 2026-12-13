@@ -1,6 +1,6 @@
 # Recovery authority and restartable Redis publication
 
-**Scope: schema3 runtime and finite models. See the [PR handoff](../WORK_IN_PROGRESS.md) for validation results.**
+This covers the schema 3 runtime and its finite models. See [local verification](../LOCAL_TESTING.md) for reproducible fault scenarios.
 
 ## Claim and limits
 

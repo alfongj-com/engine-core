@@ -109,6 +109,22 @@ impl MultilaneTestHarness {
         }
     }
 
+    /// Create the exact empty-lane fixture in bounded ZADD calls. The timed
+    /// operation below is batch pop, not 100,000 round trips during setup.
+    async fn add_empty_lanes(&self, lanes: std::ops::Range<usize>) {
+        let mut conn = self.queue.redis.clone();
+        for start in lanes.clone().step_by(512) {
+            let end = (start + 512).min(lanes.end);
+            let mut add = redis::cmd("ZADD");
+            add.arg(self.queue.lanes_zset_name()).arg("NX");
+            for i in start..end {
+                add.arg(0).arg(format!("empty_lane_{i}"));
+            }
+            let added: usize = add.query_async(&mut conn).await.expect("add empty lanes");
+            assert_eq!(added, end - start);
+        }
+    }
+
     /// Add jobs to specific lanes
     async fn add_jobs_to_lanes(&self, jobs_per_lane: &HashMap<String, Vec<TestJob>>) {
         for (lane_id, jobs) in jobs_per_lane {
@@ -205,21 +221,7 @@ async fn multilane_test_batch_pop_single_lane_with_100k_empty_lanes() {
     }
     jobs_per_lane.insert(active_lane.clone(), jobs);
 
-    // Add 99,999 empty lanes by creating them in Redis lanes zset
-    // We do this by adding empty lanes to the zset directly
-    let mut conn = harness.queue.redis.clone();
-    for i in 0..99_999 {
-        let lane_id = format!("empty_lane_{i}");
-        // Add lane to lanes zset with score 0 (never processed)
-        redis::cmd("ZADD")
-            .arg(harness.queue.lanes_zset_name())
-            .arg("NX") // Only add if not exists
-            .arg(0)
-            .arg(&lane_id)
-            .query_async::<()>(&mut conn)
-            .await
-            .expect("Failed to add empty lane");
-    }
+    harness.add_empty_lanes(0..99_999).await;
 
     // Add the actual jobs
     harness.add_jobs_to_lanes(&jobs_per_lane).await;
@@ -299,19 +301,7 @@ async fn multilane_test_batch_pop_distributed_jobs_across_100k_lanes() {
         jobs_per_lane.insert(lane_id, vec![job]);
     }
 
-    // Add 99,800 empty lanes to reach 100,000 total
-    let mut conn = harness.queue.redis.clone();
-    for i in 200..100_000 {
-        let lane_id = format!("empty_lane_{i}");
-        redis::cmd("ZADD")
-            .arg(harness.queue.lanes_zset_name())
-            .arg("NX")
-            .arg(0)
-            .arg(&lane_id)
-            .query_async::<()>(&mut conn)
-            .await
-            .expect("Failed to add empty lane");
-    }
+    harness.add_empty_lanes(200..100_000).await;
 
     // Add the jobs
     harness.add_jobs_to_lanes(&jobs_per_lane).await;

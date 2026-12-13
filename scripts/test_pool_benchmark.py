@@ -1,0 +1,103 @@
+"""Offline guards for the disposable pool demo and its capacity claims."""
+import copy
+import json
+import io
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+
+from local_redis_tests import child_ready
+from capacity_campaign import rate_assessment
+from pool_benchmark import qualification_failures
+from pool_fixture import Fixture, expected_member, preflight
+
+
+def report():
+    samples = [{"phase": "load", "seconds": s, "chains": {"evm": {
+        "admitted": s * 10, "attempted": s * 10, "included": s * 10,
+        "terminal": max(0, (s - 5) * 10),
+    }}} for s in range(91)]
+    return dict(accepted=900, scheduled=900, verified=True, load_errors={}, client_drops={},
+                client_failures={}, sampling_errors=[], load_seconds=90, samples=samples,
+                dispatch_lag_ms={"max": 10}, assessment=rate_assessment(samples, "evm", 90, 10))
+
+
+class PoolBenchmark(unittest.TestCase):
+    def test_all_load_and_custody_gates_are_required(self):
+        trial = report()
+        self.assertEqual(qualification_failures(trial), [])
+        for key, value in dict(verified=False, accepted=899, client_drops={"client_busy": 1},
+                               client_failures={"TimeoutError": 1}, load_errors={"503": 1},
+                               sampling_errors=["OSError"], dispatch_lag_ms={"max": 50.1},
+                               samples=trial["samples"][:-1]).items():
+            with self.subTest(field=key):
+                self.assertTrue(qualification_failures({**trial, key: value}))
+        del trial["samples"][40:44]
+        self.assertTrue(qualification_failures(trial))
+
+    def test_fast_drain_cannot_hide_growing_unsigned_work(self):
+        trial = report()
+        for sample in trial["samples"]:
+            sample["chains"]["evm"]["attempted"] -= sample["seconds"] // 5
+        drained = copy.deepcopy(trial["samples"][-1])
+        drained.update(seconds=95, phase="drain")
+        drained["chains"]["evm"] = dict.fromkeys(drained["chains"]["evm"], 900)
+        trial["samples"].append(drained)
+        trial["assessment"] = rate_assessment(trial["samples"], "evm", 90, 10)
+        self.assertTrue(trial["assessment"]["unsigned_growth_detected"])
+        self.assertTrue(qualification_failures(trial))
+
+    def test_routing_vectors_include_pool_family_and_full_identifier(self):
+        ids = ["invoice-1042", "invoice-1043", "job:9", "a" * 128]
+        for pool, family, ordinals in [
+                ("payments", "evm", [0, 4, 1, 3]), ("payments", "solana", [7, 4, 2, 3]),
+                ("rewards", "evm", [2, 6, 1, 3]), ("rewards", "solana", [3, 3, 3, 4])]:
+            roster = {"name": pool, family: list(range(8))}
+            self.assertEqual([expected_member(roster, family, i) for i in ids], ordinals)
+
+    def test_pending_or_halted_terminal_rows_are_not_done(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
+                "APP__REDIS__URL": "do-not-forward-this-test-value", "ENGINE_PRIVATE_KEY": "do-not-forward-this-test-value", "HTTPS_PROXY": "do-not-forward-this-test-value"}):
+            fixture = Fixture(directory, Path(directory), ["evm"], 2)
+            self.assertNotIn("do-not-forward-this-test-value", json.dumps(fixture.clean))
+            db = sqlite3.connect(fixture.journal)
+            self.addCleanup(fixture.close)
+            try:
+                db.executescript("""
+                    CREATE TABLE admissions (state TEXT);
+                    CREATE TABLE projection_pending (checkpoint INTEGER);
+                    CREATE TABLE control (halted INTEGER);
+                    INSERT INTO control VALUES (0);
+                    INSERT INTO admissions VALUES ('terminal');
+                    INSERT INTO projection_pending VALUES (7);
+                """)
+                self.assertFalse(fixture.settled(1))
+                db.executescript("DELETE FROM projection_pending;")
+                self.assertTrue(fixture.settled(1))
+                self.assertFalse(fixture.settled(2))
+                db.executescript("UPDATE control SET halted=1;")
+                self.assertFalse(fixture.settled(1))
+            finally:
+                db.close()
+
+    def test_redis_probe_rejects_foreign_process_or_incomplete_response(self):
+        body = b"# Server\r\nprocess_id:12345\r\n"
+        reply = b"$%d\r\n%s\r\n" % (len(body), body)
+        for pid, content, expected in [
+                (12345, reply, True), (123, reply, False), (12345, reply[:-3], False),
+                (12345, b"+PONG\r\n", False), (12345, b"$70000\r\n", False)]:
+            with mock.patch("local_redis_tests.socket.create_connection") as connect:
+                connect.return_value.__enter__.return_value.makefile.return_value = io.BytesIO(content)
+                self.assertEqual(child_ready(1234, pid), expected)
+
+    def test_missing_local_services_fail_before_build(self):
+        with mock.patch("pool_fixture.shutil.which", return_value=None):
+            with self.assertRaisesRegex(SystemExit, "redis-server"):
+                preflight(["evm"], None)
+
+
+if __name__ == "__main__":
+    unittest.main()

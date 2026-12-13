@@ -53,6 +53,72 @@ def classify_output(output, code, expected):
     raise ValueError(f"Unknown expected result: {expected}")
 
 
+# Guard additions as well as changes. Only the offline timing fixture is
+# excluded within these protocol trees. A hash records review, never refinement.
+PROTOCOL_TREES = (
+    "core/src/recovery", "core/src/pools", "executors/src/eoa",
+    "executors/src/solana_executor", "server/src/execution_router",
+    "server/src/http/routes/pools", "twmq/src",
+)
+PROTOCOL_ROOTS = {
+    "core/src/recovery.rs", "core/src/pools.rs", "executors/src/shared_read.rs",
+    "server/src/http/routes/pools.rs", "server/src/recovery.rs",
+    "server/src/queue_rebuild.rs", "server/src/solana_admission.rs",
+    "executors/src/transaction_registry.rs",
+}
+
+
+def check_inventory(cases, mapping, root=ROOT):
+    """Require every model, configuration and protocol source to have a review link."""
+    directory = root / "formal" / "tla"
+    modules = {path.stem for path in directory.glob("*.tla") if "_TTrace_" not in path.name}
+    configs = {path.name for path in directory.glob("*.cfg")}
+    listed = [case["config"] for case in cases]
+    if len(listed) != len(set(listed)) or set(listed) != configs:
+        raise RuntimeError("Every TLC configuration must appear exactly once in models.json")
+    if not modules or {case["module"] for case in cases} != modules:
+        raise RuntimeError("Every TLC module must appear in models.json")
+    for case in cases:
+        name, module = case["config"], case["module"]
+        expected, kind = case["expected"], case["kind"]
+        # Legacy cases use both ModuleCase.cfg and Module_case.cfg.
+        owner = max((m for m in modules if name.startswith(m)), key=len, default=None)
+        if owner != module:
+            raise RuntimeError(f"Configuration belongs to another module: {name}")
+        if (kind not in {"positive", "fault", "witness", "boundary"}
+                or (kind == "positive") != (expected == "pass")
+                or not re.fullmatch(r"pass|liveness|invariant:[A-Za-z][A-Za-z0-9_]*", expected)):
+            raise RuntimeError(f"Invalid proof or counterexample classification: {name}")
+        config = (directory / name).read_text()
+        if not re.search(r"(?m)^\s*(?:INVARIANTS?|PROPERT(?:Y|IES))\b", config):
+            raise RuntimeError(f"No property or invariant declared in {name}")
+    for module in sorted(modules):
+        kinds = {case["kind"] for case in cases if case["module"] == module}
+        if not {"positive", "fault"} <= kinds:
+            raise RuntimeError(f"{module} requires a positive case and a fault counterexample")
+
+    entries = mapping["files"]
+    paths = {item["path"] for item in entries}
+    if len(paths) != len(entries):
+        raise RuntimeError("Duplicate path in the formal source map")
+    covered = set()
+    for entry in entries:
+        links = entry["models"]
+        if (not links or len(links) != len(set(links))
+                or set(links) - modules - {"Fees"}):
+            raise RuntimeError(f"Missing, duplicate or unknown model for {entry['path']}")
+        covered.update(links)
+    if missing := modules - covered:
+        raise RuntimeError("Models without any mapped source: " + ", ".join(sorted(missing)))
+    required = PROTOCOL_ROOTS | {
+        path.relative_to(root).as_posix()
+        for tree in PROTOCOL_TREES
+        for path in (root / tree).rglob("*.rs")
+    }
+    if missing := required - paths - {"core/src/recovery/benchmark.rs"}:
+        raise RuntimeError("New protocol sources require model review: " + ", ".join(sorted(missing)))
+
+
 def check_source_map():
     mapping = json.loads((HERE / "source-map.json").read_text())
     if not mapping["files"]:
@@ -119,10 +185,13 @@ def main():
     (args.results / "report.json").unlink(missing_ok=True)
     sources = check_source_map()
     cases = json.loads((HERE / "models.json").read_text())
-    listed = [case["config"] for case in cases]
-    available = {path.name for path in (HERE / "tla").glob("*.cfg")}
-    if len(set(listed)) != len(listed) or set(listed) != available:
-        raise RuntimeError("Every TLC configuration must appear exactly once in models.json")
+    check_inventory(cases, sources)
+    inputs = {HERE / "models.json": sha256(HERE / "models.json")}
+    for item in cases:
+        for name in (item["module"] + ".tla", item["config"]):
+            path = HERE / "tla" / name
+            if path not in inputs:
+                inputs[path] = sha256(path)
     if args.only:
         cases = [case for case in cases if args.only in case["config"]]
     if not cases:
@@ -135,6 +204,9 @@ def main():
     records = [run_model(case, java, jar, args.results, args.timeout) for case in cases]
     if check_source_map() != sources:
         raise RuntimeError("Modeled source map changed during verification")
+    check_inventory(json.loads((HERE / "models.json").read_text()), sources)
+    if any(sha256(path) != digest for path, digest in inputs.items()):
+        raise RuntimeError("Formal inputs changed during verification")
     report = {"scope": "finite models; not a Rust/Redis refinement proof",
               "tlc_version": TLC_VERSION, "tlc_sha256": TLC_SHA256,
               "java": version.stderr.strip(), "sources": sources,

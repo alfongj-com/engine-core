@@ -14,14 +14,18 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.68.0"
+NONCE = Path("executors/src/eoa/nonce.rs")
 DISPATCH = Path("executors/src/eoa/worker/dispatch.rs")
 FEES = Path("executors/src/eoa/worker/fee_math.rs")
 PROOFS = Path("formal/rust/src/lib.rs")
 POLICY = Path("core/src/recovery/policy.rs")
 ROUTING = Path("core/src/pools/routing.rs")
-INPUTS = [DISPATCH, FEES, POLICY, ROUTING, PROOFS, Path("formal/rust/src/state_table.rs"),
+INPUTS = [NONCE, DISPATCH, FEES, POLICY, ROUTING, PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
+    "nonce_ranges_and_the_next_cursor_stay_exact",
+    "fresh_nonce_budget_respects_every_bound",
+    "cleanup_preserves_the_consumed_prefix_and_outstanding_floor",
     "dispatch_groups_respect_both_limits",
     "journal_decisions_match_exhaustive_table",
     "prior_unsigned_decisions_always_exclude_send",
@@ -120,6 +124,12 @@ def main():
         outcome["runs"].append(verify(ROOT / "formal/rust/Cargo.toml", output, "production",
                                       args.timeout, args.jobs))
         mutations = [
+            ("inexact_nonce_cursor", NONCE, "next <= MAX_CURSOR", "next <= MAX_CURSOR + 1",
+             "nonce_ranges_and_the_next_cursor_stay_exact", "exact nonce range"),
+            ("ignore_retained_budget", NONCE, "slots.min(headroom)", "slots",
+             "fresh_nonce_budget_respects_every_bound", "fresh nonce budget"),
+            ("reuse_consumed_nonce", NONCE, "consumed <= nonce && nonce <", "nonce <",
+             "cleanup_preserves_the_consumed_prefix_and_outstanding_floor", "recycled nonce bounds"),
             ("oversubscribe_dispatch", DISPATCH, "concurrency / groups", "concurrency.div_ceil(groups)",
              "dispatch_groups_respect_both_limits", "dispatch concurrency"),
             ("removed_cap", FEES, "bumped.min(cap.unwrap_or(u128::MAX))", "bumped",

@@ -149,7 +149,7 @@
     },
     {
       "path": "executors/src/eoa/store/mod.rs",
-      "sha256": "c782f53cada6c752bc64c432401e40563d4f6174ccefc0891024e201fe73d268",
+      "sha256": "0d717c94eb520d3246f7cf01f39b76b6b7dab1adce98a13dce3da037d452db6a",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -160,7 +160,7 @@
     },
     {
       "path": "executors/src/eoa/store/pending.rs",
-      "sha256": "35ded002ae75dee3716c20f9f7c8dc3e01163f696520fb9a5f09b2577881225e",
+      "sha256": "bd92629c8b28d843088833e4ec8f354e44a84fa9274e6ed18216ca2147fc9f01",
       "models": [
         "EoaRecovery",
         "NonceAllocator"
@@ -168,7 +168,7 @@
     },
     {
       "path": "executors/src/eoa/store/submitted.rs",
-      "sha256": "3ea633b27bd2d1db0831c36b71b41984d9d054e07323f382aa42314fb56eecf6",
+      "sha256": "06a6ae86bc79320ff1b6bf24e6cb8f27ebc1db1dd535288541876706dc8bfab1",
       "models": [
         "EoaRecovery",
         "Finality",
@@ -177,7 +177,7 @@
     },
     {
       "path": "executors/src/eoa/store/tests.rs",
-      "sha256": "4ac42695dc928210110d8698513a5f85273f4398bb4ce02c07855dac1db3697c",
+      "sha256": "eed6620f84fee5a3ce0d9e49d7e1c39525305c366e0f17cc49d65591b6eaa41c",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -264,14 +264,15 @@
     },
     {
       "path": "executors/src/eoa/worker/send.rs",
-      "sha256": "e40857b917e73e51967b278803520ad338d9473551579d25ca8be0fbe4bb6b00",
+      "sha256": "ac3a13f0310afd22b6fb64e0e882c97195884a8acfd08f5fcfb5b1b6aa93314d",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "NonceAllocator",
         "JournalGroup",
         "PooledExecution",
-        "EoaDispatch"
+        "EoaDispatch",
+        "SharedRead"
       ]
     },
     {
@@ -294,11 +295,12 @@
     },
     {
       "path": "executors/src/eoa/worker/transaction.rs",
-      "sha256": "ae8866ef32f0077e15cf5d4c650ff7826c550e17fb4093c4f3c9cb04a56f6da1",
+      "sha256": "c0f257d3c1ccfe556c6a67f13c56272950119f3e38ca2ac5160c78422bdc9abf",
       "models": [
         "DisasterRecovery",
         "Fees",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "SharedRead"
       ]
     },
     {
@@ -343,20 +345,22 @@
     },
     {
       "path": "executors/src/lib.rs",
-      "sha256": "21ac2d5146b9d0f79f8ce6897d881da5cd1e857aad75d41c8477d98ca63805ad",
+      "sha256": "a87ad3ff46de45783603849997b3d0af4d8d110e98e52906a8082c6af2b0b9b0",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "SharedRead"
       ]
     },
     {
       "path": "executors/src/recovery.rs",
-      "sha256": "4b86b76916d743a8ad47de5de21deba5e4af79ba5abe4ddbf66e4ef1181b0791",
+      "sha256": "986b1f14fa5922377e40f86a07c411cf00809c92669e517a89ddae2c1f49da8b",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
         "JournalGroup",
-        "EoaDispatch"
+        "EoaDispatch",
+        "NonceAllocator"
       ]
     },
     {
@@ -726,16 +730,18 @@
     {
       "path": "executors/src/solana_executor/status_batcher.rs",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "SharedRead"
       ],
-      "sha256": "37a4fbcaf35dc1f28234c252490320b0b4aa9b33398f9cc71c0322926522e834"
+      "sha256": "44ffa24a955e6e8429e86e7cfe8d96c95b6bc268c1567d6797017f32200190b3"
     },
     {
       "path": "executors/src/solana_executor/status_batcher_tests.rs",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "SharedRead"
       ],
-      "sha256": "30bf928cdea825e9b85d8a83af4db922bf09d507451b4f157258a13ceef2f3d8"
+      "sha256": "b9ed0562460a26fd1d3269f90bd4441ca45acb459c0a515530e8ca7ae27cbb78"
     },
     {
       "path": "server/src/http/error.rs",
@@ -833,10 +839,11 @@
     },
     {
       "path": "executors/src/eoa/store/rebuild.rs",
-      "sha256": "f35fddf689edef12f947e086bdbba0ff1b5bfb1c094f26ecf707eaeb08b05983",
+      "sha256": "71a8e6e9a7064852604e658918e51b3c8fec10e0af60c701300726334455bc08",
       "models": [
         "EoaRecovery",
-        "QueueRebuild"
+        "QueueRebuild",
+        "NonceAllocator"
       ]
     },
     {
@@ -978,9 +985,10 @@
     },
     {
       "path": "executors/src/eoa/worker/fee_reads.rs",
-      "sha256": "08917743991ad6e15e9c76c7e92b31683d57a4319b9bd3171c4a51a31ff89bd3",
+      "sha256": "7b846d5d8d6c13cf4fa6d9f1625aa6e1dad04bb5083f455ee5e2bbae2911bcea",
       "models": [
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "SharedRead"
       ]
     },
     {
@@ -1104,16 +1112,20 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "2bf085aa9e45de1df4757ac6c2ccbee6482ce619d849768f0761bc12634eec24",
+      "sha256": "d1b77fb7e4aee380c92c97a03b9d1f5c7b4bd0dfca4980b809868edb6b92eb9b",
       "models": [
         "PoolAssignment",
         "PooledExecution",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "EoaPreparationFailure",
+        "Finality",
+        "QueueRebuild",
+        "SolanaRetainedAttempt"
       ]
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "d50c6c280d3757700ce399335bb5e140966d6ec6d4ab2e5b9cbdd6ec24ff1aef",
+      "sha256": "1ba86cf1ff301bde2e6a8130a9752a51f22e84d22f9af412137f0306acb81477",
       "models": [
         "PoolAssignment",
         "PooledExecution"
@@ -1139,6 +1151,87 @@
       "sha256": "34fc67e7ce9caa83dc255e267838df0a9b2367a823afff452ad60a9c92a8a665",
       "models": [
         "EoaDispatch"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/mod.rs",
+      "sha256": "ac0864778d7810e1bc6113f5a5fc4043347d78d334f0eb258fa9063c1e6ea3eb",
+      "models": [
+        "NonceAllocator",
+        "EoaRecovery"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/authorization_cache.rs",
+      "sha256": "34e36614b8baedbb45d11579aa81d9c7e1f9fd1f264b1529dee7d206e938ab36",
+      "models": [
+        "Admission"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/nonce.rs",
+      "sha256": "3c69ab551fa3545eea8deccbc6b56853abfe74390d8118469151385fd37774b9",
+      "models": [
+        "NonceAllocator"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/store/error.rs",
+      "sha256": "deaa548580ac415017cc3969b9da41d2a899674b4af2e42990d655667141d492",
+      "models": [
+        "NonceAllocator",
+        "EoaRecovery"
+      ]
+    },
+    {
+      "path": "executors/src/shared_read.rs",
+      "sha256": "b17935fd6d7382e4e2fe679ee6e22903bfe3c1f14ce9c6110dcbdb18015c36f2",
+      "models": [
+        "SharedRead"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/mod.rs",
+      "sha256": "3ad4871905f6d0f5cb1096cbe1187386a393e596fe67bee66beccd64c4f96849",
+      "models": [
+        "SharedRead",
+        "SolanaRecovery"
+      ]
+    },
+    {
+      "path": "executors/src/transaction_registry.rs",
+      "sha256": "ac273dfd398002185c5b6d5ed72f554d654a5ca54fff81978b8991d2402ff46c",
+      "models": [
+        "Admission",
+        "QueueRebuild"
+      ]
+    },
+    {
+      "path": "twmq/src/error.rs",
+      "sha256": "6709d52c08a3de142e729300640ea9942f4199f0ea39f513c1abb70adde72170",
+      "models": [
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "twmq/src/hooks.rs",
+      "sha256": "a90a0cc2cbc7a61b4746a5424ee3fa4ba2591665ee781cab388d8fe2d893534a",
+      "models": [
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "twmq/src/queue.rs",
+      "sha256": "5a4e24ef42bfe36e584f4b5a74f3cdf1a9a18c086587ba3e494a03ebc25921cd",
+      "models": [
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "twmq/src/shutdown.rs",
+      "sha256": "429dfe8d9d2323979e6f19be04789d10c151c10b28e7f7c81c280666f7d7683d",
+      "models": [
+        "QueueLease"
       ]
     }
   ],
@@ -1458,6 +1551,8 @@
   "review_notes": {
     "durable_unsigned_preparation_failure": "An unsigned permanent EOA rejection requires exact admitted payload, no replay key and no attempts under owned FULL journal serialization before Redis failure/TTL/webhook. Batch refusals are per intent: eligible failures publish, uncertain entries retain authority and exact already-terminal entries lose only stale scheduling. Storage, continuity and owner errors still abort. Real mixed-workflow regressions exercise continued confirmation, identical-wire rebroadcast and a fresh terminal queue head; the seven finite protocol cases preserve the authority order but do not model arbitrary batch liveness or prove implementation refinement. Legacy expired Redis-only failures cannot be inferred.",
     "kms_unsigned_retry": "Nested Alloy/AWS causes retain typed SDK code and HTTP status. Known auth/key/request codes are permanent only with a matching non408/non429 4xx; transport, 5xx, throttling, temporary KMS and unknown/legacy errors retry conservatively. Distinct nested error tags round-trip through retained failure evidence. Actual SDK vectors cover503 same-input recovery, permanent auth/key responses and signature errors; a real Redis/worker regression covers denied head, interrupted failure publication and later healthy nonce0 work. No AWS account/IAM/quota or cryptographic proof is claimed.",
-    "kms_source_boundary": "Signer conversion and actual SDK protocol tests are guarded as implementation obligations of unsigned failure classification. The finite EOA models abstract successful preparation and errors; they do not prove AWS metadata, DER/SPKI parsing, signature recovery or signer identity."
+    "kms_source_boundary": "Signer conversion and actual SDK protocol tests are guarded as implementation obligations of unsigned failure classification. The finite EOA models abstract successful preparation and errors; they do not prove AWS metadata, DER/SPKI parsing, signature recovery or signer identity.",
+    "durable_groups_and_pools": "JournalGroup, JournalPacking and HealthSnapshot cover grouped authority and observation boundaries. EoaWake covers the completion race. PoolAssignment, PooledExecution and EoaDispatch cover assignment, send and receipt authority. See formal/group-commit.md and formal/pools.md for source correspondence, fault injections, named witnesses and limits. The queue builder, hook pipelines, errors, shutdown and transaction registry are review dependencies for the scheduling and lease abstraction. RPC authorization checks and disabled bundled execution remain concrete tests.",
+    "nonce_and_shared_reads": "NonceAllocator and the imported Rust nonce policy protect the consumed and outstanding floors and exact Redis/Lua range. Legacy recycled overlap and member checks use real Redis tests. SharedRead covers fixed-scope overlapping read generations, cancellation and fanout. SDK query matching, bounded decoding, connection identity and fee application are tested in Rust. See formal/nonce-allocator.md and formal/shared-reads.md."
   }
 }

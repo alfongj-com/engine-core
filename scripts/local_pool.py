@@ -3,10 +3,14 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import socket
+import subprocess
 
-from pool_fixture import PREFIX, TOKEN_HEADER, build_binaries, local_fixture, require, verify_transfers
+from local_redis_tests import child_ready
+from pool_fixture import (PREFIX, TOKEN_HEADER, build_binaries, expected_member, local_fixture,
+                          preflight, require, tool, verify_transfers)
 
 
 def rejection_checks(f):
@@ -36,9 +40,51 @@ def rejection_checks(f):
     require(f.counts() == (0, 0, 0), "Rejected requests created durable work")
 
 
-def restart_with_more_keys(f, assignments):
+def rebuild_missing_queues(f, missing):
+    """Remove only this stopped fixture's queue projections. Keep its journal and checkpoint."""
+    require(f.engine.poll() is not None, "Engine must have exited")
+    namespace = f.env["APP__QUEUE__EXECUTION_NAMESPACE"]
+    cli = tool("redis-cli", os.environ.get("REDIS_CLI_BIN"))
+
+    def redis(*command):
+        require(f.redis.poll() is None and child_ready(f.redis_port, f.redis.pid), "Lost disposable Redis")
+        return json.loads(subprocess.check_output(
+            [cli, "-h", "127.0.0.1", "-p", str(f.redis_port), "--json", *command],
+            env=f.clean, cwd=f.dir, timeout=5))
+
+    def evidence():
+        with f.read() as db:
+            return (db.execute("SELECT id,payload,state,replay_key FROM admissions ORDER BY id").fetchall(),
+                    db.execute("SELECT id,payload FROM attempts ORDER BY sequence").fetchall())
+
+    before = evidence()
+    checkpoint = f"{namespace}:recovery:checkpoint"
+    original = redis("GET", checkpoint)
+    require(original, "Missing checkpoint before queue loss")
+    for family in f.families:
+        queue, projection = (("eoa_executor", "eoa_executor:") if family == "evm"
+                             else ("solana_executor", "solana_"))
+        for prefix in (f"twmq:{namespace}_{queue}:", f"{namespace}:{projection}"):
+            keys = redis("KEYS", prefix + "*")
+            require(keys and all(k.startswith(prefix) for k in keys), "Missing queue fixture")
+            require(redis("DEL", *keys) == len(keys), "Incomplete fixture removal")
+    require(redis("GET", checkpoint) == original, "Removed the checkpoint")
+    result = f.command("--rebuild-queues", env=missing, expect_error=True)
+    require(b"missing pool signer" in result.stderr, "Rebuild accepted missing keys")
+    for _ in range(2):
+        f.command("--rebuild-queues")
+        require(evidence() == before, "Queue repair changed retained intents or signed attempts")
+    print("Rebuilt missing pooled queue projections twice without changing the signed attempts.")
+
+
+def restart_with_more_keys(f, assignments, rebuild):
     """Kill with live assignments, enlarge the pool, then resubmit all original IDs."""
-    f.wait(lambda: f.counts()[1] > 0, "a durable attempt")
+    def attempted():
+        with f.read() as db:
+            query = "SELECT COUNT(DISTINCT kind) FROM admissions WHERE replay_key IS NOT NULL"
+            return db.execute(query).fetchone() == (len(f.families),)
+
+    f.wait(attempted, "a durable attempt on each chain")
     f.stop_engine(crash=True)
     require(f.counts()[2] < len(assignments), "Crash cut missed unfinalized work")
     missing = f.env.copy()
@@ -50,6 +96,8 @@ def restart_with_more_keys(f, assignments):
                               "--evm", str(f.members if "evm" in f.families else 0),
                               "--solana", str(f.members if "solana" in f.families else 0))
     f.env["ENGINE_SIGNER_POOLS_FILE"] = str(output)
+    if rebuild:
+        rebuild_missing_queues(f, missing)
     f.start_engine()
     for identifier, signer in assignments.items():
         require(f.submit(identifier.split("-")[0], identifier) == signer, "A retry changed signers")
@@ -71,6 +119,8 @@ def check_no_secrets(f):
 
 def verify_halt(f):
     """A lost checkpoint must reject fresh admissions and archived retries."""
+    require(f.redis.poll() is None and child_ready(f.redis_port, f.redis.pid),
+            "Lost ownership of the disposable Redis instance")
     before = f.counts()
     marker = (f.env["APP__QUEUE__EXECUTION_NAMESPACE"] + ":recovery:checkpoint").encode()
     with socket.create_connection(("127.0.0.1", f.redis_port), timeout=5) as conn:
@@ -86,6 +136,83 @@ def verify_halt(f):
     with f.read() as db:
         require(db.execute("SELECT halted FROM control").fetchone() == (1,), "Expected durable halt")
     print("Verified missing-checkpoint rejection on new submissions and retries.")
+
+
+def check_outcomes(f):
+    """Exercise contract creation, unsigned failure, revert and custom instructions."""
+    saved = []
+
+    def execute(family, body, expected):
+        path = f"{PREFIX}/{family}"
+        identifier = body["idempotencyKey"]
+        before = f.counts()[0]
+        code, data = f.http.request(path, body, f.auth)
+        require(code == 202, f"{family} admission failed for {identifier}")
+        f.wait(lambda: f.settled(before + 1), f"outcome for {identifier}", 90)
+        status = f.status(identifier)
+        require(status["state"] == "terminal" and status["outcome"] == expected
+                and status["signerAddress"] == data["result"]["signerAddress"]
+                and status["signerAddress"] == expected_member(f.public, family, identifier),
+                f"Unexpected outcome for {identifier}")
+        saved.append((path, body, data, status))
+        return status
+
+    if "evm" in f.families:
+        # The initialization code returns a five-byte program which always
+        # reverts. Omit gasLimit for a rejection, then set it to test a mined revert.
+        creation = execute("evm", {
+            "idempotencyKey": "deploy", "chainId": 31337,
+            "transaction": {"data": "0x6005600c60003960056000f360006000fd"},
+        }, "success")
+        deploy = f.evm.rpc("eth_getTransactionReceipt", [creation["transactionHash"]])
+        address = deploy["contractAddress"]
+        require(deploy["status"] == "0x1" and deploy["from"].lower() == creation["signerAddress"].lower()
+                and f.evm.rpc("eth_getCode", [address, "latest"]) == "0x60006000fd",
+                "Unexpected contract deployment")
+        unsigned = execute("evm", {
+            "idempotencyKey": "estimate", "chainId": 31337, "transaction": {"to": address},
+        }, "preparationFailed")
+        require(not {"nonce", "transactionHash", "blockNumber"}.intersection(unsigned),
+                "Unsigned failure acquired a replay identity")
+        with f.read() as db:
+            require(db.execute("SELECT COUNT(*) FROM attempts WHERE id='estimate'").fetchone() == (0,),
+                    "Unsigned failure has a retained attempt")
+        mined = execute("evm", {
+            "idempotencyKey": "reverted", "chainId": 31337,
+            "transaction": {"to": address, "gasLimit": 65000},
+        }, "reverted")
+        receipt = f.evm.rpc("eth_getTransactionReceipt", [mined["transactionHash"]])
+        transaction = f.evm.rpc("eth_getTransactionByHash", [mined["transactionHash"]])
+        require(receipt["status"] == "0x0" and receipt["from"].lower() == mined["signerAddress"].lower()
+                and receipt["to"].lower() == address.lower() and mined["nonce"] == int(transaction["nonce"], 16)
+                and int(receipt["blockNumber"], 16) == mined["blockNumber"],
+                "Reverted execution lost its receipt")
+        print("Verified contract creation, unsigned rejection and a mined revert.")
+    if "solana" in f.families:
+        # Same native transfer as the convenience API, this time using the
+        # documented payer substitution and an explicit compute-unit price.
+        before = f.sol_balance(f.sol_recipient)
+        settled = execute("solana", {
+            "idempotencyKey": "instructions", "chainId": "solana:local",
+            "computeUnitLimit": 100000, "microLamportsPerUnit": 1,
+            "instructions": [{
+                "programId": "11111111111111111111111111111111",
+                "accounts": [
+                    {"pubkey": "$payer", "isSigner": True, "isWritable": True},
+                    {"pubkey": f.sol_recipient, "isSigner": False, "isWritable": True},
+                ],
+                "encoding": "hex", "data": "02000000e803000000000000",
+            }],
+        }, "success")
+        receipt = f.sol.rpc("getTransaction", [settled["signature"], {
+            "commitment": "finalized", "maxSupportedTransactionVersion": 0, "encoding": "json"}])
+        require(receipt["slot"] == settled["slot"] and receipt["meta"]["err"] is None
+                and receipt["transaction"]["message"]["accountKeys"][0] == settled["signerAddress"]
+                and receipt["transaction"]["signatures"] == [settled["signature"]]
+                and f.sol_balance(f.sol_recipient) == before + 1000,
+                "Incorrect instruction payer, signature or transfer")
+        print("Verified payer substitution and compute budget on a finalized Solana transfer.")
+    return saved
 
 
 def run(f, args):
@@ -110,13 +237,21 @@ def run(f, args):
         require(f.http.request(f"{PREFIX}/solana", cross_chain, f.auth)[0] == 400,
                 "The same ID was allowed to move between chain families")
     if args.check_restart:
-        restart_with_more_keys(f, assignments)
+        restart_with_more_keys(f, assignments, args.check_rebuild)
     f.wait(lambda: f.settled(len(jobs)), "all transactions to settle", 150)
     for family in f.families:
         identifier = f"{family}-0"
         require(f.submit(family, identifier) == assignments[identifier], "Terminal retry moved the transaction")
     settled = verify_transfers(f, assignments, all_statuses=True)
     if args.check_restart:
+        # Use the original funded roster for new work. The added keys above
+        # intentionally had no balance when the pinned retries were submitted.
+        f.stop_engine()
+        f.public = f.funded
+        f.env["ENGINE_SIGNER_POOLS_FILE"] = str(f.keys)
+        f.start_engine()
+        archived = check_outcomes(f)
+        before = f.counts()
         # Once all work is durably terminal, retire every original member.
         # Exact retries still return their historical public addresses.
         f.stop_engine()
@@ -130,7 +265,11 @@ def run(f, args):
             identifier = f"{family}-0"
             f.submit(family, identifier, archived_signer=assignments[identifier])
             require(f.status(identifier)["signerAddress"] == assignments[identifier], "Lost archived result")
-        require(f.counts() == (len(jobs),) * 3, "Archived retry created work")
+        for path, body, admission, expected in archived:
+            require(f.http.request(path, body, f.auth) == (202, admission),
+                    "An archived outcome changed its assignment")
+            require(f.status(body["idempotencyKey"]) == expected, "An archived outcome changed")
+        require(f.counts() == before, "Archived retry created work")
     for family, counts in settled.items():
         print(f"{family.upper()}  {sum(counts)} settled   transactions per signer  {counts}")
         print(json.dumps(f.status(f"{family}-0"), indent=2))
@@ -147,12 +286,18 @@ def main():
     parser.add_argument("--count", type=int, default=32, help="transfers per family")
     parser.add_argument("--bin-dir", type=Path, help="use existing binaries and skip the release build")
     parser.add_argument("--solana-bin-dir", type=Path, help="location of solana-test-validator")
-    parser.add_argument("--check-restart", action="store_true", help="also crash, double membership and retry")
+    parser.add_argument("--check-restart", action="store_true", help="also crash, grow and retire keys, verify outcomes and halt on checkpoint loss")
+    parser.add_argument("--check-rebuild", action="store_true",
+                        help="include restart checks and rebuild missing queue projections (needs redis-cli)")
     args = parser.parse_args()
+    if args.check_rebuild:
+        args.check_restart = True
+        tool("redis-cli", os.environ.get("REDIS_CLI_BIN"))
     if not 1 <= args.members <= 32 or not 1 <= args.count <= 500:
         parser.error("Choose 1 to 32 members and 1 to 500 transfers")
-    bins = build_binaries(args.bin_dir)
     families = ("evm", "solana") if args.chain == "both" else (args.chain,)
+    preflight(families, args.solana_bin_dir)
+    bins = build_binaries(args.bin_dir)
     print(f"Starting disposable {', '.join(families)} nodes and Redis on loopback.", flush=True)
     with local_fixture(bins, families, args.members, solana_bin_dir=args.solana_bin_dir,
                        depth=5 if args.check_restart else 2, lease_seconds=12 if args.check_restart else 600) as f:

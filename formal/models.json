@@ -1222,5 +1222,77 @@
     "config": "EoaDispatch_success.cfg",
     "expected": "invariant:NoFinish",
     "kind": "witness"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_cross.cfg",
+    "expected": "invariant:Scoped",
+    "kind": "fault"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_split.cfg",
+    "expected": "invariant:SingleRead",
+    "kind": "fault"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_cache.cfg",
+    "expected": "invariant:NoCache",
+    "kind": "fault"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_retain.cfg",
+    "expected": "invariant:NoOrphan",
+    "kind": "fault"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_cancelPeers.cfg",
+    "expected": "invariant:KeepPeers",
+    "kind": "fault"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_latest.cfg",
+    "expected": "invariant:OwnGeneration",
+    "kind": "fault"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_success.cfg",
+    "expected": "invariant:HonestResult",
+    "kind": "fault"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_concurrent.cfg",
+    "expected": "invariant:NoConcurrentReads",
+    "kind": "witness"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_late.cfg",
+    "expected": "invariant:NoLateDelivery",
+    "kind": "witness"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_errors.cfg",
+    "expected": "invariant:NoSharedError",
+    "kind": "witness"
+  },
+  {
+    "module": "SharedRead",
+    "config": "SharedRead_leader.cfg",
+    "expected": "invariant:NoLeaderLoss",
+    "kind": "witness"
   }
 ]

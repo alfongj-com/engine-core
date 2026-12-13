@@ -674,8 +674,15 @@ fn detect_violations(
     report
 }
 
+pub struct RecyclePlan {
+    next: u64,
+    holes: Vec<u64>,
+    consumed: Option<u64>,
+    change_cursor: bool,
+}
+
 impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
-    type ValidationData = (Option<u64>, Vec<u64>, Option<u64>);
+    type ValidationData = RecyclePlan;
     type OperationResult = Vec<u64>;
 
     fn name(&self) -> &str {
@@ -708,26 +715,27 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
             Vec<SubmittedTransactionStringWithNonce>,
             Vec<String>,
             Option<u64>,
-            Vec<u64>,
+            Vec<(u64, u64)>,
             Option<u64>,
         ) = twmq::redis::pipe()
             .zrange_withscores(self.keys.submitted_transactions_zset_name(), -1, -1)
             .hvals(self.keys.borrowed_transactions_hashmap_name())
             .get(self.keys.last_transaction_count_key_name())
-            .zrange(self.keys.recycled_nonces_zset_name(), 0, -1)
+            .zrange_withscores(self.keys.recycled_nonces_zset_name(), 0, -1)
             .get(self.keys.optimistic_transaction_count_key_name())
             .query_async(conn)
             .await?;
 
-        let highest_borrowed = borrowed.iter().try_fold(None::<u64>, |acc, value| {
-            let tx = serde_json::from_str::<crate::eoa::store::BorrowedTransactionData>(value)?;
+        let mut occupied = std::collections::HashSet::new();
+        let mut highest = highest_submitted.first().map(|tx| tx.1);
+        for value in borrowed {
+            let tx = serde_json::from_str::<crate::eoa::store::BorrowedTransactionData>(&value)?;
             let nonce = alloy::consensus::Transaction::nonce(&tx.signed_transaction);
-            Ok::<_, serde_json::Error>(Some(acc.map_or(nonce, |prev| prev.max(nonce))))
-        })?;
-        let highest_submitted_nonce = highest_submitted
-            .first()
-            .map(|tx| tx.1)
-            .max(highest_borrowed);
+            highest = highest.max(Some(nonce));
+            if !recycled_nonces.is_empty() {
+                occupied.insert(nonce);
+            }
+        }
 
         // Old unfinalized receipts can outlive newer settled ones. Always
         // include the observed consumed count, even when old reservations remain;
@@ -738,44 +746,59 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
                 chain_id: self.keys.chain_id,
             });
         };
-        let highest_submitted_nonce = highest_submitted_nonce.max(count.checked_sub(1));
-
-        // filter out nonces that are higher than the highest submitted nonce
-        // these don't need to be recycled, they'll be used up by incrementing the nonce
-        let recycled_nonces = recycled_nonces
-            .into_iter()
-            .filter(|nonce| highest_submitted_nonce.is_some_and(|highest| *nonce < highest))
-            .collect();
-
-        Ok((
-            highest_submitted_nonce,
-            recycled_nonces,
-            current_optimistic_tx_count,
-        ))
+        let invalid = || TransactionStoreError::InternalError {
+            message: "Inconsistent or out-of-range nonce reservations".into(),
+        };
+        let next = crate::eoa::nonce::cleanup(count, highest).ok_or_else(invalid)?;
+        let mut holes = Vec::new();
+        let mut remove_consumed = false;
+        for (nonce, score) in recycled_nonces {
+            if nonce != score || nonce >= crate::eoa::nonce::MAX_CURSOR {
+                return Err(invalid());
+            }
+            remove_consumed |= nonce < count;
+            if crate::eoa::nonce::recyclable(count, next, nonce) {
+                if occupied.contains(&nonce) {
+                    return Err(invalid());
+                }
+                holes.push(nonce);
+            }
+        }
+        // Legacy recycled entries may only fill genuine gaps. Check the
+        // submitted set in this same WATCH window, only for surviving holes.
+        if !holes.is_empty() {
+            let mut pipe = twmq::redis::pipe();
+            let key = self.keys.submitted_transactions_zset_name();
+            for n in &holes {
+                pipe.zcount(&key, n, n);
+            }
+            let active: Vec<u64> = pipe.query_async(conn).await?;
+            if active.len() != holes.len() || active.iter().any(|count| *count != 0) {
+                return Err(invalid());
+            }
+        }
+        Ok(RecyclePlan {
+            next,
+            holes,
+            consumed: remove_consumed.then_some(count),
+            change_cursor: current_optimistic_tx_count.is_some_and(|n| n != next),
+        })
     }
 
     fn operation(
         &self,
         pipeline: &mut Pipeline,
-        (highest_submitted_nonce, recycled_nonces, current_optimistic_tx_count): Self::ValidationData,
+        plan: Self::ValidationData,
     ) -> Self::OperationResult {
-        pipeline.zrembyscore(
-            self.keys.recycled_nonces_zset_name(),
-            highest_submitted_nonce.unwrap_or(0),
-            "+inf",
-        );
-
-        let next_nonce = highest_submitted_nonce.map_or(0, |nonce| nonce.saturating_add(1));
-        if let Some(current_optimistic_tx_count) = current_optimistic_tx_count {
-            // No submitted/consumed nonce means the next nonce is zero.
-            if next_nonce < current_optimistic_tx_count {
-                pipeline.set(
-                    self.keys.optimistic_transaction_count_key_name(),
-                    next_nonce,
-                );
-            }
+        let key = self.keys.recycled_nonces_zset_name();
+        pipeline.zrembyscore(&key, plan.next.saturating_sub(1), "+inf");
+        if let Some(consumed) = plan.consumed {
+            pipeline.zrembyscore(&key, "-inf", format!("({consumed}"));
         }
-        recycled_nonces
+        if plan.change_cursor {
+            pipeline.set(self.keys.optimistic_transaction_count_key_name(), plan.next);
+        }
+        plan.holes
     }
 }
 

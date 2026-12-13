@@ -1,6 +1,20 @@
-# Solana polling: measure first, then coalesce reads
+# Solana status batching and finalized blockhash reads
 
-Updated: 2026-10-12. Bounded coalescing is implemented in PR #2. [Matched measurements and qualification limits](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/pr2-2026-10-12/README.md) compare it with instrumentation-only baseline `01d5048`.
+The original status coordinator shipped in PR #2. [Matched measurements and qualification limits](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/pr2-2026-10-12/README.md) compare it with instrumentation-only baseline `01d5048`.
+
+## Shared blockhash lookup
+
+An instruction build can join a pending `getLatestBlockhash` call for the same
+cached client with exactly `[{"commitment":"finalized"}]`. The result is decoded
+and checked before copying. Readers receive the hash and corresponding last
+valid block height together. A failed lookup fails every joined reader. A
+subsequent request starts a new lookup. Only live readers keep the call alive.
+
+This optimization adds no collection delay. It leaves each transaction's ID
+memo, signing, lease, durable attempt and receipt checks independent. Serialized
+transactions and retained attempts keep their original blockhash. Disabling
+status batching disables shared blockhash lookups as well.
+[Read isolation model and tests](../../formal/shared-reads.md)
 
 ## Observed implementation and baseline
 
@@ -22,7 +36,7 @@ workload fixed for the baseline comparison.
 
 ## Implemented coordination
 
-[`status_batcher.rs`](../../executors/src/solana_executor/status_batcher.rs) wraps the existing single-attempt HTTP sender in each cached cluster+endpoint client. Only canonical singleton `getSignatureStatuses` calls with exactly `searchTransactionHistory=true` coalesce. Other methods, multi-signature requests, different history policy and unknown options pass through unchanged. The cache key isolates both endpoint and expected cluster, even when two cluster configurations use the same URL.
+[`status_batcher.rs`](../../executors/src/solana_executor/status_batcher.rs) wraps the existing single-attempt HTTP sender in each cached cluster+endpoint client. Only canonical singleton `getSignatureStatuses` calls with exactly `searchTransactionHistory=true` coalesce. Multi-signature requests, different history policy and unknown options pass through unchanged. The cache key isolates both endpoint and expected cluster, even when two cluster configurations use the same URL.
 
 FIFO entries retain duplicates and map position-for-position to response values.
 There is no status cache. The shared envelope must contain an unsigned context

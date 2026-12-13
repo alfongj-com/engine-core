@@ -86,6 +86,9 @@ pub(crate) async fn validate_eoa_nonce(
     request: &EoaTransactionRequest,
     nonce: u64,
 ) -> Result<(), EoaExecutorWorkerError> {
+    if nonce >= crate::eoa::nonce::MAX_CURSOR {
+        return Err(eoa_required("Nonce exceeds exact storage bounds"));
+    }
     if let Some(journal) = recovery::global() {
         let key = format!("evm:{}:{:#x}:{nonce}", request.chain_id, request.from);
         let payload = serde_json::to_value(request).map_err(eoa_required)?;

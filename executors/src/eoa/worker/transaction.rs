@@ -1,4 +1,4 @@
-use super::fee_reads::{FeeReads, join_read};
+use super::fee_reads::FeeReads;
 use std::time::Duration;
 
 /// Fixed overhead added to gas estimates to account for estimation inaccuracies
@@ -344,18 +344,19 @@ impl<C: Chain> EoaExecutorWorker<C> {
     }
 
     async fn gas_price<'a>(&'a self, fees: &FeeReads<'a>) -> Result<u128, EoaExecutorWorkerError> {
-        join_read(&fees.legacy, async {
-            self.chain.provider().get_gas_price().await.map_err(|e| {
-                EoaExecutorWorkerError::RpcError {
-                    message: format!(
-                        "Failed to get legacy gas price: {}",
-                        engine_core::error::rpc_error_diagnostic(&e)
-                    ),
-                    inner_error: e.to_engine_error(&self.chain),
-                }
+        fees.legacy
+            .join(async {
+                self.chain.provider().get_gas_price().await.map_err(|e| {
+                    EoaExecutorWorkerError::RpcError {
+                        message: format!(
+                            "Failed to get legacy gas price: {}",
+                            engine_core::error::rpc_error_diagnostic(&e)
+                        ),
+                        inner_error: e.to_engine_error(&self.chain),
+                    }
+                })
             })
-        })
-        .await
+            .await
     }
 
     async fn estimate_gas_fees<'a>(
@@ -368,23 +369,25 @@ impl<C: Chain> EoaExecutorWorker<C> {
         {
             return Ok(tx);
         }
-        let quote = join_read(&fees.dynamic, async {
-            match self.chain.provider().estimate_eip1559_fees().await {
-                Ok(estimate) => Ok(Some((
-                    estimate.max_fee_per_gas,
-                    estimate.max_priority_fee_per_gas,
-                ))),
-                Err(e) if is_unsupported_eip1559_error(&e) => Ok(None),
-                Err(e) => Err(EoaExecutorWorkerError::RpcError {
-                    message: format!(
-                        "Failed to estimate EIP-1559 fees: {}",
-                        engine_core::error::rpc_error_diagnostic(&e)
-                    ),
-                    inner_error: e.to_engine_error(&self.chain),
-                }),
-            }
-        })
-        .await?;
+        let quote = fees
+            .dynamic
+            .join(async {
+                match self.chain.provider().estimate_eip1559_fees().await {
+                    Ok(estimate) => Ok(Some((
+                        estimate.max_fee_per_gas,
+                        estimate.max_priority_fee_per_gas,
+                    ))),
+                    Err(e) if is_unsupported_eip1559_error(&e) => Ok(None),
+                    Err(e) => Err(EoaExecutorWorkerError::RpcError {
+                        message: format!(
+                            "Failed to estimate EIP-1559 fees: {}",
+                            engine_core::error::rpc_error_diagnostic(&e)
+                        ),
+                        inner_error: e.to_engine_error(&self.chain),
+                    }),
+                }
+            })
+            .await?;
         if let Some((max, priority)) = quote {
             let mut result = tx;
             result.max_fee_per_gas.get_or_insert(max);

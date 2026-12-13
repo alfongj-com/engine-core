@@ -574,7 +574,7 @@ struct PendingRemoval<'a> {
 }
 
 impl SafeRedisTransaction for PendingRemoval<'_> {
-    type ValidationData = Vec<String>;
+    type ValidationData = (Vec<String>, u64);
     type OperationResult = (usize, Option<u64>);
     fn name(&self) -> &str {
         "pending removal race"
@@ -1610,4 +1610,137 @@ async fn atomic_admission_and_drain_cover_both_sides_of_the_final_empty_read() {
     assert_eq!(store.get_pending_transactions_count().await.unwrap(), 0);
     assert!(receiver.try_recv().is_err());
     fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn nonce_cursor_stays_exact_across_fresh_and_recycled_reservations() {
+    use crate::eoa::nonce::MAX_CURSOR;
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut observer = fixture.shared.clone();
+    seed_pending(&owner, &["last", "oversize"], MAX_CURSOR - 1).await;
+    let _: () = observer
+        .set(owner.last_transaction_count_key_name(), MAX_CURSOR - 1)
+        .await
+        .unwrap();
+    assert_eq!(owner.get_inflight_budget(50).await.unwrap(), 1);
+    let last = borrowed("last", MAX_CURSOR - 1);
+    let bad = borrowed("oversize", MAX_CURSOR);
+    assert!(
+        owner
+            .atomic_move_pending_to_borrowed_with_incremented_nonces(&[last.clone(), bad.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(owner.get_pending_transactions_count().await.unwrap(), 2);
+    assert_eq!(
+        owner.get_optimistic_transaction_count().await.unwrap(),
+        MAX_CURSOR - 1
+    );
+    owner
+        .atomic_move_pending_to_borrowed_with_incremented_nonces(&[last])
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.get_optimistic_transaction_count().await.unwrap(),
+        MAX_CURSOR
+    );
+    assert_eq!(owner.get_inflight_budget(50).await.unwrap(), 0);
+    let _: () = observer
+        .zadd(owner.recycled_nonces_zset_name(), MAX_CURSOR, MAX_CURSOR)
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .atomic_move_pending_to_borrowed_with_recycled_nonces(&[bad])
+            .await
+            .is_err()
+    );
+    assert_eq!(owner.get_pending_transactions_count().await.unwrap(), 1);
+    assert_eq!(owner.get_borrowed_transactions_count().await.unwrap(), 1);
+    assert_eq!(owner.get_recycled_nonces().await.unwrap(), vec![MAX_CURSOR]);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn cleanup_only_returns_unconsumed_holes_and_advances_a_stale_cursor() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let pending = borrowed("last", 12);
+    let _: () = twmq::redis::pipe()
+        .hset(
+            owner.borrowed_transactions_hashmap_name(),
+            "last",
+            serde_json::to_string(&pending).unwrap(),
+        )
+        .set(owner.last_transaction_count_key_name(), 10)
+        .set(owner.optimistic_transaction_count_key_name(), 11)
+        .zadd_multiple(
+            owner.recycled_nonces_zset_name(),
+            &[(8, 8), (9, 9), (10, 10), (11, 11), (13, 13)],
+        )
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.clean_and_get_recycled_nonces().await.unwrap(),
+        vec![10, 11]
+    );
+    assert_eq!(owner.get_recycled_nonces().await.unwrap(), vec![10, 11]);
+    assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 13);
+    assert_eq!(owner.get_inflight_budget(8).await.unwrap(), 5);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn conflicting_recycled_projection_fails_before_cleanup_mutates_evidence() {
+    for conflict in ["borrowed", "submitted", "score"] {
+        let fixture = Fixture::new().await;
+        let owner = fixture.owner().await;
+        let mut conn = fixture.shared.clone();
+        let mut seed = twmq::redis::pipe();
+        seed.hset(
+            owner.borrowed_transactions_hashmap_name(),
+            "top",
+            serde_json::to_string(&borrowed("top", 9)).unwrap(),
+        )
+        .set(owner.last_transaction_count_key_name(), 3)
+        .set(owner.optimistic_transaction_count_key_name(), 12)
+        .zadd(
+            owner.recycled_nonces_zset_name(),
+            5,
+            if conflict == "score" { 4 } else { 5 },
+        )
+        .zadd(owner.recycled_nonces_zset_name(), 11, 11);
+        match conflict {
+            "borrowed" => {
+                seed.hset(
+                    owner.borrowed_transactions_hashmap_name(),
+                    "collision",
+                    serde_json::to_string(&borrowed("collision", 5)).unwrap(),
+                );
+            }
+            "submitted" => {
+                let active = crate::eoa::store::SubmittedNoopTransaction {
+                    nonce: 5,
+                    transaction_hash: alloy::primitives::B256::repeat_byte(33).to_string(),
+                };
+                let (member, nonce) = active.to_redis_string_with_nonce();
+                seed.zadd(owner.submitted_transactions_zset_name(), member, nonce);
+            }
+            _ => {}
+        }
+        let _: () = seed.query_async(&mut conn).await.unwrap();
+        assert!(
+            owner.clean_and_get_recycled_nonces().await.is_err(),
+            "{conflict}"
+        );
+        assert_eq!(owner.get_recycled_nonces().await.unwrap(), vec![5, 11]);
+        assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 12);
+        fixture.cleanup().await;
+    }
 }

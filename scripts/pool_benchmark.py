@@ -16,7 +16,7 @@ import time
 
 from capacity_campaign import BoundedPool, distribution, open_loop, rate_assessment
 from pool_fixture import (EVM_RECIPIENT, SOL_AMOUNT, SOL_FUNDS, build_binaries,
-                          local_fixture, require, verify_transfers)
+                          local_fixture, preflight, require, verify_transfers)
 
 
 def sample(fixture, family, start, phase):
@@ -30,6 +30,27 @@ def sample(fixture, family, start, phase):
     return {"seconds": round(now - start, 4), "read_ms": round((now - before) * 1000, 2),
             "phase": phase, "chains": {family: {"admitted": admitted, "attempted": attempted,
                                                "included": included, "terminal": terminal}}}
+
+
+def qualification_failures(report):
+    """Keep admission, measurement quality, in-load progress and custody distinct."""
+    problems = []
+    if not report["verified"]:
+        problems.append("settlement audit failed")
+    if (report["accepted"] != report["scheduled"] or report["load_errors"]
+            or report["client_drops"] or report["client_failures"]):
+        problems.append("incomplete admission")
+    if (report["dispatch_lag_ms"].get("max") or 0) > 50:
+        problems.append("client started a request more than 50ms late")
+    load = [r["seconds"] for r in report["samples"] if r["phase"] == "load"]
+    duration = report["load_seconds"]
+    if (report["sampling_errors"] or len(load) < 2 or load[0] > .25
+            or abs(load[-1] - duration) > .25
+            or any(b - a > 2 for a, b in zip(load, load[1:]))):
+        problems.append("incomplete load observations")
+    if not report["assessment"]["sustainable"]:
+        problems.append(report["assessment"].get("reason", "late rate or backlog threshold failed"))
+    return problems
 
 
 def trial(fixture, args, rate):
@@ -113,8 +134,8 @@ def trial(fixture, args, rate):
             report["verified"] = True
         except AssertionError as error:
             report["verification_error"] = str(error)
-    report["sustainable"] = bool(report["verified"] and len(assignments) == count
-                                  and not sampling_errors and assessment["sustainable"])
+    report["qualification_failures"] = qualification_failures(report)
+    report["sustainable"] = not report["qualification_failures"]
     return report
 
 
@@ -134,6 +155,8 @@ def arguments():
     parser.add_argument("--poll-seconds", type=int, default=1, help="Solana ordinary status interval")
     parser.add_argument("--bin-dir", type=Path)
     parser.add_argument("--solana-bin-dir", type=Path)
+    parser.add_argument("--require-sustainable", action="store_true",
+                        help="also fail if a trial misses the late-window rate or client checks")
     parser.add_argument("--report", type=Path, required=True, help="new JSON output path")
     args = parser.parse_args()
     if not (1 <= args.seconds <= 3600 and 1 <= args.drain_seconds <= 3600
@@ -147,6 +170,7 @@ def arguments():
 
 def main():
     args = arguments()
+    preflight([args.chain], args.solana_bin_dir)
     binaries = build_binaries(args.bin_dir)
     version = hashlib.sha256((binaries / "thirdweb-engine").read_bytes()).hexdigest()
     report = {"scope": "Disposable loopback validator and real signed transfers. No public capacity claim.",
@@ -171,9 +195,16 @@ def main():
             output.truncate()
             output.flush()
             os.fsync(output.fileno())
-            print(json.dumps({k: v for k, v in result.items() if k != "samples"}), flush=True)
+            verdict = ", ".join(result["qualification_failures"]) or "sustained"
+            print(f"  {result['accepted']}/{result['scheduled']} accepted, "
+                  f"{result['final']['terminal']} terminal in {result['end_to_end_seconds']}s, "
+                  f"p99 admission {result['admission_ms'].get('p99')}ms, "
+                  f"audited={result['verified']}, {verdict}", flush=True)
     require(all(t["verified"] and t["accepted"] == t["scheduled"] for t in report["trials"]),
             "At least one trial was incomplete. Inspect the report before using results.")
+    if args.require_sustainable:
+        require(all(t["sustainable"] for t in report["trials"]),
+                "At least one trial missed the sustainability checks. Inspect qualification_failures.")
 
 
 if __name__ == "__main__":

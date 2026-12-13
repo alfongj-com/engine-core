@@ -3,6 +3,8 @@
 mod dispatch;
 #[path = "../../../executors/src/eoa/worker/fee_math.rs"]
 mod fee_math;
+#[path = "../../../executors/src/eoa/nonce.rs"]
+mod nonce;
 #[path = "../../../core/src/recovery/policy.rs"]
 mod policy;
 #[path = "../../../core/src/pools/routing.rs"]
@@ -31,6 +33,67 @@ fn wide_reference(value: u128, multiplier: u32, cap: Option<u128>) -> u128 {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    // Check narrow production arithmetic against an independent, wider
+    // specification. Keep the decimal Redis/Lua limit explicit here.
+    const EXACT: u128 = 9_007_199_254_740_991;
+
+    #[kani::proof]
+    fn nonce_ranges_and_the_next_cursor_stay_exact() {
+        let first: u64 = kani::any();
+        let count: u64 = kani::any();
+        let math = u128::from(first) + u128::from(count);
+        let expected = if count != 0 && math <= EXACT {
+            Some(math)
+        } else {
+            None
+        };
+        assert!(
+            nonce::end(first, count).map(u128::from) == expected,
+            "exact nonce range"
+        );
+    }
+
+    #[kani::proof]
+    fn fresh_nonce_budget_respects_every_bound() {
+        let cursor: u64 = kani::any();
+        let consumed: u64 = kani::any();
+        let window: u64 = kani::any();
+        let submitted: u64 = kani::any();
+        let borrowed: u64 = kani::any();
+        let limit: u64 = kani::any();
+        let actual = nonce::budget(cursor, consumed, window, submitted, borrowed, limit);
+        let expected = if consumed <= cursor && u128::from(cursor) <= EXACT {
+            let active = u128::from(cursor) - u128::from(consumed);
+            let retained = u128::from(submitted) + u128::from(borrowed);
+            let available = u128::from(window).saturating_sub(active);
+            let headroom = u128::from(limit).saturating_sub(retained);
+            Some((EXACT - u128::from(cursor)).min(available).min(headroom))
+        } else {
+            None
+        };
+        assert!(actual.map(u128::from) == expected, "fresh nonce budget");
+    }
+
+    #[kani::proof]
+    fn cleanup_preserves_the_consumed_prefix_and_outstanding_floor() {
+        let consumed: u64 = kani::any();
+        let highest: Option<u64> = kani::any();
+        let hole: u64 = kani::any();
+        let floor = u128::from(consumed).max(highest.map_or(0, |n| u128::from(n) + 1));
+        let next = nonce::cleanup(consumed, highest);
+        assert!(
+            next.map(u128::from) == (floor <= EXACT).then_some(floor),
+            "nonce cleanup floor"
+        );
+        if let Some(cursor) = next {
+            let allowed = hole >= consumed && highest.is_some_and(|top| hole < top);
+            assert!(
+                nonce::recyclable(consumed, cursor, hole) == allowed,
+                "recycled nonce bounds"
+            );
+        }
+    }
 
     #[kani::proof]
     fn dispatch_groups_respect_both_limits() {
@@ -249,6 +312,25 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_representable_nonce_and_consumed_prefix() {
+        let max = nonce::MAX_CURSOR;
+        assert_eq!(max, 9_007_199_254_740_991);
+        assert_eq!(nonce::end(max - 1, 1), Some(max));
+        assert_eq!(nonce::end(max - 1, 2), None);
+        assert_eq!(nonce::end(u64::MAX, 1), None);
+        assert_eq!(nonce::end(0, 0), None);
+        assert_eq!(nonce::budget(max - 1, max - 2, 50, 2, 1, 100), Some(1));
+        assert_eq!(nonce::budget(1, 2, 50, 0, 0, 100), None);
+        assert_eq!(nonce::budget(1, 0, 50, u64::MAX, 1, u64::MAX), Some(0));
+        assert_eq!(nonce::cleanup(313, Some(250)), Some(313));
+        assert_eq!(nonce::cleanup(0, None), Some(0));
+        assert_eq!(nonce::cleanup(0, Some(max)), None);
+        assert!(nonce::recyclable(10, 13, 11));
+        assert!(!nonce::recyclable(10, 13, 9));
+        assert!(!nonce::recyclable(10, 13, 12));
+    }
 
     #[test]
     fn every_supported_dispatch_limit_and_both_boundaries() {

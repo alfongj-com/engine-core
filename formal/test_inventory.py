@@ -1,0 +1,81 @@
+"""The inventory must fail before a missing or weakened model can be reported as passing."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from check import PROTOCOL_ROOTS, check_inventory
+
+
+class InventoryGuards(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tla = self.root / "formal" / "tla"
+        self.tla.mkdir(parents=True)
+        (self.tla / "Gate.tla").touch()
+        (self.tla / "Gate.cfg").write_text("INVARIANT Safe\n")
+        (self.tla / "Gate_bug.cfg").write_text("INVARIANT Safe\n")
+        self.cases = [dict(module="Gate", config="Gate.cfg", kind="positive", expected="pass"),
+                      dict(module="Gate", config="Gate_bug.cfg", kind="fault", expected="invariant:Safe")]
+        self.mapping = {"files": [dict(path=path, models=["Gate"]) for path in sorted(PROTOCOL_ROOTS)]}
+        self.check()
+
+    def check(self):
+        check_inventory(self.cases, self.mapping, self.root)
+
+    def test_unregistered_protocol_source_needs_review(self):
+        file = self.root / "core/src/recovery/new.rs"
+        file.parent.mkdir(parents=True)
+        file.touch()
+        with self.assertRaisesRegex(RuntimeError, "new.rs"):
+            self.check()
+        self.mapping["files"].append(dict(path="core/src/recovery/new.rs", models=["Gate"]))
+        self.check()
+
+    def test_orphan_module_is_not_hidden_by_complete_config_inventory(self):
+        (self.tla / "Other.tla").touch()
+        with self.assertRaisesRegex(RuntimeError, "module"):
+            self.check()
+
+    def test_suffix_styles_do_not_change_ownership(self):
+        (self.tla / "Gate_bug.cfg").rename(self.tla / "GateBug.cfg")
+        self.cases[-1]["config"] = "GateBug.cfg"
+        self.check()
+        (self.tla / "GateBug.cfg").rename(self.tla / "Another.cfg")
+        self.cases[-1]["config"] = "Another.cfg"
+        with self.assertRaisesRegex(RuntimeError, "another module"):
+            self.check()
+
+    def test_lost_fault_cannot_be_replaced_by_a_witness(self):
+        self.cases[-1]["kind"] = "witness"
+        with self.assertRaisesRegex(RuntimeError, "fault counterexample"):
+            self.check()
+
+    def test_classification_cannot_turn_a_lost_fault_into_a_pass(self):
+        self.cases[-1]["expected"] = "pass"
+        with self.assertRaisesRegex(RuntimeError, "classification"):
+            self.check()
+
+    def test_empty_positive_case(self):
+        (self.tla / "Gate.cfg").write_text("SPECIFICATION Spec\n")
+        with self.assertRaisesRegex(RuntimeError, "No property"):
+            self.check()
+
+    def test_misspelled_review_link(self):
+        self.mapping["files"][0]["models"] = ["Gte"]
+        with self.assertRaisesRegex(RuntimeError, "unknown model"):
+            self.check()
+
+    def test_duplicate_paths_and_configurations(self):
+        self.mapping["files"].append(self.mapping["files"][0])
+        with self.assertRaisesRegex(RuntimeError, "Duplicate path"):
+            self.check()
+        self.mapping["files"].pop()
+        self.cases.append(self.cases[0])
+        with self.assertRaisesRegex(RuntimeError, "exactly once"):
+            self.check()
+
+
+if __name__ == "__main__":
+    unittest.main()

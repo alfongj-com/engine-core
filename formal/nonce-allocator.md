@@ -37,12 +37,42 @@ states**. The witness reached a remaining old receipt with newer consumed nonces
 after **69 states**. The [full frozen-source gate](https://github.com/alfongj-com/engine-core/blob/load-tests/formal/evidence/throughput-review/report.json)
 reproduced all three results.
 
+## Production arithmetic and legacy gaps
+
+The [nonce policy](../executors/src/eoa/nonce.rs) reserves nonempty half-open
+ranges. Redis sorted-set scores and the offline Lua cursor share the integer
+limit 9,007,199,254,740,991. The **exclusive end** must fit. Worker preparation,
+the watched move from pending to borrowed, and offline reconstruction apply
+this same boundary. The move publishes the checked end from validation.
+A partial final batch can use the remaining representable range.
+
+The budget is the minimum of three quantities, each floored at zero:
+
+1. Window minus the difference between the optimistic and consumed counts.
+2. Retention ceiling minus the number of submitted and borrowed attempts.
+3. Remaining representable cursor space.
+
+A cursor behind the consumed count or beyond the representable range cannot
+authorize new work. Watched cleanup recomputes the exact floor and corrects
+a stale cursor in either direction. It removes already consumed and trailing
+entries from the legacy recycled set. Before returning the remaining holes it
+checks member/score agreement and rejects overlap with live borrowed or
+submitted positions. The Redis regressions in [store tests](../executors/src/eoa/store/tests.rs)
+cover the final representable allocation, stale cursor, consumed entries,
+holes, bad scores, live collisions and preservation on rejection.
+
+Three [Kani harnesses](rust/src/lib.rs) compare range, budget, floor and hole
+eligibility to independent widened arithmetic across all `u64` inputs.
+Negative controls extend the cursor by one, remove the retention ceiling or
+reuse a consumed nonce. These checks cover the numeric rules. The finite
+model covers interleaved reservations and out-of-order settlement.
+
 ## Limits
 
 The observed count is coherent and nondecreasing in this small model. Reorgs,
 malicious/stale RPC, finalized checkpoint continuity and retained signed identity
 are covered separately by the finality/recovery models and runtime tests. This
-model does not prove nonce recycling, manual reset, u64 exhaustion, external
+model does not prove arbitrary Redis corruption, manual reset, external
 signer use, receipt-pagination fairness or throughput. Four nonce values do not
 establish a general population theorem. The separate models' composition is not
 machine-checked.

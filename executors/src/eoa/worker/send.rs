@@ -465,9 +465,10 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
             // Validate the exclusive end before any RPC or signature. A
             // wrapped nonce would refer to a different replay identity.
-            let end = optimistic_nonce
-                .checked_add(batch_size as u64)
-                .ok_or_else(|| crate::recovery::eoa_required("Nonce range overflow"))?;
+            let end =
+                crate::eoa::nonce::end(optimistic_nonce, batch_size as u64).ok_or_else(|| {
+                    crate::recovery::eoa_required("Nonce range exceeds exact storage bounds")
+                })?;
             let (cleaned_results, retryable_failure) = self
                 .prepare_batch(&pending_txs[..batch_size], optimistic_nonce..end, true)
                 .await?;

@@ -59,6 +59,8 @@ jobs:
         run: node --test scripts/rpc/budget-gateway.test.mjs scripts/rpc/load-probe.test.mjs
       - name: Local EOA custody guards (offline)
         run: python3 -m unittest discover -s scripts -p 'test_local_eoa*.py' -v
+      - name: Pool assignment, isolation and measurement guards (offline)
+        run: python3 -m unittest discover -s scripts -p 'test_pool_*.py' -v
       - name: Public transaction harness guards (offline)
         run: python3 -m unittest discover -s scripts -p 'test_testnet_*.py' -v
       - name: Install pinned Rust toolchain
@@ -99,7 +101,7 @@ jobs:
         run: ANVIL_BIN=/tmp/engine-foundry/anvil python3 -m unittest discover -s scripts -p 'capacity*test.py' -v
       - name: Actual server crash recovery and duplicate admission
         run: |
-          cargo build --locked --bin thirdweb-engine
+          cargo build --locked -p thirdweb-engine --bins
           ANVIL_BIN=/tmp/engine-foundry/anvil python3 scripts/local_eoa_recovery.py --report /tmp/local-eoa-recovery.json
       - name: Reconstruct missing EOA jobs and signed projections
         run: |
@@ -132,6 +134,8 @@ jobs:
         run: python3 scripts/local_solana_recovery.py --solana-bin-dir /tmp/engine-solana/solana-release/bin --transactions 8 --drop-attempts-on-restart --rebuild-queues --rust-log debug --report /tmp/local-solana-rebuild.json
       - name: Single payer Solana load and finality drain (local debug build)
         run: python3 scripts/local_solana_throughput.py --engine-bin "$PWD/target/debug/thirdweb-engine" --solana-bin-dir /tmp/engine-solana/solana-release/bin --rate 50 --seconds 20 --redis-fsync everysec --drain-seconds 120 --report /tmp/local-solana-throughput.json
+      - name: Sharded EVM and Solana contracts, restart, rotation and isolation
+        run: ANVIL_BIN=/tmp/engine-foundry/anvil python3 scripts/local_pool.py --bin-dir target/debug --chain both --solana-bin-dir /tmp/engine-solana/solana-release/bin --check-rebuild
       - name: Preserve local-chain scenario reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -2,7 +2,7 @@
 
 ## What the Rust checks cover
 
-[The proof crate](rust/src/lib.rs) imports four production modules by path.
+[The proof crate](rust/src/lib.rs) imports the production rules by path.
 It uses symbolic integer, boolean and enum inputs, including invalid indexes,
 empty pools, full counters and clock reversal. Reproduce with
 `python3 formal/rust/check.py`. Its negative controls must fail at specified
@@ -14,6 +14,7 @@ assertions in temporary source trees.
 | Authorize an action | [policy.rs](../core/src/recovery/policy.rs) | [The reference matrix](rust/src/state_table.rs) lists all 7 phases × 13 action variants including flag combinations. Check each result and independently exclude sending after unsigned failure, cancellation or quarantine. |
 | Bound group size | [fits](../core/src/recovery/policy.rs) | No wrapped sum, no caller above 64 rows, no group above 128 rows, and no multi-request group above 4 MiB. A single large legal item can run alone. |
 | Spend a Solana recovery grant | [recovery_credit](../core/src/recovery/policy.rs) | Monotone consumption up to 20, no second credit inside two seconds, no replenishment on clock rollback and no grant for malformed counters or times. |
+| Allocate nonces | [nonce.rs](../executors/src/eoa/nonce.rs) | [Cursor bounds, remaining window and cleanup floor](nonce-allocator.md) against wider arithmetic. |
 | Allocate concurrent sends | [dispatch.rs](../executors/src/eoa/worker/dispatch.rs) | [Group sizes and concurrency](group-commit.md#eoadispatch) for every supported setting. |
 | Adjust replacement fees | [fee_math.rs](../executors/src/eoa/worker/fee_math.rs) | [Arithmetic specification](fees.md) including caps, priority and overflow. |
 

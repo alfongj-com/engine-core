@@ -3,13 +3,14 @@
 [TLA+ and TLC](https://docs.tlapl.us/using:tlc:start) explore finite protocol
 models under different schedules and failures. [Kani](https://model-checking.github.io/kani/)
 checks the actual Rust rules for journal decisions, group limits, signer routing,
-recovery credits and fee arithmetic. Tests cross the boundaries into SQL, Redis,
+recovery credits, nonce ranges, dispatch limits and fee arithmetic. Tests cross the boundaries into SQL, Redis,
 signed transactions, HTTP and local chains.
 
 ## What is checked
 
 | Area | Properties | Evidence and limits |
 |---|---|---|
+| Concurrent RPC reads | Only overlapping calls share a result. Cancellation, late readers and errors stay scoped to their query. | [SharedRead](shared-reads.md) |
 | Pool assignment | One ID retains its request and signer across races, growth, crashes and retirement | [PoolAssignment and Rust routing](pools.md#poolassignment) |
 | Execution authority | Full journal decision matrix, replay ownership across signers, unsigned rejection, exact dispatch, terminal attribution and conflict halt | [PooledExecution and production Rust](pools.md) |
 | Journal groups | Serial staging, atomic range rollback, no early success, fresh health snapshots, durable contradictory terminal halt | [Model and crash cuts](group-commit.md) |
@@ -76,7 +77,13 @@ is not checked. CI runs both formal suites and the real Redis regressions. It ne
    records the new hashes. Hashes are a **review tripwire, not a refinement proof**.
 3. Rust harnesses compile the production modules directly. Separate assertions
    and the journal decision matrix specify the expected behavior.
-4. Counterexamples that expose current bugs become real Redis/Rust regressions.
+4. The [inventory guard](check.py) checks both directions. Each model needs a
+   source link, a positive case and a fault case. Every Rust source under the
+   recovery, pool, EOA, Solana executor, execution router and TWMQ protocol
+   directories must have a review entry, apart from the offline journal
+   timing fixture. `Fees` names the dedicated Kani arithmetic checks. These
+   links include implementation tests and dependencies at the model boundary.
+5. Counterexamples that expose current bugs become real Redis/Rust regressions.
 
 When changing a mapped file, explain the affected transition in the PR, update
 its model or explain why the abstraction still applies, run the relevant formal

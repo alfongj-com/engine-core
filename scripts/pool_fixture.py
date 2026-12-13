@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 
-from local_eoa_throughput import redis_ready
+from local_redis_tests import child_ready
 from local_solana_recovery import ROOT, port, stop
 
 EVM_RECIPIENT = "0x1111111111111111111111111111111111111111"
@@ -36,7 +36,9 @@ def build_binaries(directory):
     else:
         subprocess.run(["cargo", "build", "--release", "--locked", "-p", "thirdweb-engine", "--bins"],
                        cwd=ROOT, check=True)
-        path = ROOT / "target" / "release"
+        # Cargo resolves a relative target directory from the build directory.
+        target = os.environ.get("CARGO_TARGET_DIR") or os.environ.get("CARGO_BUILD_TARGET_DIR") or "target"
+        path = (ROOT / target / "release").resolve()
     for binary in ("thirdweb-engine", "engine-pool"):
         require(os.access(path / binary, os.X_OK), f"Missing executable {path / binary}")
     return path
@@ -45,8 +47,18 @@ def build_binaries(directory):
 def tool(name, override=None):
     binary = shutil.which(str(override or name))
     if not binary:
-        raise SystemExit(f"Install {name} or add it to PATH.")
+        raise SystemExit(f"Cannot find {name}. Install it on PATH or check the configured path.")
     return str(Path(binary).resolve())
+
+
+def preflight(families, solana_bin_dir):
+    """Report missing local services before starting a potentially long Rust build."""
+    tool("redis-server", os.environ.get("REDIS_SERVER_BIN"))
+    if "evm" in families:
+        tool("anvil", os.environ.get("ANVIL_BIN"))
+    if "solana" in families:
+        validator = solana_bin_dir / "solana-test-validator" if solana_bin_dir else None
+        tool("solana-test-validator", validator)
 
 
 class Client:
@@ -64,7 +76,12 @@ class Client:
                          None if body is None else json.dumps(body).encode(),
                          {"Content-Type": "application/json", **(headers or {})})
             response = conn.getresponse()
-            return response.status, json.loads(response.read())
+            data = json.loads(response.read())
+            # An extractor can reject a request before consuming its body.
+            # The server may then close the connection after writing the error.
+            if response.status >= 400:
+                conn.close()
+            return response.status, data
         except Exception:
             conn.close()
             raise
@@ -141,10 +158,10 @@ class Fixture:
         self.funded = self.public
         database = self.dir / "redis"
         database.mkdir(mode=0o700)
-        self.spawn("redis", [tool("redis-server", os.environ.get("REDIS_SERVER_BIN")),
+        self.redis = self.spawn("redis", [tool("redis-server", os.environ.get("REDIS_SERVER_BIN")),
                              "--bind", "127.0.0.1", "--port", self.redis_port, "--dir", database,
                              "--save", "", "--appendonly", "yes", "--appendfsync", "always"])
-        self.wait(lambda: redis_ready(self.redis_port), "disposable Redis")
+        self.wait(lambda: child_ready(self.redis_port, self.redis.pid), "disposable Redis")
         if "evm" in self.families:
             self.start_evm()
         if "solana" in self.families:
