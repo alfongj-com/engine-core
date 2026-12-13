@@ -15,6 +15,8 @@ mod policy;
 mod routing;
 #[path = "../../../executors/src/solana_executor/claim.rs"]
 mod solana_claim;
+#[path = "../../../executors/src/solana_executor/counters.rs"]
+mod solana_counters;
 #[path = "../../../executors/src/solana_executor/finality.rs"]
 mod solana_finality;
 mod state_table;
@@ -95,6 +97,38 @@ fn wide_reference(value: u128, multiplier: u32, cap: Option<u128>) -> u128 {
     let lower = ((upper % 100) << 64) | (product_low & mask);
     let quotient = (quotient_high << 64) | (lower / 100);
     quotient.min(cap.unwrap_or(u128::MAX))
+}
+
+/// A comparison against the exact stored version still needs a legal
+/// transition. Use wider arithmetic here to cover overflow independently.
+fn check_counters(
+    old: solana_counters::Counters,
+    new: solana_counters::Counters,
+    restored: bool,
+    resume: bool,
+) {
+    let spaced = old.at_ms == 0 || u128::from(new.at_ms) >= u128::from(old.at_ms) + 2_000;
+    let consistent_clock = matches!((old.sends, old.at_ms), (0, 0) | (1.., 1..));
+    let sendable = old.sends < 20 && consistent_clock && new.at_ms > 0 && spaced;
+    assert!(
+        old.can_send(new.at_ms) == sendable,
+        "broadcast credit and spacing"
+    );
+    let same = old.sends == new.sends && old.at_ms == new.at_ms;
+    let check = same
+        && !resume
+        && (old.checks == new.checks || u64::from(new.checks) == u64::from(old.checks) + 1);
+    let reset = same && resume && new.checks == 0;
+    let send = !resume
+        && sendable
+        && old.checks == new.checks
+        && new.sends > old.sends
+        && new.sends <= 20
+        && (restored || u64::from(new.sends) == u64::from(old.sends) + 1);
+    assert!(
+        old.permits(new, restored, resume) == (check || reset || send),
+        "exact Solana projection transition"
+    );
 }
 
 /// Symbolic labels stand for the journal, the network-scoped signature and
@@ -232,6 +266,16 @@ mod proofs {
             }
         };
         assert!(valid, "checkpoint decision");
+    }
+
+    #[kani::proof]
+    fn solana_projection_preserves_credits_and_spacing() {
+        let any = || solana_counters::Counters {
+            checks: kani::any(),
+            sends: kani::any(),
+            at_ms: kani::any(),
+        };
+        check_counters(any(), any(), kani::any(), kani::any());
     }
 
     #[kani::proof]
@@ -673,6 +717,67 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solana_credits_cover_limits_recovery_and_timestamps() {
+        use solana_counters::Counters;
+        let cases = [
+            Counters {
+                checks: 0,
+                sends: 0,
+                at_ms: 0,
+            },
+            Counters {
+                checks: 1,
+                sends: 0,
+                at_ms: 0,
+            },
+            Counters {
+                checks: 1,
+                sends: 1,
+                at_ms: 1,
+            },
+            Counters {
+                checks: 1,
+                sends: 2,
+                at_ms: 2_000,
+            },
+            Counters {
+                checks: 1,
+                sends: 2,
+                at_ms: 2_001,
+            },
+            Counters {
+                checks: 499,
+                sends: 19,
+                at_ms: u64::MAX - 2_000,
+            },
+            Counters {
+                checks: 500,
+                sends: 19,
+                at_ms: u64::MAX - 2_000,
+            },
+            Counters {
+                checks: 500,
+                sends: 20,
+                at_ms: u64::MAX,
+            },
+            Counters {
+                checks: u32::MAX,
+                sends: u32::MAX,
+                at_ms: u64::MAX,
+            },
+        ];
+        for old in cases {
+            for new in cases {
+                for restored in [false, true] {
+                    for resume in [false, true] {
+                        check_counters(old, new, restored, resume);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn solana_claim_checks_legacy_and_durable_paths() {

@@ -44,7 +44,7 @@ impl Probe {
         let mut expected = self.expected.clone();
         expected.broadcast_attempts += sent;
         if sent != 0 {
-            assert_ne!(stored.last_broadcast_at, 0);
+            assert!(stored.last_broadcast_at >= expected.last_broadcast_at + 2_000);
             expected.last_broadcast_at = stored.last_broadcast_at;
         }
         assert_eq!(
@@ -88,6 +88,7 @@ async fn run(round: &Round) {
     let mut f = Fixture::new().await;
     f.attempt.reconciliation_checks = CHECK_BASE + checks;
     f.attempt.broadcast_attempts = SEND_BASE + sent;
+    f.attempt.last_broadcast_at = 1; // Previous grant well outside the minimum spacing.
     let lock = f.seed().await;
     let probe = Arc::new(Probe {
         db: f.redis.clone(),

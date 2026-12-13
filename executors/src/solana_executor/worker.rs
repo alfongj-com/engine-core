@@ -1,4 +1,5 @@
 use super::claim::{self, Action};
+use super::counters::MAX_BROADCASTS_PER_ATTEMPT;
 use base64::Engine;
 use engine_core::{
     credentials::SigningCredential,
@@ -54,7 +55,6 @@ const LOCK_RETRY_DELAY: Duration = Duration::from_secs(1);
 const NETWORK_ERROR_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION: u32 = 500;
 const MAX_RECONCILIATION_CHECKS: u32 = 500;
-const MAX_BROADCASTS_PER_ATTEMPT: u32 = 20;
 const RECOVERY_PARK_DELAY: Duration = Duration::from_secs(3600);
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(90); // shorter than the 120s storage lock
 
@@ -811,9 +811,10 @@ impl SolanaExecutorJobHandler {
                 "reconciliation budget exhausted; resume explicitly",
             ));
         }
+        let previous = attempt.clone();
         attempt.reconciliation_checks = attempt.reconciliation_checks.saturating_add(1);
         self.storage
-            .update_attempt(transaction_id, &attempt, lock)
+            .advance(transaction_id, &previous, &attempt, lock)
             .await
             .map_err(|e| self.handle_redis_error(e, transaction_id))?;
 
@@ -1221,16 +1222,14 @@ impl SolanaExecutorJobHandler {
         commitment: CommitmentLevel,
     ) -> JobResult<SolanaExecutorResult, SolanaExecutorError> {
         let now = crate::metrics::current_timestamp_ms();
-        if attempt.broadcast_attempts >= MAX_BROADCASTS_PER_ATTEMPT
-            || (attempt.last_broadcast_at != 0
-                && now.saturating_sub(attempt.last_broadcast_at) < 2000)
-        {
+        if !attempt.counters().can_send(now) {
             return Err(SolanaExecutorError::NotYetConfirmed {
                 signature: attempt.signature.to_string(),
             }
             .nack(Some(self.confirmation_poll_interval), RequeuePosition::Last));
         }
         let wire = Self::validated_attempt_wire(job_data, &attempt)?;
+        let previous = attempt.clone();
         if attempt.restored_from_journal {
             let Some(journal) = engine_core::recovery::global() else {
                 return Err(Self::park(
@@ -1280,7 +1279,7 @@ impl SolanaExecutorJobHandler {
             attempt.last_broadcast_at = now;
         }
         self.storage
-            .update_attempt(&job_data.transaction_id, &attempt, lock)
+            .advance(&job_data.transaction_id, &previous, &attempt, lock)
             .await
             .map_err(|e| self.handle_redis_error(e, &job_data.transaction_id))?;
         self.dispatch_persisted(rpc_client, job_data, attempt, lock, commitment, wire)

@@ -395,14 +395,15 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "0b38f0c888798b9de0b5b4fd9c2184f31cd55ca6fb6d9009c4b57cf88ae813f8",
+      "sha256": "fba4f81e9449d55338c6d131d74fa2d247aaa1db6793aed92042392ee79f1105",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
         "SolanaRetainedAttempt",
         "SolanaProcessingLease",
         "PooledExecution",
-        "Finality"
+        "Finality",
+        "SolanaAttemptCAS"
       ]
     },
     {
@@ -421,17 +422,18 @@
     },
     {
       "path": "executors/src/solana_executor/storage.rs",
-      "sha256": "0d63e129551592701b6b2ab382a1906bbb41b7057308d7a363ae3d37a3915f16",
+      "sha256": "7820d480aa9ad958f5a544ecaa01def5f3694c1caff365242859eb6bc22b15b8",
       "models": [
         "Admission",
         "SolanaRecovery",
         "SolanaRetainedAttempt",
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "SolanaAttemptCAS"
       ]
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "421751ed84546d170114a3bfb3a33ec974267692df77c494af94aedb54f7c60e",
+      "sha256": "061e9ecbb95d2af1fb96b3c21c5d0e41506176846fa33df3afff2dfc02749034",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -442,7 +444,8 @@
         "PooledExecution",
         "PoolAssignment",
         "Finality",
-        "QueueDeadline"
+        "QueueDeadline",
+        "SolanaAttemptCAS"
       ]
     },
     {
@@ -1255,11 +1258,12 @@
     },
     {
       "path": "executors/src/solana_executor/mod.rs",
-      "sha256": "a4ae36ff00563e3573bbd1836e427f41e26f82bb00f7464298707f39bb1b370d",
+      "sha256": "a7450afd989a9dac44e91138e0c3176e07cc3d267c6203fd3cf1f2f99b58e6fa",
       "models": [
         "SharedRead",
         "SolanaRecovery",
-        "Finality"
+        "Finality",
+        "SolanaAttemptCAS"
       ]
     },
     {
@@ -1392,9 +1396,28 @@
     },
     {
       "path": "executors/src/solana_executor/observations.rs",
-      "sha256": "5f3b555c9f0be2a6b936eb70cd2341d2160762e39f5efa6c5d8d66a21ab8a6b2",
+      "sha256": "bc0e470d3f160b7aa33c200dd738b56b5450286eb5bd5741f287daeae664c412",
       "models": [
+        "SolanaRecovery",
+        "SolanaAttemptCAS"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/counters.rs",
+      "sha256": "395f552b97275fa28b34a4224b40308f72ef905c3b7c0ef13a80cf26766b8a26",
+      "models": [
+        "SolanaAttemptCAS",
+        "SolanaRetainedAttempt",
         "SolanaRecovery"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/projection_tests.rs",
+      "sha256": "903b22255ed3a3e834c9c7181ba8b373621b6ad72738cdbf65362f921cce6784",
+      "models": [
+        "SolanaAttemptCAS",
+        "SolanaProcessingLease",
+        "SolanaRetainedAttempt"
       ]
     }
   ],

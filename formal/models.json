@@ -714,6 +714,60 @@
     "kind": "witness"
   },
   {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS_primary.cfg",
+    "expected": "invariant:OneDebitPerCredit",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS_compare.cfg",
+    "expected": "invariant:NoRefund",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS_legacy.cfg",
+    "expected": "invariant:CurrentVersion",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS_second.cfg",
+    "expected": "invariant:CurrentVersion",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS_lease.cfg",
+    "expected": "invariant:LiveOwner",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS_missing.cfg",
+    "expected": "invariant:NoResurrection",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS_normalize.cfg",
+    "expected": "invariant:NoNormalization",
+    "kind": "witness"
+  },
+  {
+    "module": "SolanaAttemptCAS",
+    "config": "SolanaAttemptCAS_race.cfg",
+    "expected": "invariant:NoLegacyRace",
+    "kind": "witness"
+  },
+  {
     "module": "QueueRebuild",
     "config": "QueueRebuild.cfg",
     "expected": "pass",

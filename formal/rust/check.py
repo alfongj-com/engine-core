@@ -24,7 +24,8 @@ ROUTING = Path("core/src/pools/routing.rs")
 EVM_FINALITY = Path("core/src/finality/decision.rs")
 SOLANA_FINALITY = Path("executors/src/solana_executor/finality.rs")
 SOLANA_CLAIM = Path("executors/src/solana_executor/claim.rs")
-INPUTS = [EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, NONCE, DISPATCH, DEADLINE, FEES, POLICY, ROUTING,
+SOLANA_COUNTERS = Path("executors/src/solana_executor/counters.rs")
+INPUTS = [EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUNTERS, NONCE, DISPATCH, DEADLINE, FEES, POLICY, ROUTING,
           PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
@@ -32,6 +33,7 @@ HARNESS_NAMES = {
     "checkpoint_cas_is_monotone_and_fences_conflicts",
     "solana_settlement_requires_consistent_finalized_evidence",
     "solana_claim_preserves_durable_identity_and_outcome",
+    "solana_projection_preserves_credits_and_spacing",
     "nonce_ranges_and_the_next_cursor_stay_exact",
     "prepared_nonce_span_has_no_gaps",
     "fresh_nonce_budget_respects_every_bound",
@@ -153,6 +155,20 @@ def main():
              "solana_settlement_requires_consistent_finalized_evidence", "provisional status"),
             ("inconsistent_receipt", SOLANA_FINALITY, "&& error.as_ref() == result.as_ref().err()", "",
              "solana_settlement_requires_consistent_finalized_evidence", "Solana terminal evidence"),
+            ("untracked_send_clock", SOLANA_COUNTERS, "(self.sends == 0) == (self.at_ms == 0)", "true",
+             "solana_projection_preserves_credits_and_spacing", "broadcast credit and spacing"),
+            ("ignore_send_spacing", SOLANA_COUNTERS, "now.saturating_sub(self.at_ms) >= MIN_SEND_INTERVAL_MS", "true",
+             "solana_projection_preserves_credits_and_spacing", "broadcast credit and spacing"),
+            ("move_send_time", SOLANA_COUNTERS, "self.at_ms == next.at_ms", "true",
+             "solana_projection_preserves_credits_and_spacing", "exact Solana projection transition"),
+            ("bypass_resume", SOLANA_COUNTERS, "self.checks == next.checks || next.checks == self.checks.saturating_add(1)", "true",
+             "solana_projection_preserves_credits_and_spacing", "exact Solana projection transition"),
+            ("refund_send_credit", SOLANA_COUNTERS, "next.sends > self.sends", "true",
+             "solana_projection_preserves_credits_and_spacing", "exact Solana projection transition"),
+            ("restore_too_many", SOLANA_COUNTERS, "next.sends <= MAX_BROADCASTS_PER_ATTEMPT", "true",
+             "solana_projection_preserves_credits_and_spacing", "exact Solana projection transition"),
+            ("skip_original_grant", SOLANA_COUNTERS, "restored || next.sends == self.sends + 1", "true",
+             "solana_projection_preserves_credits_and_spacing", "exact Solana projection transition"),
             ("sign_after_refusal", SOLANA_CLAIM, "if terminal => Some(Rejected(journal))",
              "if terminal => Some(Prepare(Some(journal)))",
              "solana_claim_preserves_durable_identity_and_outcome", "prepare only unsigned live work"),

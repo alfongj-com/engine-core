@@ -134,6 +134,21 @@ impl Fixture {
             attempt,
         }
     }
+    // Adjust only this isolated test fixture to simulate elapsed wall time.
+    // A real worker must never be able to rewind the persisted send clock.
+    async fn age_last_send(&self, mut attempt: SolanaTransactionAttempt) {
+        attempt.last_broadcast_at = attempt.last_broadcast_at.checked_sub(2_000).unwrap();
+        let _: () = self
+            .redis
+            .clone()
+            .set(
+                self.handler.storage.attempt_key(&self.data.transaction_id),
+                serde_json::to_string(&attempt).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
     async fn seed(&self) -> TransactionLock {
         let lock = self
             .handler
@@ -242,6 +257,9 @@ async fn rpc_with_timeout(
 ) {
     rpc_script(replies, timeout, None).await
 }
+
+#[path = "projection_tests.rs"]
+mod projection_tests;
 
 #[path = "observations.rs"]
 mod observations;
@@ -480,15 +498,10 @@ async fn serialized_hash_admission_and_rebroadcast_are_independent_of_finality()
         assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, 2).await),
         SolanaExecutorError::NotYetConfirmed { .. }
     ));
-    let mut stored = f.stored(&lock).await;
+    let stored = f.stored(&lock).await;
     assert_eq!(stored.blockhash, f.attempt.blockhash);
     assert_eq!(stored.blockhash_last_valid_height, None);
-    stored.last_broadcast_at = 0;
-    f.handler
-        .storage
-        .update_attempt("intent", &stored, &lock)
-        .await
-        .unwrap();
+    f.age_last_send(stored).await;
     assert!(matches!(
         assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, 3).await),
         SolanaExecutorError::TransactionSent { .. }
@@ -828,13 +841,8 @@ async fn lost_response_and_already_processed_reconcile_one_signature() {
             .contains("RPC_SECRET_SENTINEL")
     );
     assert!(!format!("{error:?}").contains("RPC_SECRET_SENTINEL"));
-    let mut stored = f.stored(&lock).await;
-    stored.last_broadcast_at = 0;
-    f.handler
-        .storage
-        .update_attempt("intent", &stored, &lock)
-        .await
-        .unwrap();
+    let stored = f.stored(&lock).await;
+    f.age_last_send(stored).await;
     let error = assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, 2).await);
     assert!(matches!(error, SolanaExecutorError::SendFailed { .. }));
     assert!(
@@ -2750,6 +2758,7 @@ async fn leased_claim_keeps_exact_attempt_and_rejects_cross_id_and_stale_writes(
     assert_eq!(redis.get::<_, String>(&key).await.unwrap(), before);
     let mut debited = f.attempt.clone();
     debited.broadcast_attempts = 1;
+    debited.last_broadcast_at = 2_000;
     storage
         .update_attempt("intent", &debited, &new)
         .await

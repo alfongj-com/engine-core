@@ -34,11 +34,36 @@ processing-lock value and a live queue lease. A stale worker cannot update the
 replacement's attempt or remove its lock. Release remains compare-and-delete.
 The journal controls broadcast permission and retains the exact signed wire.
 The first projection charges its first broadcast with the insert. Losing
-the reply can burn credit. Subsequent updates refuse missing attempts,
-changed wire, signature, blockhash or restoration mode, and decreasing
-broadcast counts. Only explicit restoration can rebuild a missing retained
-attempt. The last ownership check follows the journal permission and
-precedes the RPC. Expiry after that check cannot retract an in-flight send.
+the reply can burn credit. Only explicit restoration can rebuild a missing
+retained attempt. The last ownership check follows the journal permission
+and precedes the RPC. Expiry after that check cannot retract an in-flight send.
+
+## Updating the retained attempt
+
+The [worker](../../executors/src/solana_executor/worker.rs) keeps the snapshot
+from its claim. [Storage](../../executors/src/solana_executor/storage.rs)
+validates the proposed change in Rust. Redis checks both ownership and the
+**exact old bytes** in the same script that writes the new record. A stale
+writer cannot overwrite a peer that already spent a credit, even if the two
+writers share a lock. A lost reply never counts as a new dispatch grant.
+
+- Identity fields stay fixed, including the wire, signature, blockhash,
+  validity height, first submission time, attempt number and restoration mode.
+- A reconciliation update keeps both broadcast fields and advances the
+  check count by at most one. Only explicit resume can reset checks.
+- A send keeps the check count, advances the broadcast count and records
+  the send time. A clock going backward or a missing timestamp on a
+  previously charged record prevents dispatch. The minimum gap is two
+  seconds. Original sends advance one at a time. Restored attempts can
+  catch up to a later cumulative journal grant when a previous write was
+  lost. Both counters have a limit of 20 sends in their respective modes.
+
+The ordinary update takes one Redis call. On a known comparison miss, Rust
+can recognize an equivalent legacy record with omitted defaults or a
+different field order. It retries once using the observed raw bytes, with
+the same ownership and version checks. Malformed records, unknown fields
+or changed values fail closed. Retain the matching reader and drain before
+downgrading. A newer record can require a newer reader.
 
 ## Compatibility and limits
 
@@ -62,6 +87,20 @@ single-instance queue authority; this does not add Redis Cluster or multi-host
 journal support.
 
 ## Verification
+
+[SolanaAttemptCAS](../../formal/tla/SolanaAttemptCAS.tla) explores two
+operations with one owner, two encodings, loss of ownership and projection
+deletion. It checks the first and fallback compares. The fault runs skip
+the initial compare, weaken legacy equality, omit the second compare,
+ignore lease loss or recreate missing data. Witnesses reach a successful
+normalization and a losing retry after a competing write.
+
+[Kani](../../formal/rust/src/lib.rs) checks the [production counter rule](../../executors/src/solana_executor/counters.rs)
+for every pair of 32-bit counts and 64-bit timestamps, both modes and
+explicit resume. The proof uses wider arithmetic for the reference.
+The model treats encoding and time abstractly. [Redis tests](../../executors/src/solana_executor/projection_tests.rs)
+cover neighboring integers above the Lua exact range, illegal edits, a
+lost response, overlapping updates, changed versions and legacy decoding.
 
 Real-Redis regressions cover immediate takeover after lease expiry, mismatched
 metadata, stale attempt writes, concurrent claimants, stale release and legacy

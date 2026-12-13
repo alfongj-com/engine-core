@@ -1,3 +1,4 @@
+use super::counters::Counters;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 use solana_hash::Hash;
@@ -32,7 +33,8 @@ pub fn solana_admission_fingerprint(value: &impl Serialize) -> Result<String, se
 /// Represents a single attempt to send a Solana transaction
 /// This is stored in Redis BEFORE sending to prevent duplicate transactions
 #[serde_as]
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SolanaTransactionAttempt {
     /// The transaction signature
     #[serde_as(as = "DisplayFromStr")]
@@ -62,6 +64,29 @@ pub struct SolanaTransactionAttempt {
 }
 
 impl SolanaTransactionAttempt {
+    pub(super) fn counters(&self) -> Counters {
+        Counters {
+            checks: self.reconciliation_checks,
+            sends: self.broadcast_attempts,
+            at_ms: self.last_broadcast_at,
+        }
+    }
+
+    fn permits(&self, next: &Self, resume: bool) -> bool {
+        if !self
+            .counters()
+            .permits(next.counters(), self.restored_from_journal, resume)
+        {
+            return false;
+        }
+        // All other fields are immutable, including any future additions.
+        let mut expected = self.clone();
+        expected.reconciliation_checks = next.reconciliation_checks;
+        expected.broadcast_attempts = next.broadcast_attempts;
+        expected.last_broadcast_at = next.last_broadcast_at;
+        expected == *next
+    }
+
     pub fn new(
         signature: Signature,
         blockhash: Hash,
@@ -201,31 +226,16 @@ static GET_ATTEMPT_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyL
 static UPDATE_ATTEMPT_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
     processing_script(
         r#"
-        local lock_key = KEYS[1]
-        local lock_value = ARGV[1]
-        local attempt_key = KEYS[2]
-        local attempt_json = ARGV[2]
-
-        -- Check if we still hold the lock
-        if not owns_processing_lock(lock_key, lock_value) then
+        if not owns_processing_lock(KEYS[1], ARGV[1]) then
             return redis.error_reply('ERR lock lost')
         end
-
-        -- Counters may change. Never recreate a missing projection or
-        -- replace an independently changed identity with a stale snapshot.
-        local previous = redis.call('GET', attempt_key)
-        if not previous then return redis.error_reply('ERR missing attempt') end
-        local prior = cjson.decode(previous)
-        local next = cjson.decode(attempt_json)
-        local function present(x) if x ~= cjson.null then return x end end
-        if prior.signature ~= next.signature or prior.blockhash ~= next.blockhash
-            or present(prior.signed_transaction) ~= present(next.signed_transaction)
-            or (prior.restored_from_journal or false) ~= (next.restored_from_journal or false)
-            or (prior.broadcast_attempts or 0) > next.broadcast_attempts then
-            return redis.error_reply('ERR changed attempt')
-        end
-        redis.call('SET', attempt_key, attempt_json)
-        return 1
+        -- Compare exact bytes. Lua numbers cannot distinguish arbitrary u64
+        -- heights or timestamps. A mismatch performs no write.
+        local current = redis.call('GET', KEYS[2])
+        if not current then return redis.error_reply('ERR missing attempt') end
+        if current ~= ARGV[2] then return {0, current} end
+        redis.call('SET', KEYS[2], ARGV[3])
+        return {1, false}
         "#,
     )
 });
@@ -615,43 +625,84 @@ impl SolanaTransactionStorage {
         }
     }
 
-    /// Update an existing attempt (for retry scenarios, must hold lock)
-    /// The Lua operation verifies ownership and immutable wire identity.
-    /// Only explicit restoration can recover a missing projection.
+    /// Advance one counter under the current lock. A normal update cannot
+    /// change immutable fields or reset the reconciliation allowance.
     pub async fn update_attempt(
         &self,
         transaction_id: &str,
         attempt: &SolanaTransactionAttempt,
         lock: &TransactionLock,
     ) -> Result<(), redis::RedisError> {
+        let previous = self
+            .get_attempt(transaction_id, lock)
+            .await?
+            .ok_or_else(Self::changed)?;
+        self.advance(transaction_id, &previous, attempt, lock).await
+    }
+
+    fn changed() -> redis::RedisError {
+        redis::RedisError::from((
+            redis::ErrorKind::TypeError,
+            "Missing or changed Solana attempt",
+        ))
+    }
+
+    /// The worker already holds the snapshot from the atomic lease claim.
+    /// Validate the typed transition and compare the old record inside the
+    /// write, without another Redis read on the ordinary path.
+    pub(super) async fn advance(
+        &self,
+        transaction_id: &str,
+        previous: &SolanaTransactionAttempt,
+        next: &SolanaTransactionAttempt,
+        lock: &TransactionLock,
+    ) -> Result<(), redis::RedisError> {
+        self.write_change(transaction_id, previous, next, lock, false)
+            .await
+    }
+
+    async fn write_change(
+        &self,
+        transaction_id: &str,
+        previous: &SolanaTransactionAttempt,
+        next: &SolanaTransactionAttempt,
+        lock: &TransactionLock,
+        resume: bool,
+    ) -> Result<(), redis::RedisError> {
         self.check_lock_id(transaction_id, lock)?;
-        let attempt_key = self.attempt_key(transaction_id);
-        let json = serde_json::to_string(attempt).map_err(|e| {
-            redis::RedisError::from((redis::ErrorKind::TypeError, "serialization", e.to_string()))
-        })?;
-
-        let result: Result<i32, redis::RedisError> = UPDATE_ATTEMPT_SCRIPT
-            .key(&lock.lock_key)
-            .key(&attempt_key)
-            .arg(&lock.lock_value)
-            .arg(&json)
-            .invoke_async(&mut self.redis.clone())
-            .await;
-
-        match result {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                if e.to_string().contains("lock lost") {
-                    Err(redis::RedisError::from((
-                        redis::ErrorKind::IoError,
-                        "lock lost",
-                        "Lost lock while updating attempt".to_string(),
-                    )))
-                } else {
-                    Err(e)
+        if !previous.permits(next, resume) {
+            return Err(Self::changed());
+        }
+        let key = self.attempt_key(transaction_id);
+        let encode =
+            |a: &SolanaTransactionAttempt| serde_json::to_vec(a).map_err(|_| Self::changed());
+        let mut expected = encode(previous)?;
+        let value = encode(next)?;
+        for pass in 0..2 {
+            let reply: (i32, Option<Vec<u8>>) = UPDATE_ATTEMPT_SCRIPT
+                .key(&lock.lock_key)
+                .key(&key)
+                .arg(&lock.lock_value)
+                .arg(&expected)
+                .arg(&value)
+                .invoke_async(&mut self.redis.clone())
+                .await?;
+            match reply {
+                (1, None) => return Ok(()),
+                // Legacy records may omit defaults or order fields differently.
+                // Retry only a known no-write result with the same typed record,
+                // including its exact counters. Never retry an ambiguous write.
+                (0, Some(raw)) if pass == 0 => {
+                    let stored = std::str::from_utf8(&raw).map_err(|_| Self::changed())?;
+                    if Self::decode_attempt(stored)? != *previous {
+                        return Err(Self::changed());
+                    }
+                    expected = raw;
                 }
+                _ => return Err(Self::changed()),
             }
         }
+        Err(Self::changed())
     }
 
     /// Cleanup belongs to the queue's fenced terminal transaction, never a side effect
@@ -667,11 +718,13 @@ impl SolanaTransactionStorage {
         transaction_id: &str,
         lock: &TransactionLock,
     ) -> Result<bool, redis::RedisError> {
-        let Some(mut attempt) = self.get_attempt(transaction_id, lock).await? else {
+        let Some(attempt) = self.get_attempt(transaction_id, lock).await? else {
             return Ok(false);
         };
-        attempt.reconciliation_checks = 0;
-        self.update_attempt(transaction_id, &attempt, lock).await?;
+        let mut resumed = attempt.clone();
+        resumed.reconciliation_checks = 0;
+        self.write_change(transaction_id, &attempt, &resumed, lock, true)
+            .await?;
         Ok(true)
     }
 
