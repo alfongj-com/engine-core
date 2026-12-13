@@ -3,6 +3,7 @@ import concurrent.futures
 import contextlib
 import hashlib
 import http.client
+import itertools
 import json
 import os
 from pathlib import Path
@@ -98,7 +99,8 @@ class Client:
 
 class Fixture:
     def __init__(self, directory, binaries, families, members, *, solana_bin_dir=None,
-                 window=50, workers=100, block_seconds=1, depth=2, poll_seconds=1, lease_seconds=600):
+                 window=50, workers=100, block_seconds=1, depth=2, poll_seconds=1, lease_seconds=600,
+                 solana_recipients=1):
         self.dir = Path(directory).resolve()
         self.bins = binaries
         self.families = tuple(families)
@@ -107,6 +109,7 @@ class Fixture:
         self.block_seconds, self.depth = block_seconds, depth
         self.poll_seconds, self.lease_seconds = poll_seconds, lease_seconds
         self.solana_bin_dir = solana_bin_dir
+        self.recipient_count = solana_recipients
         self.redis_port = port()
         self.http = Client(port())
         self.evm = Client(port())
@@ -198,11 +201,16 @@ class Fixture:
             self.evm.rpc("anvil_setBalance", [address, hex(EVM_FUNDS)])
 
     def start_solana(self):
-        self.sol_recipient = self.pool_command("generate", "--name", "recipient", "--out",
-                                               self.dir / "recipient.pool.json", "--solana", "1")["solana"][0]
+        self.sol_recipients = self.pool_command("generate", "--name", "recipient", "--out",
+                                                self.dir / "recipient.pool.json", "--solana",
+                                                str(self.recipient_count))["solana"]
+        require(len(set(self.sol_recipients)) == self.recipient_count
+                and not set(self.sol_recipients).intersection(self.public["solana"]),
+                "Duplicate Solana fixture account")
+        self.sol_recipient = self.sol_recipients[0]
         accounts = self.dir / "genesis-accounts"
         accounts.mkdir(mode=0o700)
-        for address in [self.sol_recipient, *self.public["solana"]]:
+        for address in [*self.sol_recipients, *self.public["solana"]]:
             data = {"pubkey": address, "account": {"lamports": SOL_FUNDS, "data": ["", "base64"],
                     "owner": "11111111111111111111111111111111", "executable": False, "rentEpoch": 0, "space": 0}}
             (accounts / f"{address}.json").write_text(json.dumps(data))
@@ -216,7 +224,29 @@ class Fixture:
         # At genesis getHealth can succeed before a finalized bank is available.
         self.wait(lambda: self.sol.rpc("getSlot", [{"commitment": "finalized"}]) > 0,
                   "a finalized local slot")
-        require(self.sol_balance(self.sol_recipient) == SOL_FUNDS, "Incorrect genesis balance")
+        require(not any(self.sol_credits()), "Incorrect genesis balance")
+
+    def sol_destination(self, identifier):
+        """Round robin by scheduled position, independent of payer or client drops."""
+        if len(self.sol_recipients) == 1:
+            return self.sol_recipient
+        prefix, _, position = identifier.partition("-")
+        require(prefix == "solana" and position.isdecimal(), "Expected a scheduled Solana ID")
+        return self.sol_recipients[int(position) % len(self.sol_recipients)]
+
+    def sol_credits(self):
+        """Count recipients in one finalized bank. Never sum staggered RPC reads."""
+        if len(self.sol_recipients) == 1:
+            balances = [self.sol_balance(self.sol_recipient)]
+        else:
+            rows = self.sol.rpc("getMultipleAccounts", [
+                self.sol_recipients, {"commitment": "finalized", "encoding": "base64"}])["value"]
+            require(len(rows) == len(self.sol_recipients) and all(rows), "Missing Solana recipient")
+            balances = [row["lamports"] for row in rows]
+        credits = [balance - SOL_FUNDS for balance in balances]
+        require(all(value >= 0 and value % SOL_AMOUNT == 0 for value in credits),
+                "Unexpected recipient balance delta")
+        return [value // SOL_AMOUNT for value in credits]
 
     def sol_balance(self, address):
         return self.sol.rpc("getBalance", [address, {"commitment": "finalized"}])["value"]
@@ -243,7 +273,7 @@ class Fixture:
             return {"chainId": 31337, "idempotencyKey": identifier,
                     "transaction": {"to": EVM_RECIPIENT, "value": "0x1", "gasLimit": 21000}}
         return {"chainId": "solana:local", "idempotencyKey": identifier,
-                "transfer": {"to": self.sol_recipient, "lamports": SOL_AMOUNT}}
+                "transfer": {"to": self.sol_destination(identifier), "lamports": SOL_AMOUNT}}
 
     def submit(self, family, identifier, *, archived_signer=None):
         code, data = self.http.request(f"{PREFIX}/{family}", self.body(family, identifier), self.auth)
@@ -348,55 +378,62 @@ def check_sol_wire(wire, identifier, signature, wallet, recipient):
             "Solana signed instructions differ from the scheduled transfer")
 
 
-def verify_transfers(fixture, assignments, *, all_statuses=False):
-    """Independently bind every ID to its replay key, signed attempt, receipt and payer debits.
-
-    Run outside the timed window. No successful result can rely on the HTTP count alone.
-    """
-    from collections import Counter, defaultdict
-
+def settlement_rows(fixture, assignments, all_statuses):
+    """Stream a consistent journal snapshot, retaining one intent's attempts at a time."""
     count = len(assignments)
-    require(fixture.counts() == (count, count, count), "Unsettled or unexpected journal records")
     with fixture.read() as db:
+        require(not db.execute("PRAGMA foreign_key_check").fetchone(), "Dangling journal rows")
+        inventory = db.execute("""
+            SELECT COUNT(*), COUNT(DISTINCT replay_key),
+                   COUNT(*) FILTER (WHERE state='terminal'),
+                   (SELECT COUNT(*) FROM terminal_evidence),
+                   (SELECT COUNT(*) FROM projection_pending),
+                   (SELECT halted FROM control)
+            FROM admissions""").fetchone()
+        require(inventory == (count, count, count, count, 0, 0),
+                "Incomplete, halted or inconsistent journal inventory")
         rows = db.execute("""
             SELECT a.id,a.kind,a.replay_key,t.evidence
-            FROM admissions AS a JOIN terminal_evidence AS t USING(id)""").fetchall()
-        attempts = defaultdict(dict)
-        for identifier, replay, body in db.execute("SELECT id,replay_key,payload FROM attempts"):
-            wire = json.loads(body)
-            key = (replay, wire.get("transactionHash", wire.get("signature")))
-            require(key not in attempts[identifier], "Duplicate attempt identity")
-            attempts[identifier][key] = (wire["signedTransaction"] if "transactionHash" in wire
-                                         else wire["attempt"]["signed_transaction"])
-        pending = db.execute("SELECT COUNT(*) FROM projection_pending").fetchone()[0]
-        halted = db.execute("SELECT halted FROM control").fetchone()[0]
-    require(not pending and not halted, "Pending or halted authority")
-    require(len(rows) == len({row[2] for row in rows}) == count and
-            set(assignments) == {row[0] for row in rows} == set(attempts),
-            "Inconsistent terminal identities or duplicate replay ownership")
-    checked = set()
-    work = []
-    for identifier, kind, replay, evidence in rows:
-        wallet = assignments[identifier]
-        proof = json.loads(evidence)
-        require(proof["outcome"] == "success", "Unexpected terminal failure")
-        require(kind in ("eoa", "solana"), "Unexpected admission family")
-        family = "evm" if kind == "eoa" else "solana"
-        require(wallet == expected_member(fixture.funded, family, identifier), "Incorrect signer bucket")
-        identity = proof["transactionHash" if family == "evm" else "signature"]
-        require((replay, identity) in attempts[identifier] and all(key == replay for key, _ in attempts[identifier]),
-                "Winning receipt is not bound to the original replay identity")
-        if family == "solana":
-            require(len(attempts[identifier]) == 1 and replay == f"solana:solana:local:{identity}",
-                    "Solana signature changed")
-        if all_statuses or wallet not in checked:
-            status = fixture.status(identifier)
-            require(status["transactionId"] == identifier and status["signerAddress"] == wallet
-                    and status["state"] == "terminal" and status["outcome"] == "success"
-                    and status.get("transactionHash", status.get("signature")) == identity,
-                    "Status endpoint disagrees with durable settlement")
-            checked.add(wallet)
-        work.append((family, wallet, identity, replay, proof, identifier, attempts[identifier][replay, identity]))
+            FROM admissions AS a JOIN terminal_evidence AS t USING(id) ORDER BY a.id""")
+        checked, previous, seen = set(), None, 0
+        for identifier, kind, replay, evidence in rows:
+            require(identifier in assignments and identifier != previous,
+                    "Duplicate or unexpected terminal identity")
+            previous = identifier
+            seen += 1
+            attempts = {}
+            for key, body in db.execute("SELECT replay_key,payload FROM attempts WHERE id=?", (identifier,)):
+                wire = json.loads(body)
+                identity = (key, wire.get("transactionHash", wire.get("signature")))
+                require(key == replay and identity not in attempts, "Duplicate or conflicting attempt")
+                attempts[identity] = (wire["signedTransaction"] if "transactionHash" in wire
+                                      else wire["attempt"]["signed_transaction"])
+            wallet = assignments[identifier]
+            proof = json.loads(evidence)
+            require(proof["outcome"] == "success", "Unexpected terminal failure")
+            require(kind in ("eoa", "solana"), "Unexpected admission family")
+            family = "evm" if kind == "eoa" else "solana"
+            require(wallet == expected_member(fixture.funded, family, identifier), "Incorrect signer bucket")
+            identity = proof["transactionHash" if family == "evm" else "signature"]
+            require((replay, identity) in attempts,
+                    "Winning receipt is not bound to the original replay identity")
+            if family == "solana":
+                require(len(attempts) == 1 and replay == f"solana:solana:local:{identity}",
+                        "Solana signature changed")
+            if all_statuses or wallet not in checked:
+                status = fixture.status(identifier)
+                require(status["transactionId"] == identifier and status["signerAddress"] == wallet
+                        and status["state"] == "terminal" and status["outcome"] == "success"
+                        and status.get("transactionHash", status.get("signature")) == identity,
+                        "Status endpoint disagrees with durable settlement")
+                checked.add(wallet)
+            yield family, wallet, identity, replay, proof, identifier, attempts[replay, identity]
+        require(seen == count, "Missing terminal evidence")
+
+
+def verify_transfers(fixture, assignments, *, all_statuses=False):
+    """Bind every ID to its replay key, signed attempt, receipt and actual debits after timing."""
+    from collections import Counter, defaultdict
 
     def receipt(item):
         family, wallet, identity, replay, proof, identifier, wire = item
@@ -415,7 +452,7 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
                     and int(result["blockNumber"], 16) == proof["finality"]["blockNumber"],
                     "Invalid EVM receipt, amount, nonce or sender")
             return family, wallet, nonce, 1 + int(result["gasUsed"], 16) * int(result["effectiveGasPrice"], 16)
-        check_sol_wire(wire, identifier, identity, wallet, fixture.sol_recipient)
+        check_sol_wire(wire, identifier, identity, wallet, fixture.sol_destination(identifier))
         result = fixture.sol.rpc("getTransaction", [identity, {
             "commitment": "finalized", "maxSupportedTransactionVersion": 0, "encoding": "base64"}])
         meta = result["meta"]
@@ -425,15 +462,20 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
                 and meta["postBalances"][1] - meta["preBalances"][1] == SOL_AMOUNT
                 and meta["preBalances"][0] - meta["postBalances"][0] == SOL_AMOUNT + meta["fee"],
                 "Finalized Solana transaction differs from the retained attempt or expected debits")
-        return family, wallet, None, SOL_AMOUNT + meta["fee"]
+        return family, wallet, fixture.sol_destination(identifier), SOL_AMOUNT + meta["fee"]
 
-    debits, distribution, nonces = Counter(), Counter(), defaultdict(set)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
-        for family, signer, nonce, cost in pool.map(receipt, work):
-            debits[signer] += cost
-            distribution[signer] += 1
-            if family == "evm":
-                nonces[signer].add(nonce)
+    debits, distribution, credits, nonces = Counter(), Counter(), Counter(), defaultdict(set)
+    # Executor.map otherwise keeps an unbounded queue of futures and signed wires.
+    with contextlib.closing(settlement_rows(fixture, assignments, all_statuses)) as work, \
+            concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        while batch := list(itertools.islice(work, 256)):
+            for family, signer, position, cost in pool.map(receipt, batch):
+                debits[signer] += cost
+                distribution[signer] += 1
+                if family == "evm":
+                    nonces[signer].add(position)
+                else:
+                    credits[position] += 1
     if "evm" in fixture.families:
         for wallet in fixture.public["evm"]:
             require(nonces[wallet] == set(range(distribution[wallet]))
@@ -445,6 +487,6 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
     if "solana" in fixture.families:
         for wallet in fixture.public["solana"]:
             require(fixture.sol_balance(wallet) == (SOL_FUNDS if wallet in fixture.funded["solana"] else 0) - debits[wallet], "Incorrect Solana payer debit")
-        require(fixture.sol_balance(fixture.sol_recipient) - SOL_FUNDS
-                == SOL_AMOUNT * sum(distribution[w] for w in fixture.public["solana"]), "Incorrect SOL settlement total")
+        require(fixture.sol_credits() == [credits[key] for key in fixture.sol_recipients],
+                "Incorrect SOL settlement per recipient")
     return {family: [distribution[w] for w in fixture.public[family]] for family in fixture.families}

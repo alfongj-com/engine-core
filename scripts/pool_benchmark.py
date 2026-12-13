@@ -16,7 +16,7 @@ import threading
 import time
 
 from capacity_campaign import BoundedPool, distribution, open_loop, rate_assessment
-from pool_fixture import (EVM_RECIPIENT, SOL_AMOUNT, SOL_FUNDS, build_binaries,
+from pool_fixture import (EVM_RECIPIENT, build_binaries,
                           local_fixture, preflight, require, verify_transfers)
 
 
@@ -37,16 +37,49 @@ def journal_counts(fixture):
         """, (family + "-*",)).fetchone() for family in fixture.families}
 
 
-def sample(fixture, start, phase):
+class JournalProgress:
+    """Append-only fixture, one byte per offered ID. Never scan old payloads at each tick.
+
+    Each table has a monotone integer rowid for the life of this disposable
+    journal. A replacement wire or repeated witness does not advance the
+    corresponding count a second time. The audit checks full counts separately.
+    """
+    def __init__(self, families, offers):
+        self.cursors = [0, 0, 0]
+        self.seen = {f: bytearray(offers) for f in families}
+        self.counts = {f: [0, 0, 0] for f in families}
+        self.lock = threading.Lock()
+
+    def read(self, fixture):
+        # The final load observation may overlap the sampling thread.
+        with self.lock, fixture.read() as db:
+            for column, table in enumerate(("admissions", "attempts", "terminal_evidence")):
+                bit = 1 << column
+                for rowid, identifier in db.execute(
+                        f"SELECT rowid,id FROM {table} WHERE rowid > ? ORDER BY rowid",
+                        (self.cursors[column],)):
+                    family, _, number = identifier.partition("-")
+                    require(family in self.seen and number.isdecimal(), "Unexpected journal ID")
+                    state = self.seen[family]
+                    index = int(number)
+                    require(index < len(state) and str(index) == number, "Unscheduled journal ID")
+                    if not state[index] & bit:
+                        self.counts[family][column] += 1
+                        state[index] |= bit
+                    self.cursors[column] = rowid
+            return {f: tuple(values) for f, values in self.counts.items()}
+
+
+def sample(fixture, start, phase, observer):
     before = time.monotonic()
-    progress = journal_counts(fixture)
+    progress = observer.read(fixture)
     journal_read = time.monotonic()
     chains = {}
     for family, (admitted, attempted, terminal) in progress.items():
         if family == "evm":
             included = int(fixture.evm.rpc("eth_getBalance", [EVM_RECIPIENT, "latest"]), 16)
         else:
-            included = (fixture.sol_balance(fixture.sol_recipient) - SOL_FUNDS) // SOL_AMOUNT
+            included = sum(fixture.sol_credits())
         chains[family] = {"admitted": admitted, "attempted": attempted,
                           "included": included, "terminal": terminal}
     now = time.monotonic()
@@ -80,6 +113,7 @@ def qualification_failures(report):
 
 def trial(fixture, args, rate):
     rates = dict.fromkeys(fixture.families, rate)
+    observer = JournalProgress(rates, args.seconds * rate)
     assignments = {}
     latency = {f: [] for f in rates}
     lateness = {f: [] for f in rates}
@@ -109,7 +143,7 @@ def trial(fixture, args, rate):
             if finished.wait(max(0, start + second - time.monotonic())):
                 return
             try:
-                samples.append(sample(fixture, start, "load"))
+                samples.append(sample(fixture, start, "load", observer))
             except Exception as exc:
                 sampling_errors.append(type(exc).__name__)
                 return
@@ -119,12 +153,12 @@ def trial(fixture, args, rate):
 
     pool = BoundedPool(64)
     start = time.monotonic()
-    samples.append(sample(fixture, start, "load"))
+    samples.append(sample(fixture, start, "load", observer))
     thread = threading.Thread(target=observe)
     thread.start()
     try:
         open_loop(rates, args.seconds, start, .05, lambda offer: pool.submit(submit, offer), drop)
-        during = sample(fixture, start, "load")
+        during = sample(fixture, start, "load", observer)
     finally:
         finished.set()
         thread.join()
@@ -140,11 +174,11 @@ def trial(fixture, args, rate):
             drained = time.monotonic() <= deadline
             break
         if time.monotonic() >= next_sample:
-            last = sample(fixture, start, "drain")
+            last = sample(fixture, start, "drain", observer)
             samples.append(last)
             next_sample = time.monotonic() + 1
         time.sleep(.2)
-    final = sample(fixture, start, "drain")
+    final = sample(fixture, start, "drain", observer)
     samples.append(final)
     # A mixed trial has one deadline, one client bound and one settlement
     # audit. Neither family may mask missing or unexpected work in the other.
@@ -153,6 +187,8 @@ def trial(fixture, args, rate):
     exact = all(set(final["chains"][f].values()) == {len(latency[f])} for f in rates)
     if drained and exact and not any(errors.values()) and not pool.failures and assignments:
         try:
+            require(journal_counts(fixture) == {f: (len(latency[f]),) * 3 for f in rates},
+                    "Full journal counts differ from completed progress")
             verified = verify_transfers(fixture, assignments)
         except AssertionError as error:
             failure = str(error)
@@ -196,12 +232,16 @@ def arguments():
     parser.add_argument("--depth", type=int, default=2)
     parser.add_argument("--workers", type=int, default=100)
     parser.add_argument("--poll-seconds", type=int, default=1, help="Solana ordinary status interval")
+    parser.add_argument("--solana-recipients", type=int, default=1,
+                        help="pre-funded Solana destinations, round robin independent of payer (1–64)")
     parser.add_argument("--bin-dir", type=Path)
     parser.add_argument("--solana-bin-dir", type=Path)
     parser.add_argument("--require-sustainable", action="store_true",
                         help="also fail if a trial misses the late-window rate or client checks")
     parser.add_argument("--report", type=Path, required=True, help="new JSON output path")
     args = parser.parse_args()
+    if not 1 <= args.solana_recipients <= 64 or (args.chain == "evm" and args.solana_recipients != 1):
+        parser.error("Use 1–64 Solana recipients with --chain solana or both")
     limit = 1000 if args.chain == "both" else 2000
     if not (1 <= args.seconds <= 3600 and 1 <= args.drain_seconds <= 3600
             and 1 <= args.window <= 4096 and 1 <= args.workers <= 1000
@@ -226,7 +266,7 @@ def main():
     if "evm" in families:
         report["chain_settings"].update(block_seconds=args.block_seconds, depth=args.depth, window=args.window)
     if "solana" in families:
-        report["chain_settings"].update(poll_seconds=args.poll_seconds)
+        report["chain_settings"].update(poll_seconds=args.poll_seconds, solana_recipients=args.solana_recipients)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     with args.report.open("x") as output:
         for n in args.members:
@@ -234,7 +274,8 @@ def main():
             print(f"Running {args.chain} with {n} signer(s) at {rate}/s per chain for {args.seconds}s", flush=True)
             with local_fixture(binaries, families, n, solana_bin_dir=args.solana_bin_dir,
                                window=args.window, workers=args.workers, block_seconds=args.block_seconds,
-                               depth=args.depth, poll_seconds=args.poll_seconds) as fixture:
+                               depth=args.depth, poll_seconds=args.poll_seconds,
+                               solana_recipients=args.solana_recipients) as fixture:
                 results = trial(fixture, args, rate)
             report["trials"].extend(results)
             output.seek(0)

@@ -215,6 +215,13 @@ recipient, amount, fees and balances. On Solana it also decodes the signed
 instructions and ID memo independently of the engine. The test checks
 responses, retained assignments and fixture secrets.
 
+The same [settlement audit](../scripts/pool_fixture.py) serves the demo
+and the load driver. It reads a consistent snapshot, checks the winning
+wire for each ID and compares every payer and recipient balance. The load
+driver can rotate through independent Solana recipients. These choices
+change the fixture workload and resource cost of the audit. They leave
+the authority and replay rules in the models unchanged.
+
 The models assume collision-resistant identities, exclusive signers, one
 journal owner, trusted chain evidence and retained durable storage. They
 abstract cryptography, RPC parsing, OS file permissions, SQLite, Redis command

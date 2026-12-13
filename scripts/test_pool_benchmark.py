@@ -11,8 +11,9 @@ from unittest import mock
 
 from local_redis_tests import child_ready
 from capacity_campaign import Offer, rate_assessment
-from pool_benchmark import journal_counts, qualification_failures, trial
-from pool_fixture import Fixture, check_sol_wire, expected_member, preflight
+from pool_benchmark import JournalProgress, journal_counts, qualification_failures, trial
+from pool_fixture import (SOL_AMOUNT, SOL_FUNDS, Fixture, check_sol_wire, expected_member,
+                          preflight, settlement_rows)
 
 
 def report():
@@ -42,6 +43,107 @@ class PoolBenchmark(unittest.TestCase):
                 (raw[:-5], "sol-1", signature, payer, recipient)]:
             with self.assertRaises(AssertionError):
                 check_sol_wire(wire, identifier, signed, source, destination)
+
+    def test_recipient_choice_uses_scheduled_position_and_one_finalized_bank(self):
+        with tempfile.TemporaryDirectory() as directory:
+            f = Fixture(directory, Path(directory), ["solana"], 4, solana_recipients=3)
+            self.addCleanup(f.close)
+            f.sol_recipients = ["a", "b", "c"]
+            self.assertEqual([f.body("solana", f"solana-{i}")["transfer"]["to"]
+                              for i in (0, 2, 3, 100)], ["a", "c", "a", "b"])
+            with self.assertRaises(AssertionError):
+                f.sol_destination("evm-1")
+            accounts = [{"lamports": SOL_FUNDS + k * SOL_AMOUNT} for k in (2, 1, 1)]
+            with mock.patch.object(f.sol, "rpc", return_value={"value": accounts}) as rpc:
+                self.assertEqual(f.sol_credits(), [2, 1, 1])
+                rpc.assert_called_once_with("getMultipleAccounts", [
+                    f.sol_recipients, {"commitment": "finalized", "encoding": "base64"}])
+                for value in [accounts[:-1], [accounts[0], None, accounts[2]],
+                              [*accounts[:2], {"lamports": SOL_FUNDS + 1}],
+                              [*accounts[:2], {"lamports": SOL_FUNDS - SOL_AMOUNT}]]:
+                    rpc.return_value = {"value": value}
+                    with self.assertRaises(AssertionError):
+                        f.sol_credits()
+
+    def test_incremental_sampling_matches_distinct_snapshot_and_skips_rollbacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory, Path(directory), ["evm", "solana"], 2)
+            self.addCleanup(fixture.close)
+            observer = JournalProgress(fixture.families, 2)
+            db = sqlite3.connect(fixture.journal)
+            try:
+                db.executescript("""
+                    PRAGMA journal_mode=WAL;
+                    CREATE TABLE admissions (id TEXT PRIMARY KEY);
+                    CREATE TABLE attempts (sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT);
+                    CREATE TABLE terminal_evidence (sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT);
+                    INSERT INTO admissions VALUES ('evm-1'), ('solana-0');
+                    INSERT INTO attempts(id) VALUES ('evm-1');
+                """)
+                first = journal_counts(fixture)
+                self.assertEqual(observer.read(fixture), first)
+                db.execute("INSERT INTO attempts(id) VALUES ('solana-0')")
+                self.assertEqual(observer.read(fixture), first)
+                db.rollback()
+                db.executescript("""
+                    INSERT INTO attempts(id) VALUES ('evm-1'), ('evm-1'), ('solana-0');
+                    INSERT INTO terminal_evidence(id) VALUES ('solana-0'), ('solana-0');
+                    INSERT INTO admissions VALUES ('evm-0');
+                """)
+                for _ in range(2):
+                    self.assertEqual(observer.read(fixture), journal_counts(fixture))
+                db.executescript("INSERT INTO admissions VALUES ('evm-2');")
+                with self.assertRaises(AssertionError):
+                    observer.read(fixture)
+            finally:
+                db.close()
+
+    def test_streamed_audit_matches_winning_replacement_and_fences_extra_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            f = Fixture(directory, Path(directory), ["evm"], 1)
+            self.addCleanup(f.close)
+            f.funded = {"name": "payments", "evm": ["sender"]}
+            f.status = lambda i: dict(transactionId=i, signerAddress="sender", state="terminal",
+                                      outcome="success", transactionHash="first")
+            db = sqlite3.connect(f.journal)
+            pristine = sqlite3.connect(":memory:")
+            try:
+                pristine.executescript("""
+                    CREATE TABLE admissions (id TEXT PRIMARY KEY, kind TEXT, state TEXT, replay_key TEXT);
+                    CREATE TABLE attempts (id TEXT REFERENCES admissions(id), replay_key TEXT, payload TEXT);
+                    CREATE TABLE terminal_evidence (id TEXT REFERENCES admissions(id), evidence TEXT);
+                    CREATE TABLE projection_pending (checkpoint INTEGER);
+                    CREATE TABLE control (halted INTEGER);
+                    INSERT INTO control VALUES (0);
+                    INSERT INTO admissions VALUES ('evm-0','eoa','terminal','replay');
+                    INSERT INTO attempts VALUES ('evm-0','replay','{"transactionHash":"first","signedTransaction":"wire1"}'),
+                                                ('evm-0','replay','{"transactionHash":"second","signedTransaction":"wire2"}');
+                    INSERT INTO terminal_evidence VALUES ('evm-0','{"outcome":"success","transactionHash":"first"}');
+                """)
+
+                def snapshot():
+                    return list(settlement_rows(f, {"evm-0": "sender"}, True))
+
+                pristine.backup(db)
+                self.assertEqual(snapshot()[0][-1], "wire1")
+                for sql in [
+                    "UPDATE control SET halted=1",
+                    "INSERT INTO projection_pending VALUES (1)",
+                    "UPDATE attempts SET replay_key='wrong' WHERE rowid=2",
+                    "DELETE FROM attempts WHERE rowid=1",
+                    "INSERT INTO attempts SELECT * FROM attempts WHERE rowid=2",
+                    "INSERT INTO terminal_evidence SELECT * FROM terminal_evidence",
+                    "DELETE FROM terminal_evidence",
+                    "INSERT INTO attempts VALUES ('orphan','key','{}')",
+                ]:
+                    db.execute(sql)
+                    db.commit()
+                    with self.assertRaises(AssertionError, msg=sql):
+                        snapshot()
+                    pristine.backup(db)
+            finally:
+                pristine.close()
+                db.close()
 
     def test_all_load_and_custody_gates_are_required(self):
         trial = report()
@@ -165,6 +267,8 @@ class PoolBenchmark(unittest.TestCase):
         for counts, good in [((1, 1), True), ((2, 0), False)]:
             with mock.patch("pool_benchmark.open_loop", offer), \
                     mock.patch("pool_benchmark.sample", return_value=progress(*counts)), \
+                    mock.patch("pool_benchmark.journal_counts", return_value={
+                        "evm": (1, 1, 1), "solana": (1, 1, 1)}), \
                     mock.patch("pool_benchmark.verify_transfers",
                                return_value={"evm": [1], "solana": [1]}) as audit:
                 reports = trial(fixture, args, 1)
