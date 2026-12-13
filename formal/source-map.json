@@ -505,7 +505,7 @@
     },
     {
       "path": "server/src/bin/engine-recovery.rs",
-      "sha256": "6735e363437738bab7e68dd4a482433594920c91020459989575acc05a477e4f",
+      "sha256": "ca19374a1e5d583af829b7370f8b773e47591fa9f63d32273d9b2aba7b4358f0",
       "models": [
         "DisasterRecovery"
       ]
@@ -587,7 +587,7 @@
     },
     {
       "path": "server/src/main.rs",
-      "sha256": "6c83a4e6cbfbe4173831a3ef238b0877ae5bc1db4ceb577ccc5f4c8c02ac0040",
+      "sha256": "6f5aa2052ac62d8cd100834c723d9700796c9bffcec5e2e379e1f7294549bfc5",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
@@ -1168,9 +1168,10 @@
     },
     {
       "path": "server/tests/pool_cli.rs",
-      "sha256": "b387fd6883bf7f37a7fc03a6f54fdcb2876bdd01a80b1e365d7d3623571f6aa7",
+      "sha256": "3f31da5dd53c22f685dc08a036bc63e9adfba54f6247a8449b1bc83deb89c2e9",
       "models": [
-        "PoolAssignment"
+        "PoolAssignment",
+        "DisasterRecovery"
       ]
     },
     {

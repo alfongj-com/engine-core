@@ -18,8 +18,46 @@ use tracing_subscriber::{filter::EnvFilter, layer::SubscriberExt, util::Subscrib
 mod queue_rebuild;
 mod shutdown;
 
+const HELP: &str = "Run one Engine owner from server/ or /app.
+
+  thirdweb-engine                         Start workers and the HTTP API
+  thirdweb-engine --initialize-recovery   Initialize a new journal and empty namespace once
+  thirdweb-engine --reattach-recovery     Verify and reattach an intact restarted Redis
+  thirdweb-engine --recover-redis         Move to a fresh namespace after verified Redis loss
+  thirdweb-engine --rebuild-queues        Restore eligible scheduling from the current journal
+
+Run recovery commands with Engine stopped. Recovery to a fresh namespace
+quarantines uncertain sends. Read docs/operations.md before changing state.
+Use engine-pool --help for signers and engine-recovery --help for offline inspection.";
+
+enum Mode {
+    Serve,
+    Initialize,
+    Reattach,
+    Recover,
+    Rebuild,
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    anyhow::ensure!(
+        args.len() <= 1,
+        "Expected at most one command. Run thirdweb-engine --help"
+    );
+    let mode = match args.next() {
+        None => Mode::Serve,
+        Some(flag) if flag == "--help" || flag == "-h" => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Some(flag) if flag == "--initialize-recovery" => Mode::Initialize,
+        Some(flag) if flag == "--reattach-recovery" => Mode::Reattach,
+        Some(flag) if flag == "--recover-redis" => Mode::Recover,
+        Some(flag) if flag == "--rebuild-queues" => Mode::Rebuild,
+        _ => anyhow::bail!("Unknown command. Run thirdweb-engine --help"),
+    };
+
     let config = config::get_config();
     let subscriber = tracing_subscriber::registry().with(
         EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -35,55 +73,41 @@ async fn main() -> anyhow::Result<()> {
         config::LogFormat::Pretty => subscriber.with(tracing_subscriber::fmt::layer()).init(),
     }
 
-    let arguments: Vec<_> = std::env::args().skip(1).collect();
-    anyhow::ensure!(
-        arguments.len() <= 1,
-        "Expected at most one recovery command"
-    );
-    if arguments
-        .first()
-        .is_some_and(|arg| arg == "--initialize-recovery")
-    {
-        engine_core::recovery::RecoveryJournal::initialize(
-            &config.recovery.journal_path,
-            &config.redis.url,
-            config.queue.execution_namespace.clone(),
-        )
-        .await?;
-        println!("Recovery journal initialized for an empty Redis namespace.");
-        return Ok(());
-    }
-    if arguments
-        .first()
-        .is_some_and(|arg| arg == "--reattach-recovery")
-    {
-        engine_core::recovery::RecoveryJournal::reattach(
-            &config.recovery.journal_path,
-            &config.redis.url,
-            config.queue.execution_namespace.clone(),
-        )
-        .await?;
-        println!("Intact Redis checkpoint reattached; replay bindings retained.");
-        return Ok(());
-    }
-    if arguments
-        .first()
-        .is_some_and(|arg| arg == "--recover-redis")
-    {
-        engine_core::recovery::RecoveryJournal::recover(
-            &config.recovery.journal_path,
-            &config.redis.url,
-            config.queue.execution_namespace.clone(),
-        )
-        .await?;
-        println!("Fresh Redis namespace activated; uncertain broadcasts remain quarantined.");
-        return Ok(());
-    }
-    let rebuild_queues = arguments.as_slice() == ["--rebuild-queues"];
-    anyhow::ensure!(
-        arguments.is_empty() || rebuild_queues,
-        "Unknown command; expected --initialize-recovery, --reattach-recovery, --recover-redis or --rebuild-queues"
-    );
+    let rebuild_queues = match mode {
+        Mode::Serve => false,
+        Mode::Rebuild => true,
+        Mode::Initialize => {
+            engine_core::recovery::RecoveryJournal::initialize(
+                &config.recovery.journal_path,
+                &config.redis.url,
+                config.queue.execution_namespace.clone(),
+            )
+            .await?;
+            println!("Recovery journal initialized for an empty Redis namespace.");
+            return Ok(());
+        }
+        Mode::Reattach => {
+            engine_core::recovery::RecoveryJournal::reattach(
+                &config.recovery.journal_path,
+                &config.redis.url,
+                config.queue.execution_namespace.clone(),
+            )
+            .await?;
+            println!("Intact Redis checkpoint reattached with replay bindings retained.");
+            return Ok(());
+        }
+        Mode::Recover => {
+            engine_core::recovery::RecoveryJournal::recover(
+                &config.recovery.journal_path,
+                &config.redis.url,
+                config.queue.execution_namespace.clone(),
+            )
+            .await?;
+            println!("Fresh Redis namespace activated. Uncertain broadcasts remain quarantined.");
+            return Ok(());
+        }
+    };
+
     // Install the exported collectors before journal, queue, or executor work
     // can start. Timers retain the collector active when they are created.
     let metrics_registry = Arc::new(prometheus::Registry::new());

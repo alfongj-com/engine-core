@@ -114,3 +114,53 @@ fn generate_verify_extend_and_never_overwrite_expose_public_members_only() {
     assert!(result.stdout.is_empty() && !result.status.success());
     assert!(!String::from_utf8_lossy(&result.stderr).contains("secret-must-not-escape"));
 }
+
+#[test]
+fn all_three_help_screens_run_without_configuration_or_side_effects() {
+    let dir = PrivateDir::new();
+    for (binary, expected) in [
+        (
+            env!("CARGO_BIN_EXE_thirdweb-engine"),
+            "--initialize-recovery",
+        ),
+        (env!("CARGO_BIN_EXE_engine-recovery"), "--new-namespace"),
+        (env!("CARGO_BIN_EXE_engine-pool"), "extend"),
+    ] {
+        for option in ["--help", "-h"] {
+            let output = Command::new(binary)
+                .arg(option)
+                .current_dir(&dir.0)
+                .env_clear()
+                .output()
+                .unwrap();
+            assert!(output.status.success() && output.stderr.is_empty());
+            assert!(String::from_utf8(output.stdout).unwrap().contains(expected));
+        }
+    }
+    for (binary, args) in [
+        (
+            env!("CARGO_BIN_EXE_thirdweb-engine"),
+            &["--initialize-recovery", "--help"][..],
+        ),
+        (env!("CARGO_BIN_EXE_thirdweb-engine"), &["--unknown"]),
+        (
+            env!("CARGO_BIN_EXE_engine-recovery"),
+            &["init", "--path", "--help"],
+        ),
+        (
+            env!("CARGO_BIN_EXE_engine-recovery"),
+            &["--help", "--path", "unused"],
+        ),
+    ] {
+        let result = Command::new(binary)
+            .args(args)
+            .current_dir(&dir.0)
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("panicked"));
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}

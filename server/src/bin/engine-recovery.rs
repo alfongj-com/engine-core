@@ -2,6 +2,24 @@
 use engine_core::recovery::RecoveryJournal;
 use std::{collections::BTreeMap, path::PathBuf};
 
+const HELP: &str = "Inspect or maintain an Engine recovery journal offline.
+
+  engine-recovery status     --path JOURNAL
+  engine-recovery export     --path JOURNAL --out NEW_PRIVATE_JSON
+  engine-recovery compact    --path JOURNAL --out NEW_PRIVATE_BACKUP
+  engine-recovery quarantine --path JOURNAL
+
+The following operations also read REDIS_URL from the environment.
+
+  engine-recovery init     --path JOURNAL [--namespace NAME]
+  engine-recovery reattach --path JOURNAL [--namespace NAME]
+  engine-recovery recover  --path JOURNAL --new-namespace NAME
+
+Use init only once for a new deployment. Stop Engine before maintenance.
+Exports and backups contain sensitive data. Quarantine durably halts execution.
+Reattach requires an intact Redis checkpoint. Recovery to a fresh namespace
+quarantines uncertain sends. See docs/operations.md for prerequisites.";
+
 #[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
@@ -11,7 +29,11 @@ async fn main() {
 }
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let command=args.next().ok_or("Usage: engine-recovery <init|status|export|compact|quarantine|recover|reattach> --path PRIVATE_LEDGER [--namespace NS | --new-namespace NS] [--out PRIVATE_EXPORT]")?;
+    let command = args.next().ok_or(HELP)?;
+    if matches!(command.as_str(), "-h" | "--help") && args.len() == 0 {
+        println!("{HELP}");
+        return Ok(());
+    }
     let mut flags = BTreeMap::new();
     while let Some(flag) = args.next() {
         if !matches!(
@@ -21,7 +43,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("Unknown or duplicate option".into());
         }
-        flags.insert(flag, args.next().ok_or("Option requires a value")?);
+        let value = args
+            .next()
+            .filter(|v| !v.is_empty() && !v.starts_with("--"))
+            .ok_or("Option requires a value")?;
+        flags.insert(flag, value);
     }
     let path = PathBuf::from(flags.remove("--path").ok_or("--path is required")?);
     let namespace = flags.remove("--namespace");
