@@ -713,13 +713,13 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
             current_optimistic_tx_count,
         ): (
             Vec<SubmittedTransactionStringWithNonce>,
-            Vec<String>,
+            Vec<(String, String)>,
             Option<u64>,
             Vec<(u64, u64)>,
             Option<u64>,
         ) = twmq::redis::pipe()
             .zrange_withscores(self.keys.submitted_transactions_zset_name(), -1, -1)
-            .hvals(self.keys.borrowed_transactions_hashmap_name())
+            .hgetall(self.keys.borrowed_transactions_hashmap_name())
             .get(self.keys.last_transaction_count_key_name())
             .zrange_withscores(self.keys.recycled_nonces_zset_name(), 0, -1)
             .get(self.keys.optimistic_transaction_count_key_name())
@@ -728,8 +728,8 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
 
         let mut occupied = std::collections::HashSet::new();
         let mut highest = highest_submitted.first().map(|tx| tx.1);
-        for value in borrowed {
-            let tx = serde_json::from_str::<crate::eoa::store::BorrowedTransactionData>(&value)?;
+        for (id, value) in borrowed {
+            let tx = super::BorrowedTransactionData::from_field(id, &value)?;
             let nonce = alloy::consensus::Transaction::nonce(&tx.signed_transaction);
             highest = highest.max(Some(nonce));
             if !recycled_nonces.is_empty() {

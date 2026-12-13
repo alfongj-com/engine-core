@@ -200,13 +200,9 @@ impl EoaExecutorStoreKeys {
         }
     }
 
-    /// Name of the hashmap that maps `transaction_id` -> `BorrowedTransactionData`
-    ///
-    /// This is used for crash recovery. Before submitting a transaction, we atomically move from pending to this borrowed hashmap.
-    ///
-    /// On worker recovery, if any borrowed transactions are found, we rebroadcast them and move back to pending or submitted
-    ///
-    /// If there's no crash, happy path moves borrowed transactions back to pending or submitted
+    /// Maps each transaction ID to its signed reservation. Move a pending
+    /// request here atomically before dispatch. An uncertain response retains
+    /// the reservation until a later retry or receipt permits reconciliation.
     pub fn borrowed_transactions_hashmap_name(&self) -> String {
         match &self.namespace {
             Some(ns) => format!(
@@ -355,6 +351,21 @@ pub struct BorrowedTransactionData {
     pub queued_at: u64,
     pub hash: String,
     pub borrowed_at: u64,
+}
+
+impl BorrowedTransactionData {
+    /// HVALS loses the authoritative ID. A foreign field must not restore a
+    /// different request or influence which reserved nonce can be reclaimed.
+    fn from_field(id: String, value: &str) -> Result<Self, TransactionStoreError> {
+        let row: Self = serde_json::from_str(value)?;
+        if row.transaction_id != id
+            || row.hash.parse::<alloy::primitives::B256>().ok().as_ref()
+                != Some(row.signed_transaction.hash())
+        {
+            return Err(TransactionStoreError::TransactionConflict { transaction_id: id });
+        }
+        Ok(row)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -535,15 +546,11 @@ impl EoaExecutorStore {
         let borrowed_key = self.borrowed_transactions_hashmap_name();
         let mut conn = self.redis.clone();
 
-        let borrowed_values: Vec<String> = conn.hvals(&borrowed_key).await?;
-        let mut result = Vec::with_capacity(borrowed_values.len());
-
-        for transaction_json in borrowed_values {
-            let borrowed_data: BorrowedTransactionData = serde_json::from_str(&transaction_json)?;
-            result.push(borrowed_data);
-        }
-
-        Ok(result)
+        let fields: Vec<(String, String)> = conn.hgetall(&borrowed_key).await?;
+        fields
+            .into_iter()
+            .map(|(id, value)| BorrowedTransactionData::from_field(id, &value))
+            .collect()
     }
 
     /// Get all hashes below a certain nonce from submitted transactions
@@ -722,13 +729,8 @@ impl EoaExecutorStore {
             .await
     }
 
-    /// Given a list of (transaction_id, queued_at) tuples, fetch each transaction's
-    /// `user_request` via a pipelined HGET, deserialize into `PendingTransaction`,
-    /// and ZREM any entries whose transaction data has gone missing.
-    ///
-    /// Shared by the various `peek_pending_transactions*` methods to centralize
-    /// hydration, deserialization error handling, and cleanup of orphaned zset
-    /// entries.
+    /// Keep every member if any request is missing or belongs to another
+    /// wallet. A concurrent repair cannot be undone by a stale reader.
     async fn hydrate_pending_transactions(
         &self,
         conn: &mut ConnectionManager,
@@ -745,37 +747,18 @@ impl EoaExecutorStore {
         }
         let user_requests: Vec<Option<String>> = pipe.query_async(conn).await?;
 
-        let mut pending_transactions: Vec<PendingTransaction> =
-            Vec::with_capacity(transaction_ids.len());
-        let mut deletion_pipe = twmq::redis::pipe();
-
-        for ((transaction_id, queued_at), user_request) in
-            transaction_ids.into_iter().zip(user_requests)
-        {
-            match user_request {
-                Some(user_request) => {
-                    let user_request_parsed = serde_json::from_str(&user_request)?;
-                    pending_transactions.push(PendingTransaction {
-                        transaction_id,
-                        queued_at,
-                        user_request: user_request_parsed,
-                    });
-                }
-                None => {
-                    tracing::warn!(
-                        "Transaction {} data was missing, deleting transaction from redis",
-                        transaction_id
-                    );
-                    deletion_pipe.zrem(self.keys.pending_transactions_zset_name(), transaction_id);
-                }
-            }
-        }
-
-        if !deletion_pipe.is_empty() {
-            deletion_pipe.query_async::<()>(conn).await?;
-        }
-
-        Ok(pending_transactions)
+        transaction_ids
+            .into_iter()
+            .zip(user_requests)
+            .map(|((transaction_id, queued_at), raw)| {
+                let user_request = self.required_request(&transaction_id, raw.as_deref())?;
+                Ok(PendingTransaction {
+                    transaction_id,
+                    queued_at,
+                    user_request,
+                })
+            })
+            .collect()
     }
 
     /// Peek at pending transactions with pagination support
@@ -929,14 +912,10 @@ impl EoaExecutorStore {
             return Ok(None);
         }
 
-        // Extract user_request from the hash data
-        let user_request_json = hash_data.get("user_request").ok_or_else(|| {
-            TransactionStoreError::TransactionNotFound {
-                transaction_id: transaction_id.to_string(),
-            }
-        })?;
-
-        let user_request: EoaTransactionRequest = serde_json::from_str(user_request_json)?;
+        let user_request = self.required_request(
+            transaction_id,
+            hash_data.get("user_request").map(String::as_str),
+        )?;
 
         // Extract receipt if present
         let receipt = hash_data
@@ -994,7 +973,7 @@ impl EoaExecutorStore {
             return Ok(None);
         };
 
-        let user_request: EoaTransactionRequest = serde_json::from_str(&user_request_json)?;
+        let user_request = self.required_request(transaction_id, Some(&user_request_json))?;
         let created_at = created_at_str.parse::<u64>().map_err(|_| {
             TransactionStoreError::TransactionNotFound {
                 transaction_id: transaction_id.to_string(),

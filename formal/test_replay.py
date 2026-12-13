@@ -11,6 +11,24 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_hydration_validates_both_slots_and_all_request_fields(self):
+        rows = json.loads((replay.HERE / "hydration-observations.json").read_text())
+        self.assertEqual(136, replay.check_hydration(rows + rows))
+        expected = []
+        for kind in ("borrowed", "pending", "submitted"):
+            modes = {"ok", "chain", "id", "malformed", "missing", "wallet"}
+            if kind == "borrowed":
+                modes.update(("field", "hash"))
+            for a, b in product(sorted(modes), repeat=2):
+                valid = a == b == "ok"
+                expected.append([kind, a, b, "ready" if valid else "blocked", 2 if valid else 0])
+        self.assertEqual(expected, rows)
+        with self.assertRaises(RuntimeError):
+            replay.check_hydration(rows[:-1])
+        rows[rows.index(["borrowed", "id", "ok", "blocked", 0])][-1] = 1
+        with self.assertRaises(RuntimeError):
+            replay.check_hydration(rows)
+
     def test_rotation_covers_all_stopped_histories_and_rosters(self):
         rows = json.loads((replay.HERE / "rotation-observations.json").read_text())
         self.assertEqual(225, replay.check_rotation(rows + rows))

@@ -2124,6 +2124,78 @@
     "kind": "witness"
   },
   {
+    "module": "EoaHydration",
+    "config": "EoaHydration.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_delete.cfg",
+    "expected": "invariant:ReadOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_partial.cfg",
+    "expected": "invariant:NoPartial",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_id.cfg",
+    "expected": "invariant:ExactScope",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_wallet.cfg",
+    "expected": "invariant:ExactScope",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_chain.cfg",
+    "expected": "invariant:ExactScope",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_missing.cfg",
+    "expected": "invariant:ExactScope",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_malformed.cfg",
+    "expected": "invariant:ExactScope",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_field.cfg",
+    "expected": "invariant:ExactScope",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_hash.cfg",
+    "expected": "invariant:ExactScope",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_retry.cfg",
+    "expected": "invariant:NoRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaHydration",
+    "config": "EoaHydration_mixed.cfg",
+    "expected": "invariant:NoMixed",
+    "kind": "witness"
+  },
+  {
     "module": "DepthPoll",
     "config": "DepthPoll.cfg",
     "expected": "pass",

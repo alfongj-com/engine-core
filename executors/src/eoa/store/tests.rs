@@ -13,6 +13,9 @@ use std::{
 use thirdweb_core::auth::ThirdwebAuth;
 use twmq::redis::{Client, aio::ConnectionManager};
 
+#[path = "hydration_observations.rs"]
+mod hydration_observations;
+
 struct Fixture {
     client: Client,
     shared: ConnectionManager,

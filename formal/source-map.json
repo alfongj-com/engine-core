@@ -162,20 +162,23 @@
     },
     {
       "path": "executors/src/eoa/store/hydrate.rs",
-      "sha256": "f9c2cc8aa38a5464f2743111bfdf53fd675a1f9c95e7227273e7a5e9c513677b",
+      "sha256": "f85a1fd9deadd0dea1caa45f2722558598fd808bd2f806960507710434b17514",
       "models": [
-        "EoaRecovery"
+        "EoaRecovery",
+        "EoaHydration"
       ]
     },
     {
       "path": "executors/src/eoa/store/mod.rs",
-      "sha256": "0d717c94eb520d3246f7cf01f39b76b6b7dab1adce98a13dce3da037d452db6a",
+      "sha256": "c5a2baafe1084c70f9e2caa5b23c884b2c7b014cc428e622441b5807ee03ac6f",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
         "NonceAllocator",
-        "EoaWake"
+        "EoaWake",
+        "EoaHydration",
+        "EoaDispatch"
       ]
     },
     {
@@ -189,23 +192,25 @@
     },
     {
       "path": "executors/src/eoa/store/submitted.rs",
-      "sha256": "06a6ae86bc79320ff1b6bf24e6cb8f27ebc1db1dd535288541876706dc8bfab1",
+      "sha256": "6034b51ec7ecf68ea5fddf5d200b3fbf536a0d250bbc886847e3ab9e57a8344f",
       "models": [
         "EoaRecovery",
         "Finality",
-        "NonceAllocator"
+        "NonceAllocator",
+        "EoaHydration"
       ]
     },
     {
       "path": "executors/src/eoa/store/tests.rs",
-      "sha256": "edf2610cfbfbc2ed5d5c84f41d4db0dbe6d20548ca68c897c9c87caeff6fcd31",
+      "sha256": "adad498327709ff8592130ba09e25305bc887400fc8c6818e1b4a728538e0a44",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
         "NonceAllocator",
         "EoaWake",
-        "EoaClaim"
+        "EoaClaim",
+        "EoaHydration"
       ]
     },
     {
@@ -1600,6 +1605,13 @@
         "PoolRotation",
         "PoolStatus",
         "SqlDispatch"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/store/hydration_observations.rs",
+      "sha256": "15924241f6adf371445268dab03de758cd12ef54d6797e3f68dc097355e755fe",
+      "models": [
+        "EoaHydration"
       ]
     }
   ],

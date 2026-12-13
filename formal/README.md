@@ -46,6 +46,7 @@ and local chains.
 | Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake model and Redis tests](group-commit.md#eoawake) |
 | Queue ownership | Stale leases cannot commit. [Single-queue retries](queue.md#single-queue-retries) invalidate competing watches. Aborted EXEC, exclusive sessions, ID reuse and cancellation are checked. | [Queue model and Redis regressions](queue.md) |
 | Delayed retries | Whole and fractional scores share a clock. Eligible polls respect cancellation and the deadline. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
+| EVM request reads | Missing or inconsistent data leaves reservations in place. All 136 observed pairs run through real Redis. | [EoaHydration](eoa.md#eoahydration) |
 | EVM batch reservations | Ownership, pending membership and nonce availability are checked together. Retries preserve existing reservations. | [EoaClaim and 384 Redis inputs](eoa.md#eoaclaim) |
 | ERC-4337 send | A build failure can close only an unsigned request. A stale worker cannot override a recorded attempt or replace a retained rejection. | [UserOpSend and process tests](user-operations.md) |
 | ERC-4337 receipts | A lost send response or accepted replacement cannot change the winning hash or turn a revert into success. | [UserOpReceipt and the Rust event check](user-operations.md#useropreceipt) |

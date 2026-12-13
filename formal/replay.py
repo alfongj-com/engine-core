@@ -42,6 +42,11 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/PoolRotationObservations.tla", "formal/rotation-observations.json",
           "core/src/recovery/rotation_observations.rs", "core/src/pools/file.rs",
           "core/src/recovery/activity.rs",
+          "formal/tla/EoaHydration.tla", "formal/tla/EoaHydration.cfg",
+          "formal/EoaHydrationObservations.tla", "formal/hydration-observations.json",
+          "executors/src/eoa/store/hydration_observations.rs", "executors/src/eoa/store/tests.rs",
+          "executors/src/eoa/store/hydrate.rs", "executors/src/eoa/store/mod.rs",
+          "executors/src/eoa/store/submitted.rs",
           "scripts/local_redis_tests.py", "formal/source-map.json", "Cargo.lock")
 
 
@@ -114,6 +119,26 @@ DEPTH_POLL_STATES = 98
 
 def check_depth(rows):
     return check_projection(rows, "DepthPoll", "depth-observations.json", 73)
+
+
+HYDRATION_STATES = 278
+
+
+def check_hydration(rows):
+    return check_projection(rows, "EoaHydration", "hydration-observations.json", 136)
+
+
+def replay_hydration(directory, binary):
+    rows = observe(directory, "EoaHydration", "EoaHydrationObservations", HYDRATION_STATES)
+    count = check_hydration(rows)
+    os.environ["ENGINE_TLC_HYDRATION"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "engine-executors", "--lib",
+         "eoa::store::atomic::tests::hydration_observations::projected_reads", "--", "--exact", "--ignored"]
+    ])
+    if (directory / "hydrations").read_text() != f"{count} 269":
+        raise RuntimeError("Rust did not confirm every EOA request read and repair")
+    return count
 
 
 ROTATION_STATES = 37_062
@@ -302,6 +327,8 @@ def main():
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     with tempfile.TemporaryDirectory(prefix="engine-conformance-") as tmp:
         directory = Path(tmp)
+        hydrated = replay_hydration(directory, binary)
+        print(f"{hydrated} EOA request observations and all repaired reads matched Redis", flush=True)
         restarts = replay_rotation(directory, binary)
         print(f"{restarts} restart decisions matched for each family", flush=True)
         replies = replay_pool_status(directory, binary)
@@ -338,6 +365,8 @@ def main():
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
                   checkpoints=fences,
+                  hydration={"model": "EoaHydration", "states": HYDRATION_STATES,
+                             "observations": hydrated, "executions": 269},
                   rotation={"model": "PoolRotation", "states": ROTATION_STATES,
                             "observations": restarts, "executions": restarts * 2},
                   pool_status={"model": "PoolStatus", "states": POOL_STATUS_STATES, "observations": replies},

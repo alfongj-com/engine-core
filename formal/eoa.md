@@ -32,6 +32,33 @@ types and retained writes. Queue ownership and WATCH connection isolation
 are explored separately in [QueueLease](queue.md). This is a manually reviewed
 mapping, **not an automatically proved refinement of Rust or Redis**.
 
+## EoaHydration
+
+Pending, borrowed and submitted entries identify a request by ID. The full
+request lives under a separate key shared across wallets in the namespace.
+[Reading it](../executors/src/eoa/store/hydrate.rs) must validate the ID,
+chain and sender. A borrowed entry also needs the right Redis field name and
+a cached hash matching its signed transaction. Even [nonce cleanup](../executors/src/eoa/store/submitted.rs)
+checks this binding before using a reservation. Later authorization still
+checks the payload, signature, actual wire digest and journal ownership.
+
+[EoaHydration](tla/EoaHydration.tla) covers pairs of ordinary entries in each
+queue. Either request can be exact, missing, malformed, or carry a different
+ID, wallet or chain. Borrowed entries can also have a conflicting field or
+hash. Only a completely valid pair can pass. Failure preserves membership
+and exposes no partial result. An external repair can restore the original
+evidence and allow a retry. Faults include deleting missing entries,
+accepting each mismatch and returning half the pair.
+
+The [observer](EoaHydrationObservations.tla) captures all 136 input pairs.
+[Replay](replay.py) checks the table and runs [the production readers on real
+Redis](../executors/src/eoa/store/hydration_observations.rs). It compares key
+dumps before and after each read. The three valid pairs must pass. All 133
+refusals must then recover after the fixture restores the exact evidence,
+for 269 reads in total. The model treats the read results as inputs and
+assumes valid queue encodings, apart from the listed faults. It does not
+grant send authority, implement online repair or cover synthetic NOOPs.
+
 ## EoaClaim
 
 After preparation the worker checks its owner token, pending membership,
