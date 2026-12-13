@@ -20,8 +20,12 @@ Until upstream releases compatible fixes, pin these small compatibility forks:
 
 The Alloy fixes require no local cryptographic arithmetic, advisory exceptions
 or version disguises.
-Solana uses the same modular host-side types directly; the broad SDK's unused
-on-chain secp256k1 recovery no longer enters the dependency graph.
+Solana uses modular host-side types. The worker takes transaction status
+types directly from the RPC client's type crate. This keeps the validator
+account decoder, unrelated SPL proof generators and the interactive progress
+display out of the engine. KMS receives an explicit credential provider and
+region, so the build also omits interactive SSO and external credential
+process support. The SDK still uses Tokio and its default HTTPS transport.
 
 Full commit pins protect source identity, not hosting availability. Production
 builds must retain their verified dependency sources in a mirror or vendor
@@ -42,9 +46,10 @@ Validate published wire vectors, low-S recovery, hash boundaries, full functiona
 suites and cross-binary crash/replay before changing these pins.
 
 Replace both forks once maintained upstream releases pass those checks and
-`cargo audit` reports no vulnerabilities/unsoundness. Unmaintained
-bincode (two versions), derivative, paste and pin-utils still produce warnings;
-this decision does not certify those packages or every optional Alloy feature.
+`cargo audit` reports no vulnerabilities or unsoundness. The lockfile uses
+`ecdsa` 0.17.1 and `pin-project-lite` 0.2.19 to replace withdrawn releases.
+The dependency audit still flags bincode (two versions), chrono, derivative,
+paste and pin-utils as unmaintained.
 
 ## Temporary Solana audit exception
 
