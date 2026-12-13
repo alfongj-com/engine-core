@@ -226,7 +226,8 @@ static RESTORE_JOB_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyL
         local reusable=ARGV[4]=='1'
         local reuse=reusable and finished and not active and not delayed and #pending==0
             and not deduped
-        -- Queue::push leaves completion history from the preceding generation.
+        -- A push can retain result/list history from the preceding generation.
+        -- Older producers could also retain finished_at on a live job.
         -- Surviving scheduling/dedup identifies current EOA work; keep its counters.
         if finished and not reusable then return -3 end
         if (#pending>0 and delayed) or (active and (#pending>0 or delayed)) then return -3 end
@@ -574,7 +575,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
     async fn reused_eoa_worker_keeps_current_generation_despite_retained_completion_history() {
-        for scheduling in ["pending", "delayed", "expired-active", "dedup-only"] {
+        let states = ["pending", "delayed", "expired-active", "dedup-only"];
+        for (scheduling, legacy) in states
+            .into_iter()
+            .flat_map(|state| [(state, false), (state, true)])
+        {
             let q = fixture(true).await;
             let mut redis = q.redis.clone();
             let id = "reused-worker";
@@ -588,12 +593,21 @@ mod tests {
                 .hset(q.job_result_hash_name(), id, "old-result")
                 .await
                 .unwrap();
-            // Exercise the real push path: it starts new work with the same ID
-            // while leaving the old completion fields/list entry in Redis.
+            // Modern push clears the old timestamp. The success list and
+            // result are history and can still reference the reused ID.
             let pushed = q
                 .push(JobOptions::new(data.clone()).with_id(id))
                 .await
                 .unwrap();
+            assert_eq!(q.get_job(id).await.unwrap().unwrap().finished_at, None);
+            if legacy {
+                // Older producers also retained finished_at. Repair must
+                // preserve the live generation in either layout.
+                let _: () = redis
+                    .hset(q.job_meta_hash_name(id), "finished_at", 1)
+                    .await
+                    .unwrap();
+            }
             let _: () = redis
                 .hset(q.job_meta_hash_name(id), "attempts", 17)
                 .await
@@ -639,10 +653,10 @@ mod tests {
             );
             assert_eq!(
                 redis
-                    .hget::<_, _, u64>(q.job_meta_hash_name(id), "finished_at")
+                    .hget::<_, _, Option<u64>>(q.job_meta_hash_name(id), "finished_at")
                     .await
                     .unwrap(),
-                1
+                legacy.then_some(1)
             );
             assert_eq!(
                 redis
