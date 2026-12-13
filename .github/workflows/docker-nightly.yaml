@@ -5,6 +5,11 @@ on:
     paths:
       - server/Dockerfile
       - compose.yaml
+      - compose.demo.yaml
+      - scripts/local_pool.py
+      - scripts/pool_fixture.py
+      - scripts/local_redis_tests.py
+      - scripts/local_solana_recovery.py
       - .dockerignore
       - server/src/bin/engine-pool.rs
       - server/src/bin/engine-recovery.rs
@@ -93,6 +98,21 @@ jobs:
         run: |
           docker tag "$IMAGE" engine-core:local
           bash .github/scripts/compose-smoke.sh
+
+      - name: Build disposable demo using the same cached Engine
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # @6.18.0
+        with:
+          context: .
+          file: ./server/Dockerfile
+          platforms: ${{ matrix.platform }}
+          target: demo
+          load: true
+          tags: engine-ci-demo:latest
+
+      - name: Verify the network-isolated EVM demo
+        if: github.event_name == 'pull_request'
+        run: docker compose -p engine-ci -f compose.demo.yaml run --rm --pull never demo
 
       - name: Export digest
         if: github.event_name != 'pull_request'

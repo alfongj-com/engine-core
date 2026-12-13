@@ -50,3 +50,34 @@ USER appuser
 ENV APP_ENVIRONMENT=production
 EXPOSE 3069
 ENTRYPOINT ["/app/thirdweb-engine"]
+
+# Disposable demo only. BuildKit skips this stage for a server build.
+FROM runtime AS demo
+USER root
+ARG TARGETARCH
+COPY --from=redis:7.4.2-bookworm /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/
+RUN apt-get update && apt-get install -y --no-install-recommends curl python3 \
+    && rm -rf /var/lib/apt/lists/*
+# Verify the platform-specific Foundry package before extracting its sole tool.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+        amd64) sum=f979928726c46b17c2aebd0e514670604cb63a7619b79a471fd4f306d2efdfe56b2b43bf00db8d49511a86a3612879605fb191279f77f37a1f361c644562184e ;; \
+        arm64) sum=ca41c998538674147cfbdb2638a066f596430820a42d072d88738075d2ef998c7d98f7810cc7eaea33f9d61298b0ee4c1bc0a53cb4a559ef89a625cf8e85e005 ;; \
+        *) echo "The demo supports Linux amd64 and arm64" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --silent --show-error --retry 3 \
+        "https://registry.npmjs.org/@foundry-rs/anvil-linux-$TARGETARCH/-/anvil-linux-$TARGETARCH-1.7.1.tgz" \
+        --output /tmp/anvil.tgz; \
+    echo "$sum  /tmp/anvil.tgz" | sha512sum -c -; \
+    tar -xOzf /tmp/anvil.tgz package/bin/anvil > /usr/local/bin/anvil; \
+    chmod 0755 /usr/local/bin/anvil; \
+    rm /tmp/anvil.tgz; \
+    mkdir /app/server; \
+    ln -s ../configuration /app/server/configuration
+COPY scripts/local_pool.py scripts/pool_fixture.py scripts/local_redis_tests.py scripts/local_solana_recovery.py /app/scripts/
+USER appuser
+RUN redis-server --version && redis-cli --version && anvil --version && python3 -B scripts/local_pool.py --help
+ENTRYPOINT ["python3", "-B", "-u", "/app/scripts/local_pool.py", "--bin-dir", "/app"]
+
+# Production images contain only the runtime stage.
+FROM runtime AS production

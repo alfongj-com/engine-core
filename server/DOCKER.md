@@ -7,7 +7,10 @@ separate provisioning command runs without a network. Only the API port is
 published, on host loopback.
 
 You need Docker with Compose, OpenSSL, curl 7.71+ and your own RPC endpoints. For a
-disposable chain with automatic test funding, use the [local demo](../LOCAL_TESTING.md).
+disposable chain with automatic test funding, use the
+[isolated Compose demo](../LOCAL_TESTING.md#fastest-end-to-end-check).
+The demo image includes Anvil, Redis and Python. This deployment uses the
+production image and its own Redis service.
 Run the commands below from the repository root. Keep the same Compose
 project name and storage on every restart. Changing the project name
 selects different volumes.

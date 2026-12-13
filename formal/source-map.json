@@ -1212,7 +1212,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "82ebe099f874e53e8a15155f268deee634ea74c5d8a5ade5704a1cf62664f4df",
+      "sha256": "ec529d68f1e3869b79200d88316a8da8e1fbd941a0bf537481566e481808a390",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1230,7 +1230,7 @@
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "30cac15bf791eeb4ce885792026cc1c569ed8f38c8effe8139d9eda673bebe42",
+      "sha256": "252dbf403864ff5f976c42d0cc2d11b54bbb6dde799b6771d2a75b181cb46207",
       "models": [
         "PoolAssignment",
         "PooledExecution",

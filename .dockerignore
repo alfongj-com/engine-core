@@ -1,7 +1,11 @@
 .gitignore
 README.md
 .github/
-scripts/
+scripts/*
+!scripts/local_pool.py
+!scripts/pool_fixture.py
+!scripts/local_redis_tests.py
+!scripts/local_solana_recovery.py
 target/
 .git/
 .env

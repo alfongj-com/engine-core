@@ -15,7 +15,6 @@ import threading
 import time
 import uuid
 
-from capacity_campaign import SOLANA_LEDGER_SHRED_LIMIT
 from local_redis_tests import child_ready
 from local_solana_recovery import ROOT, port, stop
 
@@ -204,6 +203,9 @@ class Fixture:
             self.evm.rpc("anvil_setBalance", [address, hex(EVM_FUNDS)])
 
     def start_solana(self):
+        # Keep the EVM demo independent of the Solana load-test stack.
+        from capacity_campaign import SOLANA_LEDGER_SHRED_LIMIT
+
         self.sol_recipients = self.pool_command("generate", "--name", "recipient", "--out",
                                                 self.dir / "recipient.pool.json", "--solana",
                                                 str(self.recipient_count))["solana"]

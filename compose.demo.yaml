@@ -1,0 +1,15 @@
+# No host directories, exposed ports, permanent keys or external RPC.
+services:
+  demo:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      target: demo
+    init: true
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=256m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

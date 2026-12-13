@@ -22,8 +22,16 @@ def rejection_checks(f):
     code, schema = f.http.request("/api.json")
     require(code == 200, "Missing OpenAPI document")
     for path in ["/v1/pools", "/v1/pools/{pool}/evm", "/v1/pools/{pool}/solana",
-                 "/v1/pools/{pool}/transactions/{id}"]:
+                 "/v1/pools/{pool}/transactions/{id}",
+                 "/v1/pools/{pool}/transactions/{id}/reconcile-solana"]:
         require(path in schema["paths"], f"Undocumented pool route {path}")
+    definitions = schema["components"]["schemas"]
+    roster = definitions["PoolAddresses"]
+    require(set(roster["properties"]) == {"name", "evm", "solana", "draining"}
+            and set(roster["required"]) == {"name", "evm", "solana"}, "Unexpected public roster type")
+    probe = definitions["CheckSolanaReceipt"]
+    require(probe["additionalProperties"] is False and list(probe["properties"]) == ["signature"]
+            and probe["required"] == ["signature"], "Unexpected receipt request type")
     for path in ["/v1/pools", f"{PREFIX}/transactions/unknown"]:
         require(f.http.request(path)[0] in (400, 401, 403), "Unauthenticated pool read")
     require(f.http.request(f"{PREFIX}/transactions/unknown", headers=f.auth)[0] == 404, "Unknown ID")
