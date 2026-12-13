@@ -10,8 +10,8 @@ import unittest
 from unittest import mock
 
 from local_redis_tests import child_ready
-from capacity_campaign import rate_assessment
-from pool_benchmark import qualification_failures
+from capacity_campaign import Offer, rate_assessment
+from pool_benchmark import journal_counts, qualification_failures, trial
 from pool_fixture import Fixture, check_sol_wire, expected_member, preflight
 
 
@@ -128,6 +128,52 @@ class PoolBenchmark(unittest.TestCase):
                 self.assertEqual(fixture.progress(), fixture.counts())
             finally:
                 db.close()
+
+    def test_mixed_progress_separates_prefixes_and_counts_distinct_replay_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory, Path(directory), ["evm", "solana"], 2)
+            self.addCleanup(fixture.close)
+            with sqlite3.connect(fixture.journal) as db:
+                db.executescript("""
+                    CREATE TABLE admissions (id TEXT PRIMARY KEY);
+                    CREATE TABLE attempts (id TEXT);
+                    CREATE TABLE terminal_evidence (id TEXT);
+                    INSERT INTO admissions VALUES ('evm-1'), ('evm-2'), ('solana-1'), ('evm0'), ('other');
+                    INSERT INTO attempts VALUES ('evm-1'), ('evm-1'), ('solana-1'), ('evm0');
+                    INSERT INTO terminal_evidence VALUES ('evm-1'), ('evm-1'), ('other');
+                """)
+            db.close()
+            self.assertEqual(journal_counts(fixture), {"evm": (2, 1, 1), "solana": (1, 1, 0)})
+
+    def test_mixed_audit_requires_both_chains_even_when_total_matches(self):
+        fixture = mock.Mock(families=("evm", "solana"), members=1, version={})
+        fixture.submit.side_effect = lambda family, _: family + "-key"
+        fixture.settled.return_value = True
+        args = mock.Mock(seconds=1, drain_seconds=5)
+
+        def offer(rates, duration, start, lag, dispatch, dropped):
+            self.assertEqual(rates, {"evm": 1, "solana": 1})
+            for chain in rates:
+                self.assertTrue(dispatch(Offer(chain, 0, start)))
+
+        def progress(evm, solana):
+            return {"phase": "load", "seconds": 0.01, "chains": {
+                name: dict.fromkeys(["admitted", "attempted", "included", "terminal"], count)
+                for name, count in (("evm", evm), ("solana", solana))
+            }}
+
+        for counts, good in [((1, 1), True), ((2, 0), False)]:
+            with mock.patch("pool_benchmark.open_loop", offer), \
+                    mock.patch("pool_benchmark.sample", return_value=progress(*counts)), \
+                    mock.patch("pool_benchmark.verify_transfers",
+                               return_value={"evm": [1], "solana": [1]}) as audit:
+                reports = trial(fixture, args, 1)
+                self.assertEqual([(r["chain"], r["accepted"], r["verified"]) for r in reports],
+                                 [("evm", 1, good), ("solana", 1, good)])
+                if good:
+                    audit.assert_called_once_with(fixture, {"evm-0": "evm-key", "solana-0": "solana-key"})
+                else:
+                    audit.assert_not_called()
 
     def test_redis_probe_rejects_foreign_process_or_incomplete_response(self):
         body = b"# Server\r\nprocess_id:12345\r\n"
