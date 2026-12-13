@@ -61,6 +61,7 @@ PROTOCOL_TREES = (
     "server/src/http/routes/pools", "twmq/src",
 )
 PROTOCOL_ROOTS = {
+    "core/src/chain.rs", "core/src/credentials.rs", "server/src/chains.rs", "server/src/main.rs",
     "core/src/finality.rs", "executors/src/finality.rs",
     "core/src/recovery.rs", "core/src/pools.rs", "executors/src/shared_read.rs",
     "server/src/http/routes/pools.rs", "server/src/recovery.rs",

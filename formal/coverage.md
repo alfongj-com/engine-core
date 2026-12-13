@@ -7,6 +7,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 
 | Invariant / failure | Current coverage | Remaining work |
 |---|---|---|
+| Pooled EVM work stays on the admitted policy and requires a current network check | [PoolNetwork](pools.md#poolnetwork), HTTP tests, wrong-chain restart and resumption | Trusted RPC identity during the check interval, migration for non-pool admissions |
 | Concurrent checkpoint progress stays monotone and halts fence terminal commits | [CheckpointRace and Rust proofs](finality.md#checkpointrace), real two-worker CAS race, restart and halt tests | Separate models of receipt qualification and publication, operator intervention after a halt |
 | Solana cannot commit conflicting status and receipt reports | [Rust proof](finality.md#production-decisions), HTTP fixtures for wrong slot, missing metadata and conflicting success or error codes | Trust SDK parser, signature binding, commitment semantics and network evidence |
 | Blocking SQL work retains its dispatch permit and journal lock across cancellation | [SqlDispatch](group-commit.md#sqldispatch) and a real detached closure | Finite population, individual SQL closure, functioning scheduler and storage |
@@ -35,7 +36,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 | Solana attempt is persisted before broadcast; retry bytes stay fixed | Solana model + wire/RPC/crash tests | All serialization and cryptographic code is not formally proved |
 | Expired/absent Solana status cannot justify a fresh signature | Solana model + actual stale-history fixtures | Durable nonce intentionally unsupported; provider honesty is an assumption |
 | Solana send budgets survive crash/resume/restoration | Redis worker model plus retained-attempt model: conditional 20 original grants and independently durable 20 recovery grants; lost return burns credit | Original-counter rollback before mode activation is an explicit negative boundary; repeated restoration resets local read allowance; clocks and lifetime read counts are not proved |
-| Ordinary pre-finality reorgs cannot produce a terminal outcome | Finality model + canonical RPC fixtures/executor tests + journal checkpoint CAS + actual Anvil success/revert process cases | Provider/chain qualification, continuous monitoring, independent consensus verification and immutable admission policy; dishonest RPC/finalized rollback remain negative boundaries |
+| Ordinary pre-finality reorgs cannot produce a terminal outcome | Finality model + canonical RPC fixtures/executor tests + journal checkpoint CAS + actual Anvil success/revert process cases | Provider/chain qualification, continuous monitoring, independent consensus verification and legacy policy migration; dishonest RPC/finalized rollback remain negative boundaries |
 | Shallow reorg above the depth-qualified boundary must not halt settlement | DepthCheckpoint model with old-tip and ignored-conflict mutations; five TLC cases and core/executor regressions passed | Migration and cross-model composition; deeper depth rollback remains a negative boundary |
 | Redis loss/rollback cannot authorize a fresh identity when local authority survives | DisasterRecovery model + journal failure-cut/SIGKILL tests + integrated process harness | Real power-loss/fsync assurance, authority loss/rollback, multi-host fencing, projection repair availability; no SQLite/filesystem refinement proof |
 | Interrupted journal-to-Redis publication does not authorize a send before acknowledgement | DisasterRecoveryProjection model + SIGKILL at commit/CAS/ack, lost reply, migration, rollback and cancellation regressions | FULL SQLite durability and exclusive owner are assumed; no automatic repair without exact pending witness |
@@ -66,8 +67,8 @@ recovery scheduler's liveness or a new TLC case.
 
 ## Next verification work
 
-1. Qualify actual chain/provider finality semantics, model immutable admission
-   policy/migration, and connect the finality and journal models through executable
+1. Qualify actual chain/provider finality semantics, model policy migration
+   for legacy work, and connect the finality and journal models through executable
    traces. Do not treat a provider's returned tag as a consensus proof.
 2. Exercise real power-loss/storage failures, specify authoritative-ledger backup
    and multi-host fencing, and improve safe projection repair. An older ledger

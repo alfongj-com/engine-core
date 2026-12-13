@@ -69,6 +69,7 @@ fn cli_roundtrip_is_private_and_extending_never_reassigns_a_pin() {
             SigningCredential::EvmPool {
                 pool: "pay".into(),
                 address: evm,
+                finality: crate::finality::FinalityPolicy::Finalized,
             },
             SigningCredential::SolanaPool {
                 pool: "pay".into(),

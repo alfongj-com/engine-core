@@ -1259,6 +1259,18 @@ impl RecoveryJournal {
                     }
                     _ => return Err(RecoveryError::RecoveryRequired("transaction is quarantined")),
                 }
+                if kind == "eoa" && payload["signingCredential"].get("EvmPool").is_some() {
+                    let chain = payload["chainId"].as_u64().ok_or(RecoveryError::Conflict)?;
+                    let policy = crate::finality::FinalityPolicy::deserialize(
+                        &payload["signingCredential"]["EvmPool"]["finality"]
+                    ).map_err(|_| RecoveryError::Conflict)?;
+                    ensure_chain_not_halted(conn, &chain.to_string())?;
+                    if load_chain_checkpoint(conn, chain)?.is_some_and(|prior| prior.policy != policy) {
+                        return Err(RecoveryError::RecoveryRequired(
+                            "pool policy conflicts with the retained checkpoint",
+                        ));
+                    }
+                }
                 conn.prepare_cached(
                     "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES(?,?,?,?,'admitted')",
                 )?

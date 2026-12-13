@@ -1444,5 +1444,89 @@
     "config": "CheckpointRace_halt.cfg",
     "expected": "invariant:NoWaitingProof",
     "kind": "witness"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_identity.cfg",
+    "expected": "invariant:Network",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_error.cfg",
+    "expected": "invariant:Current",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_expired.cfg",
+    "expected": "invariant:Current",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_restart.cfg",
+    "expected": "invariant:Current",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_worker.cfg",
+    "expected": "invariant:Current",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_missing.cfg",
+    "expected": "invariant:Explicit",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_policy.cfg",
+    "expected": "invariant:Pinned",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_prior.cfg",
+    "expected": "invariant:Compatible",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_proof.cfg",
+    "expected": "invariant:Final",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_archive.cfg",
+    "expected": "invariant:Stable",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_resume.cfg",
+    "expected": "invariant:NoResumption",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_retire.cfg",
+    "expected": "invariant:NoRetirement",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolNetwork",
+    "config": "PoolNetwork_switch.cfg",
+    "expected": "invariant:Network",
+    "kind": "boundary"
   }
 ]

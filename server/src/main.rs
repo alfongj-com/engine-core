@@ -117,7 +117,14 @@ async fn main() -> anyhow::Result<()> {
         }
         None => engine_core::pools::SignerPools::default(),
     };
-    recovery.check_pool_assignments(&pools).await?;
+    let chains = Arc::new(ThirdwebChainService::new(
+        &config.thirdweb,
+        &config.evm_rpc,
+    )?);
+
+    recovery
+        .check_execution_config(&pools, chains.configured_policies())
+        .await?;
     engine_core::pools::install(pools)?;
     engine_core::recovery::install(recovery.clone())?;
     if std::env::var_os("ENGINE_PRIVATE_KEY").is_some() {
@@ -127,11 +134,6 @@ async fn main() -> anyhow::Result<()> {
         );
         engine_core::credentials::SigningCredential::environment()?;
     }
-
-    let chains = Arc::new(ThirdwebChainService::new(
-        &config.thirdweb,
-        &config.evm_rpc,
-    )?);
 
     let iaw_client = IAWClient::new(&config.thirdweb.urls.iaw_service)?;
     tracing::info!("IAW client initialized");

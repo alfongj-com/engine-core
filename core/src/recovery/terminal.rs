@@ -68,6 +68,20 @@ impl RecoveryJournal {
                 } else {
                     validate_attempt_identity_in_db(conn, &record, &evidence)?;
                 }
+                if kind == "eoa" {
+                    let pinned: Option<String> = conn.prepare_cached(
+                        "SELECT payload -> '$.signingCredential.EvmPool.finality' FROM admissions WHERE id=?",
+                    )?.query_row([&id], |row| row.get(0))?;
+                    if let Some(encoded) = pinned {
+                        let policy: crate::finality::FinalityPolicy = serde_json::from_str(&encoded)
+                            .map_err(|_| RecoveryError::Storage)?;
+                        if crate::finality::FinalityPolicy::deserialize(&evidence["finality"]["policy"]).ok() != Some(policy) {
+                            return Err(RecoveryError::RecoveryRequired(
+                                "receipt does not meet the admitted pool finality policy",
+                            ));
+                        }
+                    }
+                }
                 let phase = record.state.phase(record.replay_key.is_some());
                 let agrees = if phase == Phase::Settled {
                     let previous: String = conn

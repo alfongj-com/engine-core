@@ -1,5 +1,7 @@
 //! Bounded, consistent inventory for offline projection repair. No send permission.
 use super::*;
+use crate::{credentials::SigningCredential, finality::FinalityPolicy};
+use std::collections::HashMap;
 
 /// Full payloads may contain credentials. Never log or derive Debug for this type.
 pub struct RebuildRecord {
@@ -47,34 +49,56 @@ impl RecoveryJournal {
         Ok(snapshot)
     }
 
-    /// Startup check under the exclusive journal owner, before workers start.
-    /// The partial index excludes terminal history. Stream one public
-    /// credential at a time and never return the rest of the payload.
-    pub async fn check_pool_assignments(&self, pools: &crate::pools::SignerPools) -> Result<()> {
+    /// Before workers or offline rebuild, require every live pool member
+    /// and its original configured network. A missing endpoint must never
+    /// send an existing operator request through the legacy fallback.
+    pub async fn check_execution_config(
+        &self,
+        pools: &crate::pools::SignerPools,
+        policies: HashMap<u64, FinalityPolicy>,
+    ) -> Result<()> {
         let available = pools.addresses();
         self.db(move |conn| {
+            // Only public fields cross the SQL boundary. Use -> rather than
+            // json_extract for chain IDs to preserve all unsigned 64 bits.
             let mut statement = conn.prepare(
-                "SELECT kind, json_extract(payload,'$.signingCredential') FROM admissions
+                "SELECT kind,
+                        CASE WHEN json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL
+                               OR json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL
+                             THEN payload -> '$.signingCredential' END,
+                        payload -> '$.chainId'
+                 FROM admissions
                  WHERE state='admitted' AND kind IN ('eoa','solana') AND (
                     json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL OR
-                    json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL)",
+                    json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL OR
+                    (kind='eoa' AND json_extract(payload,'$.rpcCredentials')='Configured'))",
             )?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
                 let kind: String = row.get(0)?;
-                let credential: crate::credentials::SigningCredential = serde_json::from_str(
-                    &row.get::<_, String>(1)?,
-                ).map_err(|_| RecoveryError::Storage)?;
-                let found = match credential {
-                    crate::credentials::SigningCredential::EvmPool { pool, address } if kind == "eoa" =>
-                        available.iter().any(|p| p.name == pool && p.evm.contains(&address.to_string())),
-                    crate::credentials::SigningCredential::SolanaPool { pool, public_key } if kind == "solana" =>
-                        available.iter().any(|p| p.name == pool && p.solana.contains(&public_key.to_string())),
-                    _ => false,
-                };
-                if !found {
-                    return Err(RecoveryError::RecoveryRequired(
+                let credential: Option<SigningCredential> = row.get::<_, Option<String>>(1)?
+                    .map(|body| serde_json::from_str(&body))
+                    .transpose().map_err(|_| RecoveryError::Storage)?;
+                let pinned = match credential {
+                    Some(SigningCredential::EvmPool { pool, address, finality }) if kind == "eoa"
+                        && available.iter().any(|p| p.name == pool && p.evm.contains(&address.to_string())) =>
+                            Some(finality),
+                    Some(SigningCredential::SolanaPool { pool, public_key }) if kind == "solana"
+                        && available.iter().any(|p| p.name == pool && p.solana.contains(&public_key.to_string())) =>
+                            continue,
+                    None if kind == "eoa" => None,
+                    _ => return Err(RecoveryError::RecoveryRequired(
                         "an active transaction requires a missing pool signer. Restore its original key and pool name",
+                    )),
+                };
+                let chain: u64 = serde_json::from_str(&row.get::<_,String>(2)?)
+                    .map_err(|_| RecoveryError::Storage)?;
+                let configured = policies.get(&chain).ok_or(RecoveryError::RecoveryRequired(
+                    "active EVM work requires a missing configured endpoint",
+                ))?;
+                if pinned.is_some_and(|policy| policy != *configured) {
+                    return Err(RecoveryError::RecoveryRequired(
+                        "active pool assignment requires its original EVM finality policy",
                     ));
                 }
             }
@@ -150,6 +174,89 @@ mod tests {
     use super::*;
     use crate::recovery::tests::{Fixture, admit, request};
     use serde_json::json;
+
+    #[tokio::test]
+    #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+    async fn a_pool_admission_and_terminal_must_agree_with_the_network_policy() {
+        use crate::finality::FinalityEvidence;
+        use crate::recovery::tests::{key, terminal};
+        use alloy::primitives::{Address, B256};
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        let depth = FinalityPolicy::Depth { confirmations: 2 };
+        let payload = |id: &str, finality: FinalityPolicy| {
+            let mut intent = request(id);
+            intent["rpcCredentials"] = json!("Configured");
+            intent["signingCredential"] = json!(SigningCredential::EvmPool {
+                pool: "pay".into(),
+                address: Address::repeat_byte(0x11),
+                finality,
+            });
+            intent
+        };
+        let original = payload("a", depth);
+        admit(&j, "eoa", "a", original.clone()).await;
+        let replay = key(3);
+        j.before_broadcast(
+            "eoa",
+            "a",
+            &replay,
+            json!({"transactionHash":B256::repeat_byte(1)}),
+        )
+        .await
+        .unwrap();
+        let mut proof = terminal("success", 11);
+        // Even a seemingly stronger policy is a different contract.
+        assert!(
+            j.record_eoa_terminal("eoa", "a", &replay, proof.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            j.admission_state("eoa", "a").await.unwrap(),
+            Some(AdmissionState::Admitted)
+        );
+        assert_eq!(j.terminal_evidence("eoa", "a").await.unwrap(), None);
+        let checkpoint = FinalityEvidence {
+            block_number: 10,
+            block_hash: B256::repeat_byte(10),
+            checkpoint_number: 11,
+            checkpoint_hash: B256::repeat_byte(11),
+            policy: depth,
+        };
+        assert!(
+            j.commit_checkpoint(31337, None, checkpoint.clone())
+                .await
+                .unwrap()
+        );
+        proof["finality"] = json!(checkpoint);
+        assert!(
+            j.record_eoa_terminal("eoa", "a", &replay, proof)
+                .await
+                .unwrap()
+        );
+        let new = payload("b", FinalityPolicy::Finalized);
+        let fingerprint = admission_fingerprint("eoa", &new).unwrap();
+        assert!(
+            j.reserve_admission("eoa", "b", &fingerprint, new)
+                .await
+                .is_err()
+        );
+        assert!(j.admission("eoa", "b").await.unwrap().is_none());
+        j.halt_chain(31337, "fixture").await.unwrap();
+        let other = payload("c", depth);
+        let fingerprint = admission_fingerprint("eoa", &other).unwrap();
+        assert!(
+            j.reserve_admission("eoa", "c", &fingerprint, other)
+                .await
+                .is_err()
+        );
+        assert!(j.admission("eoa", "c").await.unwrap().is_none());
+        assert!(admit(&j, "eoa", "a", original).await.terminal);
+        drop(j);
+        f.cleanup(&[]).await;
+    }
 
     #[tokio::test]
     #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
@@ -267,42 +374,77 @@ mod tests {
         let evm = SigningCredential::EvmPool {
             pool: "pay".into(),
             address: members[0].evm[0].parse().unwrap(),
+            finality: FinalityPolicy::Finalized,
         };
         let payer = SigningCredential::SolanaPool {
             pool: "pay".into(),
             public_key: members[0].solana[0].parse().unwrap(),
         };
-        let a = json!({"signingCredential":evm});
+        let a = json!({"signingCredential":evm,"chainId":u64::MAX,"rpcCredentials":"Configured"});
+        let policies = HashMap::from([(u64::MAX, FinalityPolicy::Finalized)]);
         admit(&journal, "eoa", "a", a.clone()).await;
         assert!(
             journal
-                .check_pool_assignments(&SignerPools::default())
+                .check_execution_config(&SignerPools::default(), policies.clone())
                 .await
                 .is_err()
         );
         journal
-            .check_pool_assignments(&SignerPools::read(&path).unwrap())
+            .check_execution_config(&SignerPools::read(&path).unwrap(), policies.clone())
             .await
             .unwrap();
+        for wrong in [
+            HashMap::new(),
+            HashMap::from([(u64::MAX, FinalityPolicy::Depth { confirmations: 2 })]),
+        ] {
+            assert!(
+                journal
+                    .check_execution_config(&SignerPools::read(&path).unwrap(), wrong)
+                    .await
+                    .is_err()
+            );
+        }
         journal
             .record_eoa_preparation_failure("a", &a, json!({"message":"permanent"}))
             .await
             .unwrap()
             .unwrap();
         journal
-            .check_pool_assignments(&SignerPools::default())
+            .check_execution_config(&SignerPools::default(), policies.clone())
             .await
             .unwrap();
         admit(&journal, "solana", "b", json!({"signingCredential":payer})).await;
         assert!(
             journal
-                .check_pool_assignments(&SignerPools::default())
+                .check_execution_config(&SignerPools::default(), policies.clone())
                 .await
                 .is_err()
         );
         SignerPools::generate(&next, "pay", 1, 1, Some(&path)).unwrap();
         journal
-            .check_pool_assignments(&SignerPools::read(&next).unwrap())
+            .check_execution_config(&SignerPools::read(&next).unwrap(), HashMap::new())
+            .await
+            .unwrap();
+        // The legacy environment-signer route has no pinned policy, but
+        // its explicit provider must still exist when restarting.
+        admit(
+            &journal,
+            "eoa",
+            "c",
+            json!({"chainId":1,"rpcCredentials":"Configured"}),
+        )
+        .await;
+        assert!(
+            journal
+                .check_execution_config(&SignerPools::read(&next).unwrap(), HashMap::new())
+                .await
+                .is_err()
+        );
+        journal
+            .check_execution_config(
+                &SignerPools::read(&next).unwrap(),
+                HashMap::from([(1, FinalityPolicy::Finalized)]),
+            )
             .await
             .unwrap();
         drop(journal);

@@ -180,6 +180,16 @@ where
         let operation = async {
             let data = &job.job.data;
 
+            // Validate the endpoint even for work restored without a fresh
+            // HTTP admission. On uncertainty leave the wallet queue intact.
+            self.chain_service
+                .verify_chain_id(data.chain_id)
+                .await
+                .map_err(|e| EoaExecutorWorkerError::ChainServiceError {
+                    chain_id: data.chain_id,
+                    message: e.to_string(),
+                })
+                .map_err_nack(Some(Duration::from_secs(10)), RequeuePosition::Last)?;
             // 1. GET CHAIN
             let chain = self
                 .chain_service

@@ -84,6 +84,14 @@ The implementation is [the shared helper](../../core/src/finality.rs), exposed
 through [chain configuration](../../core/src/chain.rs). No provider probe can
 silently change its policy.
 
+Pooled EVM admissions retain the policy with the public signer identity.
+A conflicting retained checkpoint blocks admission. A missing signer, removed
+endpoint or different policy blocks startup and offline rebuild for unresolved
+pooled work. Terminal evidence must satisfy the recorded policy. Non-pool
+requests with configured RPC credentials require that endpoint on restart,
+but a legacy intent without a policy pin follows the configured policy up to
+the first retained checkpoint. [Model and limits](../../formal/pools.md#poolnetwork)
+
 For a stored attempt hash, require all of the following before terminal cleanup:
 
 1. A matching receipt with a valid execution status, block number and block hash.

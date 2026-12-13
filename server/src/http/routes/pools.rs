@@ -129,21 +129,29 @@ pub async fn submit_evm(
         transaction,
     } = request;
     let transaction = transaction.resolve()?;
-    let from = match original("eoa", &id).await? {
-        None => pools::configured()?.select_evm(&pool, chain_id, &id, None)?,
+    let (from, finality) = match original("eoa", &id).await? {
+        None => {
+            let address = pools::configured()?.select_evm(&pool, chain_id, &id, None)?;
+            let policy = state.execution_router.chains.pool_policy(chain_id).await?;
+            (address, policy)
+        }
         Some((
             SigningCredential::EvmPool {
                 pool: name,
                 address,
+                finality,
             },
             state,
         )) if pool == name => {
             if state == AdmissionState::Terminal {
                 // Archived IDs retain their public signer even after key retirement.
                 // The router still compares the entire intent and queues no work.
-                address
+                (address, finality)
             } else {
-                pools::configured()?.select_evm(&pool, chain_id, &id, Some(address))?
+                (
+                    pools::configured()?.select_evm(&pool, chain_id, &id, Some(address))?,
+                    finality,
+                )
             }
         }
         _ => return Err(conflict().into()),
@@ -167,6 +175,7 @@ pub async fn submit_evm(
             SigningCredential::EvmPool {
                 pool: pool.clone(),
                 address: from,
+                finality,
             },
         )
         .await?;

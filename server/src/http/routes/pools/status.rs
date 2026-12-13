@@ -80,10 +80,11 @@ fn public_status(
     let mut nonce = None;
     let mut signature = None;
     let credential = SigningCredential::deserialize(&payload["signingCredential"]);
-    let (chain_id, signer_address) = match credential {
+    let (chain_id, signer_address, pinned_policy) = match credential {
         Ok(SigningCredential::EvmPool {
             pool: name,
             address,
+            finality,
         }) if name == pool && admission.kind == "eoa" => {
             let chain = payload["chainId"].as_u64().ok_or_else(inconsistent)?;
             if let Some(key) = admission.replay_key.as_deref() {
@@ -94,7 +95,7 @@ fn public_status(
                         .map_err(|_| inconsistent())?,
                 );
             }
-            (format!("evm:{chain}"), address.to_string())
+            (format!("evm:{chain}"), address.to_string(), Some(finality))
         }
         Ok(SigningCredential::SolanaPool {
             pool: name,
@@ -113,7 +114,7 @@ fn public_status(
                         .to_string(),
                 );
             }
-            (chain.into(), public_key.to_string())
+            (chain.into(), public_key.to_string(), None)
         }
         _ => return Ok(None),
     };
@@ -166,6 +167,9 @@ fn public_status(
                 );
                 let finality = FinalityEvidence::deserialize(&evidence["finality"])
                     .map_err(|_| inconsistent())?;
+                if Some(finality.policy) != pinned_policy {
+                    return Err(inconsistent());
+                }
                 status.block_number = Some(finality.block_number);
                 if let FinalityPolicy::Depth { confirmations } = finality.policy {
                     status.depth = Some(confirmations);
@@ -201,6 +205,7 @@ mod tests {
                 SigningCredential::EvmPool {
                     pool: "pay".into(),
                     address,
+                    finality: FinalityPolicy::Depth { confirmations: 2 },
                 },
                 format!("evm:1:{address:#x}:42"),
             )
@@ -309,6 +314,9 @@ mod tests {
             source.admission.replay_key = Some("foreign".into());
             assert!(public_status("pay", source).is_err());
         }
+        let mut source = snapshot("eoa", AdmissionState::Terminal, true);
+        source.terminal.as_mut().unwrap()["finality"]["policy"]["confirmations"] = json!(1);
+        assert!(public_status("pay", source).is_err());
         let mut source = snapshot("solana", AdmissionState::Terminal, true);
         source.terminal.as_mut().unwrap()["signature"] =
             json!(Signature::from([7; 64]).to_string());

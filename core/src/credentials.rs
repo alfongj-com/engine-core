@@ -50,7 +50,7 @@ impl SigningCredential {
                 .map_err(|_| EngineError::ValidationError {
                     message: "Invalid local EVM signing key".into(),
                 }),
-            Self::EvmPool { pool, address } => crate::pools::configured()?.evm(pool, address),
+            Self::EvmPool { pool, address, .. } => crate::pools::configured()?.evm(pool, address),
             Self::Environment { address } => {
                 let signer = environment_signer()?;
                 validate_signer_address(signer.address(), *address)?;
@@ -104,6 +104,9 @@ pub enum SigningCredential {
     EvmPool {
         pool: String,
         address: Address,
+        /// Public execution policy pinned with the pool assignment, even
+        /// before the first network checkpoint has been accepted.
+        finality: crate::finality::FinalityPolicy,
     },
     SolanaPool {
         pool: String,
@@ -271,7 +274,7 @@ pub fn validate_signer_address(actual: Address, requested: Address) -> Result<()
 impl std::fmt::Debug for SigningCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EvmPool { pool, address } => f
+            Self::EvmPool { pool, address, .. } => f
                 .debug_struct("EvmPool")
                 .field("pool", pool)
                 .field("address", address)

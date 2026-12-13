@@ -60,7 +60,9 @@ loss of the projection, retries and a terminal decision all interleave.
 * The [HTTP guard](../server/src/http/server.rs) retains the mutation pressure
   limit on both registered POST routes. Their first side effect must remain
   the journal reservation. They validate locally, read the previous pin and
-  can read queue counts. The reservation performs the fresh health check,
+  can read queue counts. A fresh EVM request can also read `eth_chainId`
+  from the configured provider without sending the intent or keys.
+  The reservation performs the fresh health check,
   including on exact archived retries. The [local test](../scripts/local_pool.py)
   removes a real marker and requires both routes to reject fresh and archived
   IDs without changing the record count. A handler that signs, writes or
@@ -77,6 +79,32 @@ Six fault cases exercise overwrites, missing pins, changed assignment, premature
 publication, skipped comparison and amnesia. Five witnesses require a changed
 hash bucket after growth, recovery, collision rejection, retirement and archived
 retry to be reachable.
+
+## PoolNetwork
+
+[PoolNetwork.tla](tla/PoolNetwork.tla) follows one pooled EVM intent with
+two possible policies and an optional prior checkpoint. The model allows
+restart, verification expiry, wrong networks, unavailable RPCs and a worker
+resuming signed work without any further admission. It abstracts individual
+wallet operations as a cycle and leaves checkpoint advancement to
+[CheckpointRace](finality.md#checkpointrace).
+
+| Decision | Implementation |
+| --- | --- |
+| Probe on fresh admission and before a wallet cycle | The [chain service](../server/src/chains.rs) shares successful checks for 60 seconds per configured chain within one process. [Workers](../executors/src/eoa/worker/mod.rs) requeue on failure. |
+| Pin before execution | The [journal](../core/src/recovery.rs) checks for a halt or incompatible checkpoint in the same transaction as the reservation. |
+| Change configuration | [Startup and offline rebuild](../core/src/recovery/inventory.rs) require the original signer, a configured endpoint and the admitted policy for all active pool assignments. |
+| Settle or retry | The [terminal writer](../core/src/recovery/terminal.rs) checks the policy. A terminal retry uses the archived credential and performs no new execution. |
+
+Ten fault cases cover accepting a wrong or failed check, stale verification,
+skipping the worker check, missing configuration, policy drift, conflicting
+checkpoints, wrong proofs and archived replay. Two witnesses require recovery
+after failed verification and a retry after a policy change. The switch
+boundary demonstrates that a provider changing networks during a successful
+verification interval can evade the check. A matching ID cannot establish
+provider honesty, chain uniqueness or consensus. The [local process
+test](../scripts/local_pool.py) covers restart with a wrong network and
+resumption on the correct RPC after offline repair.
 
 ## PooledExecution
 

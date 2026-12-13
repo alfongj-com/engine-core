@@ -2,11 +2,13 @@
 """Run real pooled transactions locally. The processes, funds and keys are disposable."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import socket
 import subprocess
+from threading import Thread
 
 from local_redis_tests import child_ready
 from pool_fixture import (PREFIX, TOKEN_HEADER, build_binaries, expected_member, local_fixture,
@@ -77,6 +79,50 @@ def rebuild_missing_queues(f, missing):
     print("Rebuilt missing pooled queue projections twice without changing the signed attempts.")
 
 
+def check_worker_network(f):
+    """Resume without a client request. A misrouted RPC may receive only an identity probe."""
+    calls = []
+
+    class OtherNetwork(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            calls.append(data["method"])
+            reply = json.dumps({"jsonrpc": "2.0", "id": data["id"], "result": "0x1"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(reply)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(reply)
+
+    def evidence():
+        with f.read() as db:
+            return db.execute("""
+                SELECT id, state, replay_key, (SELECT COUNT(*) FROM attempts WHERE id=a.id)
+                FROM admissions a WHERE kind='eoa' ORDER BY id""").fetchall()
+
+    url = "APP__EVM_RPC__ENDPOINTS__31337__URL"
+    original = f.env[url]
+    before = evidence()
+    with ThreadingHTTPServer(("127.0.0.1", 0), OtherNetwork) as rpc:
+        thread = Thread(target=rpc.serve_forever, daemon=True)
+        thread.start()
+        f.env[url] = f"http://127.0.0.1:{rpc.server_port}"
+        try:
+            f.start_engine()
+            f.wait(lambda: bool(calls), "restored workers checking the network")
+            f.stop_engine()
+        finally:
+            rpc.shutdown()
+            thread.join()
+            f.env[url] = original
+    require(set(calls) == {"eth_chainId"} and evidence() == before,
+            "Recovered work progressed on the wrong network")
+    print("Confirmed restored wallets only probed the mismatched endpoint for its chain ID.")
+
+
 def restart_with_more_keys(f, assignments, rebuild):
     """Kill with live assignments, enlarge the pool, then resubmit all original IDs."""
     def attempted():
@@ -91,14 +137,41 @@ def restart_with_more_keys(f, assignments, rebuild):
     del missing["ENGINE_SIGNER_POOLS_FILE"]
     result = f.command(env=missing, expect_error=True)
     require(b"missing pool signer" in result.stderr, "Startup did not fence missing keys")
+    active = None
+    if "evm" in f.families:
+        with f.read() as db:
+            active = db.execute("SELECT 1 FROM admissions WHERE kind='eoa' AND state='admitted' LIMIT 1").fetchone()
+        if active:
+            no_rpc = {key: value for key, value in f.env.items() if not key.startswith("APP__EVM_RPC__")}
+            result = f.command(env=no_rpc, expect_error=True)
+            require(b"missing configured endpoint" in result.stderr, "Restart lost the configured EVM endpoint")
+            changed = dict(f.env, APP__EVM_RPC__ENDPOINTS__31337__FINALITY__CONFIRMATIONS=str(f.depth + 1))
+            result = f.command(env=changed, expect_error=True)
+            require(b"original EVM finality policy" in result.stderr, "Restart accepted a new finality policy")
+            print("Verified startup fences for a removed RPC and changed EVM finality.")
+        # Add an explicit endpoint under a wrong chain id without touching the honest one.
+        f.env["APP__EVM_RPC__ENDPOINTS__31338__URL"] = f"http://127.0.0.1:{f.evm.number}"
     output = f.dir / "extended.pool.json"
     f.public = f.pool_command("extend", "--file", f.keys, "--name", "payments", "--out", output,
                               "--evm", str(f.members if "evm" in f.families else 0),
                               "--solana", str(f.members if "solana" in f.families else 0))
     f.env["ENGINE_SIGNER_POOLS_FILE"] = str(output)
+    check_resume = rebuild and active is not None
     if rebuild:
         rebuild_missing_queues(f, missing)
+    if check_resume:
+        check_worker_network(f)
     f.start_engine()
+    if check_resume:
+        f.wait(lambda: f.settled(len(assignments)), "recovery without resubmission", 150)
+    if "evm" in f.families:
+        wrong = dict(f.body("evm", "wrong-network"), chainId=31338)
+        code, _ = f.http.request(f"{PREFIX}/evm", wrong, f.auth)
+        require(code == 503, "Pool accepted an endpoint on another network")
+        require(f.http.request(f"{PREFIX}/transactions/wrong-network", headers=f.auth)[0] == 404,
+                "Network mismatch created an admission")
+        del f.env["APP__EVM_RPC__ENDPOINTS__31338__URL"]
+        print("Rejected an endpoint serving the wrong chain ID before admission.")
     for identifier, signer in assignments.items():
         require(f.submit(identifier.split("-")[0], identifier) == signer, "A retry changed signers")
 

@@ -115,12 +115,12 @@ the specified broken decisions.
   can change the outcome because execution state can change across branches.
 - Cross-cycle checkpoint selection is now represented separately by
   [DepthCheckpoint](depth-checkpoint.md) and [CheckpointRace](#checkpointrace).
-  Endpoint identity, chain qualification,
-  policy changes, shared polling caches and reorg notification delivery are
-  implementation obligations outside this finite gate model. Pending requests
-  follow operator policy before the first chain checkpoint. Afterward, a policy
-  change conflicts with the retained journal checkpoint and halts settlement;
-  no immutable admitted policy version or automatic policy migration is claimed.
+  [PoolNetwork](pools.md#poolnetwork) models the EVM pool policy pinned at
+  admission, even before the first checkpoint. Older non-pool admissions
+  follow operator policy until the first chain checkpoint. A policy conflict
+  with that checkpoint fences settlement. There is no automatic policy
+  migration. Provider honesty, chain qualification, shared polling caches
+  and reorg notification delivery remain outside this finite gate model.
 - Solana's finalized floor follows the same provisional/terminal distinction,
   but this module's block-hash read sequence represents EVM RPC. Solana signature
   commitment and attempt recovery have their own model and real worker tests.

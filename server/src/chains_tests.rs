@@ -519,3 +519,54 @@ async fn configured_rpc_bounds_declared_and_chunked_response_bodies() {
         );
     }
 }
+
+#[tokio::test]
+async fn verify_only_the_requested_endpoint_and_share_only_successes() {
+    let stub = Stub::start(Mode::Success).await; // answers 0x7
+    let mut rpc = config(stub.url());
+    let mut matching = rpc.endpoints["11155111"].clone();
+    matching.finality = FinalityPolicy::Depth { confirmations: 7 };
+    rpc.endpoints.insert("7".into(), matching);
+    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+
+    assert!(matches!(
+        service.pool_policy(1).await,
+        Err(EngineError::ValidationError { .. })
+    ));
+    assert!(stub.state.seen.lock().unwrap().is_empty());
+    let policies = futures::future::join_all((0..48).map(|_| service.pool_policy(7))).await;
+    for policy in policies {
+        assert_eq!(policy.unwrap(), FinalityPolicy::Depth { confirmations: 7 });
+    }
+    service.verify_chain_id(7).await.unwrap();
+    assert_eq!(stub.state.seen.lock().unwrap().len(), 1);
+    // A matching URL is insufficient. Use a separate check for each chain,
+    // and never turn a failure into a cached success or permanent outage.
+    for _ in 0..2 {
+        let error = service.pool_policy(11155111).await.unwrap_err();
+        assert_redacted(&format!("{error:?}"));
+        assert!(matches!(error, EngineError::RecoveryRequired { .. }));
+    }
+    // A replacement configuration starts with no identity observation.
+    let new_service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+    new_service.verify_chain_id(7).await.unwrap();
+    let calls = stub.state.seen.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert!(
+        calls
+            .iter()
+            .all(|seen| seen.request["method"] == "eth_chainId")
+    );
+}
+
+#[tokio::test]
+async fn failed_network_verification_never_forwards_rpc_secrets() {
+    for mode in [Mode::MalformedResult, Mode::RpcError, Mode::HttpError] {
+        let stub = Stub::start(mode).await;
+        let service = ThirdwebChainService::new(&thirdweb(), &config(stub.url())).unwrap();
+        let error = service.pool_policy(11155111).await.unwrap_err();
+        assert_redacted(&format!("{error:?} {error}"));
+        assert!(matches!(error, EngineError::RecoveryRequired { .. }));
+        assert_eq!(stub.state.seen.lock().unwrap().len(), 1);
+    }
+}
