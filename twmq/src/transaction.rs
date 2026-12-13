@@ -1,7 +1,7 @@
 //! Isolated connections for connection-scoped Redis transactions.
 use crate::error::TwmqError;
 use crate::metrics::{self as timings, Outcome, Phase, QueueType, Timer};
-use redis::{AsyncCommands, Client, Pipeline, aio::MultiplexedConnection};
+use redis::{Client, Pipeline, aio::MultiplexedConnection};
 use std::{sync::Mutex, time::Duration};
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,6 +48,28 @@ impl TransactionConnections {
             .push(connection);
     }
 
+    /// Send both reads on the same exclusively owned physical connection.
+    /// This is an ordered pipeline, not MULTI. The watched lease can expire
+    /// before either read or before EXEC, so both replies still matter.
+    async fn watch_owner(
+        connection: &mut MultiplexedConnection,
+        lease_key: &str,
+    ) -> Result<bool, TwmqError> {
+        let (watched, owned): (String, bool) = redis::pipe()
+            .cmd("WATCH")
+            .arg(lease_key)
+            .cmd("EXISTS")
+            .arg(lease_key)
+            .query_async(connection)
+            .await?;
+        if watched != "OK" {
+            return Err(TwmqError::Runtime {
+                message: "Unexpected reply to queue lease WATCH".into(),
+            });
+        }
+        Ok(owned)
+    }
+
     /// Return true only when the lease-protected writes committed. Redis nil is
     /// an optimistic conflict, not a successful empty transaction.
     pub(crate) async fn commit_if_leased(
@@ -60,52 +82,42 @@ impl TransactionConnections {
             timings::measure(queue, Phase::Connection, self.checkout_with_origin()).await?;
         pipeline.atomic();
         for _ in 0..10 {
-            if from_pool {
-                from_pool = false;
-                // A restarted Redis leaves dead sockets in the idle pool. Use the
-                // initial connection-local, read-only WATCH as the liveness probe:
-                // replacing a dead socket before EXISTS/EXEC cannot replay writes.
-                let timer = Timer::start(queue, Phase::Watch);
-                let watch_result = tokio::time::timeout(
+            // A dead idle socket may be discarded only before submitting
+            // any writes. A timeout or a lost EXEC reply must never replay
+            // hook commands. An explicit nil EXEC remains retryable.
+            let owned = if std::mem::take(&mut from_pool) {
+                let timer = Timer::start(queue, Phase::WatchOwner);
+                match tokio::time::timeout(
                     IDLE_PROBE_TIMEOUT,
-                    redis::cmd("WATCH")
-                        .arg(lease_key)
-                        .query_async::<()>(&mut connection),
+                    Self::watch_owner(&mut connection, lease_key),
                 )
-                .await;
-                match watch_result {
-                    Ok(Ok(())) => timer.finish(Outcome::Success),
+                .await
+                {
+                    Ok(Ok(owned)) => {
+                        timer.finish(Outcome::Success);
+                        owned
+                    }
                     Ok(Err(_)) | Err(_) => {
                         timer.finish(Outcome::Error);
                         connection =
                             timings::measure(queue, Phase::Connection, self.open_fresh()).await?;
                         timings::measure(
                             queue,
-                            Phase::Watch,
-                            redis::cmd("WATCH")
-                                .arg(lease_key)
-                                .query_async::<()>(&mut connection),
+                            Phase::WatchOwner,
+                            Self::watch_owner(&mut connection, lease_key),
                         )
-                        .await?;
+                        .await?
                     }
                 }
             } else {
                 timings::measure(
                     queue,
-                    Phase::Watch,
-                    redis::cmd("WATCH")
-                        .arg(lease_key)
-                        .query_async::<()>(&mut connection),
+                    Phase::WatchOwner,
+                    Self::watch_owner(&mut connection, lease_key),
                 )
-                .await?;
-            }
-            if !timings::measure(
-                queue,
-                Phase::OwnerRead,
-                connection.exists::<_, bool>(lease_key),
-            )
-            .await?
-            {
+                .await?
+            };
+            if !owned {
                 timings::measure(
                     queue,
                     Phase::Unwatch,
@@ -141,6 +153,7 @@ impl TransactionConnections {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use redis::AsyncCommands;
 
     #[tokio::test]
     #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
@@ -199,5 +212,41 @@ mod tests {
             );
         }
         let _: usize = observer.del(&[lease, effects]).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+    async fn pipelined_watch_remains_armed_until_exec_and_expired_effects_are_not_replayed() {
+        let client = Client::open(std::env::var("TEST_REDIS_URL").unwrap()).unwrap();
+        let pool = TransactionConnections::new(client.clone());
+        let mut observer = client.get_multiplexed_async_connection().await.unwrap();
+        let key = format!("watched-lease:{}", nanoid::nanoid!());
+        let effect = format!("{key}:effect");
+        let _: () = observer.set_ex(&key, "live", 60).await.unwrap();
+        let (mut connection, _) = pool.checkout_with_origin().await.unwrap();
+        assert!(
+            TransactionConnections::watch_owner(&mut connection, &key)
+                .await
+                .unwrap()
+        );
+        let _: () = observer.del(&key).await.unwrap();
+        let mut hooks = redis::pipe();
+        hooks.atomic().incr(&effect, 1);
+        assert!(
+            hooks
+                .query_async::<Option<Vec<redis::Value>>>(&mut connection)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        pool.checkin(connection);
+        // Retrying a nil EXEC rechecks ownership, even on the same socket.
+        assert!(
+            !pool
+                .commit_if_leased(QueueType::Single, &key, hooks)
+                .await
+                .unwrap()
+        );
+        assert!(!observer.exists::<_, bool>(&effect).await.unwrap());
     }
 }

@@ -1132,3 +1132,55 @@ async fn pending_probes_share_the_same_full_fence_as_a_mutation_owner() {
     drop(j);
     f.cleanup(&[]).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn probes_waiting_during_a_write_can_share_its_full_ack_recheck() {
+    for healthy in [true, false] {
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        let slots = j
+            .health_slots
+            .clone()
+            .acquire_many_owned(MAX_CONCURRENT_HEALTH_CHECKS as u32)
+            .await
+            .unwrap();
+        let (entered, entering) = tokio::sync::oneshot::channel();
+        let (resume, resuming) = tokio::sync::oneshot::channel();
+        *j.before_ack.lock().unwrap() = Some((entered, resuming));
+        let writer = tokio::spawn({
+            let j = j.clone();
+            async move {
+                let payload = request("first");
+                let hash = admission_fingerprint("eoa", &payload).unwrap();
+                j.reserve_admission("eoa", "first", &hash, payload).await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), entering)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut probe = Box::pin(j.ensure_healthy());
+        poll_pending_once(probe.as_mut()).await;
+        // The initial read and the first observation of the published marker
+        // both predate this probe. Neither can satisfy it.
+        let current = j.db(|db| control(db)).await.unwrap();
+        if !healthy {
+            let _: () = j.redis.clone().del(current.key()).await.unwrap();
+        }
+        resume.send(()).unwrap();
+        assert_eq!(writer.await.unwrap().is_ok(), healthy);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), probe)
+                .await
+                .unwrap()
+                .is_ok(),
+            healthy
+        );
+        assert_eq!(RecoveryJournal::status(&f.path).unwrap().halted, !healthy);
+        drop(slots);
+        drop(j);
+        f.cleanup(&[]).await;
+    }
+}

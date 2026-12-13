@@ -340,3 +340,55 @@ async fn mutation_gate_distinguishes_retryable_states_from_permanent_halts() {
         assert_eq!(body["retryable"].as_bool().unwrap_or(false), retryable);
     }
 }
+
+#[tokio::test]
+async fn only_registered_pooled_submissions_share_the_reservation_fence_and_keep_pressure_limits() {
+    let handler = || {
+        any(|request: Request| async move {
+            assert!(is_mutation(&request));
+            if fenced_at_reservation(&request) {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            }
+        })
+    };
+    let routes = Router::new().nest(
+        "/v1",
+        Router::new()
+            .route("/pools/{pool}/evm", handler())
+            .route("/pools/{pool}/solana", handler())
+            .route("/pools/{pool}/evm/sign", handler())
+            .route("/sign/message", handler()),
+    );
+    for (method, path, expected) in [
+        (Method::POST, "/v1/pools/send/evm", StatusCode::ACCEPTED),
+        (
+            Method::POST,
+            "/v1/pools/send/solana?x=1",
+            StatusCode::ACCEPTED,
+        ),
+        (Method::PUT, "/v1/pools/send/evm", StatusCode::OK),
+        (Method::POST, "/v1/pools/send/evm/sign", StatusCode::OK),
+        (Method::POST, "/v1/sign/message", StatusCode::OK),
+    ] {
+        let req = || {
+            Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            routes.clone().oneshot(req()).await.unwrap().status(),
+            expected
+        );
+        let gate = Arc::new(AtomicUsize::new(0));
+        let disabled = protect(routes.clone(), Arc::new(Semaphore::new(0)), gate.clone());
+        assert_eq!(
+            disabled.oneshot(req()).await.unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(gate.load(Ordering::SeqCst), 0);
+    }
+}

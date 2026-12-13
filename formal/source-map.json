@@ -42,7 +42,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "a26b8a007467c2565393721f4c42f358324ca5c4bccc62997bb5612a2c6567ed",
+      "sha256": "81b5e096c954cc06f662cfd7c1b6faac8d2d18bf16425d2dd23581e845e930d3",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -54,7 +54,8 @@
         "JournalGroup",
         "HealthSnapshot",
         "PoolAssignment",
-        "PooledExecution"
+        "PooledExecution",
+        "JournalPacking"
       ]
     },
     {
@@ -364,7 +365,7 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "817d81b27a05a5c977e785fc3cf491b4395228d6e7d4c82d9529b99e756b7ed0",
+      "sha256": "61d683e3c4df5dbacc878ee0c813aaf01b7c7631160f303dffd9702adba664bc",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -389,7 +390,7 @@
     },
     {
       "path": "executors/src/solana_executor/storage.rs",
-      "sha256": "d30768ed53f3577cdedfa3e811c0b8f5ecbbd9a7471c9090ed8130c732761b00",
+      "sha256": "0d63e129551592701b6b2ab382a1906bbb41b7057308d7a363ae3d37a3915f16",
       "models": [
         "Admission",
         "SolanaRecovery",
@@ -399,7 +400,7 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "0c0be060b85523a01432637ae90404075b3f7909d677371820817ae223a03207",
+      "sha256": "d155e7a6ab00cba0451c7dd9a0ae9c9a7417d37ed117fef52cf38dd540e98206",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -518,18 +519,21 @@
     },
     {
       "path": "server/src/http/server.rs",
-      "sha256": "1c6b984b212bde5c7f88494a9e96f49afcb3a8a611a9acffb21f89f83659c251",
+      "sha256": "a6ac13baee7f957fbdf4b3573b0469656235a225e76679a0b997ca7f7792f842",
       "models": [
         "DisasterRecovery",
-        "PoolAssignment"
+        "PoolAssignment",
+        "HealthSnapshot"
       ]
     },
     {
       "path": "server/src/http/server_tests.rs",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "PoolAssignment",
+        "HealthSnapshot"
       ],
-      "sha256": "76c9b9eb507caf21b6b303080d102614992c2e416f571acf80bf4e5140801156"
+      "sha256": "3c29c962a8185b557bdc5e55599b99649de74153e2bbd22d4e4ededf512241e7"
     },
     {
       "path": "server/src/lib.rs",
@@ -642,7 +646,7 @@
     },
     {
       "path": "twmq/src/transaction.rs",
-      "sha256": "b8627ed3fa1ac20cfcf0d71bcf7583d0af15dbbb83cd705f50dd07f9d6c16359",
+      "sha256": "6fb597f53b065153084841f3931802ee197014f696755c6c0681c635554ef2de",
       "models": [
         "QueueLease"
       ]
@@ -688,7 +692,7 @@
         "JournalGroup",
         "HealthSnapshot"
       ],
-      "sha256": "910629298118099650c8c5ddc05a2f4e5b30c30364d25a7b8770addbec503299"
+      "sha256": "be61a2eab3aa927a12525ef260823495acd670d6f0cf33d9abe1c92f800b42c7"
     },
     {
       "path": "core/src/recovery/projection_transport_tests.rs",
@@ -850,9 +854,10 @@
       "path": "core/src/recovery/preparation_failure.rs",
       "models": [
         "EoaPreparationFailure",
-        "PooledExecution"
+        "PooledExecution",
+        "JournalPacking"
       ],
-      "sha256": "0cde89fbda1da7349ca1495d1dffaa51dd7426a4ccf8bc82a532346bae0637c9"
+      "sha256": "4019653cf265042c1313c2eccf5352ae67817131c3ca9c52a4ea3fa87c02f112"
     },
     {
       "path": "core/src/recovery/preparation_failure_tests.rs",
@@ -911,34 +916,37 @@
     },
     {
       "path": "core/src/recovery/broadcast.rs",
-      "sha256": "fee641151b31e4d1dd2dae3b463929b5028cb17cce9a325fb0945a29fd019585",
+      "sha256": "e7c9249f3099ebe50041e06577799518ed1e777bf6e46c6854f0c4bee17f0159",
       "models": [
         "JournalGroup",
         "DisasterRecovery",
         "EoaRecovery",
         "SolanaRetainedAttempt",
-        "PooledExecution"
+        "PooledExecution",
+        "JournalPacking"
       ]
     },
     {
       "path": "core/src/recovery/group.rs",
-      "sha256": "212e715cc3bec16aea36b12c250d129888787799c762e58c435bb151cbc3ca26",
+      "sha256": "942b05eb2a8b71978e7c23377b7f3fc2df421e8764257498813c60913b3e260d",
       "models": [
         "JournalGroup",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "JournalPacking"
       ]
     },
     {
       "path": "core/src/recovery/group_tests.rs",
-      "sha256": "e3fe8f52da8b512781e9ad00c8e35bafad8e25de07cc69ca7e111d14e09dd4ea",
+      "sha256": "befca1f76a17ddc2f6489f53702bcadce125eca2d1baf28cf8d81d8d90a5c733",
       "models": [
         "JournalGroup",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "JournalPacking"
       ]
     },
     {
       "path": "core/src/recovery/health.rs",
-      "sha256": "2c281521f0e8a2dd6f961da470ad057596bd23352fe19f921eec812dfee52a10",
+      "sha256": "3788269e9ed956a2dd7d2d4af722570bca495ce51d78a59589d914ba21480fdd",
       "models": [
         "HealthSnapshot",
         "DisasterRecoveryProjection"
@@ -946,12 +954,13 @@
     },
     {
       "path": "core/src/recovery/terminal.rs",
-      "sha256": "7083d9d196731de9b9dd43771e2f70ca8df087ce888d50d1d3ce87218bd58410",
+      "sha256": "7bbbbe3c7b5d4b3f49a19775024a17fc9121cc7b1a677b642bb43ad8c52d0be0",
       "models": [
         "JournalGroup",
         "Finality",
         "DisasterRecovery",
-        "PooledExecution"
+        "PooledExecution",
+        "JournalPacking"
       ]
     },
     {
@@ -972,12 +981,13 @@
     },
     {
       "path": "core/src/recovery/policy.rs",
-      "sha256": "69dc9ee7a3afd68db9a6cc95eccd377e2dd13ac13da9496dd234cd55e9053384",
+      "sha256": "357eb1864d18e8e144e81d5f5b9da5f43afe8249f3c6bfea2dd48a2ff49f28fb",
       "models": [
         "PooledExecution",
         "SolanaRetainedAttempt",
         "IntentCancellation",
-        "JournalGroup"
+        "JournalGroup",
+        "JournalPacking"
       ]
     },
     {
@@ -1090,10 +1100,11 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "5c4b566f8f49b61278353fd626a4b5f902d96e3fb5ffefd9c8e9e369cb4f103a",
+      "sha256": "6d6039d5da914936dac3d63324424a7b8f75b94cee9bffdcde3cbe55fe1e29b3",
       "models": [
         "PoolAssignment",
-        "PooledExecution"
+        "PooledExecution",
+        "DisasterRecoveryProjection"
       ]
     },
     {
@@ -1102,6 +1113,21 @@
       "models": [
         "PoolAssignment",
         "PooledExecution"
+      ]
+    },
+    {
+      "path": "core/src/recovery/metrics.rs",
+      "sha256": "0b62cad67a4e16a2fdd2682c7d6b9c8a38aba668e06db9152cbd682d2c937548",
+      "models": [
+        "JournalPacking",
+        "HealthSnapshot"
+      ]
+    },
+    {
+      "path": "twmq/src/metrics.rs",
+      "sha256": "a4b9cc95d668219d4e01d04a8b2c7b7e0290562889730fb7024a39cdaef97405",
+      "models": [
+        "QueueLease"
       ]
     }
   ],

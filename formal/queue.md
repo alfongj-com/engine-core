@@ -11,8 +11,10 @@ scheduler are outside the model.
 The model has one reusable job ID, up to two admissions, two lease issuances,
 two concurrent completion callers, two physical Redis sessions, and two
 completion invocations. Callers can finish an old borrowed job or duplicate a
-completion. `WATCH`, `EXISTS`, and `EXEC` are separate steps: expiry, competing
-completion, or connection abandonment may interleave between them. Success,
+completion. The client pipelines `WATCH` and `EXISTS` in one round trip, on one
+exclusive connection. It requires both replies before issuing `MULTI/EXEC`.
+The model retains distinct commands. Expiry, competing completion or connection
+abandonment may interleave between them. Success,
 permanent failure, immediate nack, delayed nack, cancellation, and pruning are
 available transitions. A caller can abandon its connection at every completion
 step.

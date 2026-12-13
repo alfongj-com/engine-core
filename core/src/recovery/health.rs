@@ -49,6 +49,15 @@ impl RecoveryJournal {
     /// a health-only owner. It can answer pending probes without making them
     /// compete for another turn. No probe can authorize the mutation itself.
     pub(super) async fn healthy_locked(&self) -> Result<Control> {
+        self.observe_for_waiters(self.read_health()).await
+    }
+
+    /// Only wrap checks that read the current SQL control and projection,
+    /// then validate the exact checkpoint, primary role and run in Redis.
+    pub(super) async fn observe_for_waiters<T>(
+        &self,
+        check: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
         let observers = {
             // Close membership BEFORE reading SQLite or observing Redis.
             // Every subscriber on this sender therefore predates both reads.
@@ -61,7 +70,7 @@ impl RecoveryJournal {
                 Some(std::mem::replace(&mut *probes, watch::Sender::new(None)))
             }
         };
-        let result = self.read_health().await;
+        let result = check.await;
         if let Some(observers) = observers {
             observers.send_replace(Some(result.as_ref().map(|_| ()).map_err(Clone::clone)));
         }

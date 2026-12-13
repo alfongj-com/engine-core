@@ -25,10 +25,29 @@ restart are nondeterministic. Every positive configuration is checked with
 
 The fault configurations break staging visibility, isolation, rollback, the
 halt fence, attribution, reply ordering, cancellation or continuity. Two witness
-configurations require shared success and repair to be reachable. Separate
-queues prevent a terminal decision from revoking a grant in its own group.
-The production packing targets are 64 rows and 4 MiB. A single larger legal
-request runs alone. The EVM producer authorizes at most 32 contiguous borrowed
+configurations require shared success and repair to be reachable.
+
+## JournalPacking
+
+[JournalPacking.tla](tla/JournalPacking.tla) explores arbitrary arrival orders
+of six operations, including two same-phase retries, a two-ID range and
+conflicts at each end of the range. It checks a FIFO prefix, a nonempty turn
+for a waiting caller, isolation between phases, a bounded row count and a
+frozen membership. Faults omit the tail of a range, ignore an overlap, skip
+the blocked head, stall, enlarge a frozen group or exceed its budget. Two
+witnesses require distinct phases to share a checkpoint and a partially
+overlapping range to defer the rest of the queue.
+
+[Group::take](../core/src/recovery/group.rs) applies those rules to admissions,
+preflight, authorization, preparation failures and final observations. A
+later settlement can never revoke a grant **within the same commit**.
+The model uses four slots. The [production limit](../core/src/recovery/policy.rs)
+is 128 rows per turn, 64 rows per caller, with a 4 MiB packing target. A
+single larger legal request runs alone. Kani checks the actual integer limits.
+The [mixed-phase test](../core/src/recovery/group_tests.rs) holds the owner
+at acknowledgement and inspects the two groups and their individual replies.
+
+The EVM producer authorizes at most 32 contiguous borrowed
 transactions per range. It checks wallet ownership before and after the range
 and at every later dispatch slot. A transport loss retains the entire signed
 reservation. No assumption is made that every authorized wire reached a node.
@@ -39,7 +58,11 @@ reservation. No assumption is made that every authorized wire reached a node.
 arrivals, loss of Redis, disconnection, and shutdown. A positive reply belongs
 to a successful check that **started after the probe arrived**. [The owner](../core/src/recovery/health.rs)
 swaps out the subscription channel before reading either store. A standalone
-probe, reader or writer can own that fresh observation. Callers that
+probe, reader or writer can own that fresh observation. A new writer can
+also serve a second generation of probes by freezing them before the SQL
+acknowledgement revalidates control, halt and pending state. The result waits
+for both the FULL commit and the following Redis primary/run/marker check.
+A pending repair retains its original single generation. Callers that
 arrive during repair cannot subscribe to the old result. There is no TTL. Lane,
 capacity and owned-operation guards retain their original ordering. A waiter
 can leave before registration. The owner must finish repair even if its client

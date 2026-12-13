@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 #[cfg(test)]
 use policy::MAX_BYTES;
-use policy::MAX_ROWS;
+use policy::MAX_CALL_ROWS;
 
 pub(super) enum Change<T> {
     Unchanged(T),
@@ -18,66 +18,123 @@ pub(super) enum Change<T> {
     Halt,
 }
 
-type Apply<T> = Box<dyn FnOnce(&Connection) -> Result<Change<T>> + Send>;
-struct Entry<T> {
-    rows: usize,
-    bytes: usize,
-    apply: Apply<T>,
-    reply: oneshot::Sender<Result<T>>,
+/// Distinct phases may share a disk flush only for disjoint IDs. In
+/// particular a later terminal write cannot revoke an earlier wire grant
+/// inside the same authority transaction. Same-phase duplicates still see
+/// earlier savepoints, including attempts competing for the same replay key.
+pub(super) enum Operation {
+    Admission(String),
+    Preflight(String),
+    Broadcast(Vec<String>),
+    Terminal(String),
+    Failure(String),
 }
 
-/// Separate queues for admission, preflight, broadcast and terminal decisions.
-/// In particular, a later terminal decision cannot revoke an earlier grant
-/// *inside* the transaction that first issues that grant.
-pub(super) struct Group<T> {
-    operation: &'static str,
-    waiting: Mutex<HashMap<fairness::ChainScope, VecDeque<Entry<T>>>>,
-}
-
-impl<T: Send + 'static> Group<T> {
-    pub(super) fn new(operation: &'static str) -> Self {
-        Self {
-            operation,
-            waiting: Mutex::new(HashMap::new()),
+impl Operation {
+    fn ids(&self) -> &[String] {
+        match self {
+            Self::Admission(id) | Self::Preflight(id) | Self::Terminal(id) | Self::Failure(id) => {
+                std::slice::from_ref(id)
+            }
+            Self::Broadcast(ids) => ids,
         }
     }
 
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Admission(_) => "admission",
+            Self::Preflight(_) => "replay_validation",
+            Self::Broadcast(_) => "broadcast",
+            Self::Terminal(_) => "terminal",
+            Self::Failure(_) => "preparation_failure",
+        }
+    }
+}
+
+type Apply = Box<dyn FnOnce(&Connection) -> Result<Change<()>> + Send>;
+struct Entry {
+    operation: Operation,
+    bytes: usize,
+    apply: Apply,
+    reply: oneshot::Sender<Result<()>>,
+}
+
+#[derive(Default)]
+pub(super) struct Group {
+    waiting: Mutex<HashMap<fairness::ChainScope, VecDeque<Entry>>>,
+}
+
+impl Group {
     // Freeze the group before the first health observation. Even the last
     // member must be covered by a fresh Redis run/role/marker check.
-    fn take(&self, chain: fairness::ChainScope) -> Vec<Entry<T>> {
+    fn take(&self, chain: fairness::ChainScope) -> Vec<Entry> {
         let mut queues = self.waiting.lock().expect("journal group lock poisoned");
         let Some(queue) = queues.get_mut(&chain) else {
             return Vec::new();
         };
-        let (mut rows, mut bytes) = (0usize, 0usize);
-        let mut entries = Vec::new();
-        while let Some(next) = queue.front() {
-            if !policy::fits(rows, bytes, next.rows, next.bytes) {
+        let (mut rows, mut bytes, mut count) = (0usize, 0usize, 0usize);
+        let mut phases = HashMap::new();
+        let mut label = queue[0].operation.label();
+        for next in queue.iter() {
+            let ids = next.operation.ids();
+            if !policy::fits(rows, bytes, ids.len(), next.bytes) {
                 break;
             }
-            rows += next.rows;
+            let phase = std::mem::discriminant(&next.operation);
+            if ids
+                .iter()
+                .any(|id| phases.get(id).is_some_and(|prev| *prev != phase))
+            {
+                break;
+            }
+            for id in ids {
+                phases.insert(id, phase);
+            }
+            if label != next.operation.label() {
+                label = "mixed";
+            }
+            rows += ids.len();
             bytes = bytes.saturating_add(next.bytes);
-            entries.push(queue.pop_front().expect("checked queue front"));
+            count += 1;
         }
+        let entries = queue.drain(..count).collect();
         if queue.is_empty() {
             queues.remove(&chain);
         }
-        metrics::group(self.operation, rows);
+        metrics::group(label, rows);
         entries
     }
 
     /// Called strictly inside run_owned. A disconnected caller retains its
     /// registration (and admission permit) until the reply is resolved.
-    pub(super) async fn submit(
+    pub(super) async fn submit<T: Send + Sync + 'static>(
         &self,
         journal: &RecoveryJournal,
-        rows: usize,
+        operation: Operation,
         bytes: usize,
         apply: impl FnOnce(&Connection) -> Result<Change<T>> + Send + 'static,
     ) -> Result<T> {
-        if !(1..=MAX_ROWS).contains(&rows) {
+        if !(1..=MAX_CALL_ROWS).contains(&operation.ids().len()) {
             return Err(RecoveryError::Invalid("invalid journal group size"));
         }
+        let label = operation.label();
+        // Keep each typed return value private until the common durability
+        // barrier grants it. The blocking closure is its only writer.
+        let value = Arc::new(OnceLock::new());
+        let staged = value.clone();
+        let apply = Box::new(move |conn: &Connection| {
+            let (changed, answer) = match apply(conn)? {
+                Change::Changed(answer) => (true, answer),
+                Change::Unchanged(answer) => (false, answer),
+                Change::Halt => return Ok(Change::Halt),
+            };
+            staged.set(answer).map_err(|_| RecoveryError::Storage)?;
+            Ok(if changed {
+                Change::Changed(())
+            } else {
+                Change::Unchanged(())
+            })
+        });
         let (reply, mut result) = oneshot::channel();
         let chain = fairness::current();
         self.waiting
@@ -86,16 +143,22 @@ impl<T: Send + 'static> Group<T> {
             .entry(chain)
             .or_default()
             .push_back(Entry {
-                rows,
+                operation,
                 bytes,
-                apply: Box::new(apply),
+                apply,
                 reply,
             });
         loop {
             let _guard = tokio::select! {
                 biased;
-                answer = &mut result => return answer.map_err(|_| RecoveryError::Storage)?,
-                guard = journal.serial_guard(self.operation) => guard,
+                answer = &mut result => {
+                    answer.map_err(|_| RecoveryError::Storage)??;
+                    return Arc::into_inner(value).and_then(OnceLock::into_inner).ok_or(RecoveryError::Storage);
+                }
+                guard = async {
+                    let lane = journal.lane_permit(label).await;
+                    journal.serial_guard_with_lane("group", lane).await
+                } => guard,
             };
             // Lock acquisition and enqueue order can differ. Always serve a
             // bounded FIFO prefix and yield the lock before another turn.
@@ -124,10 +187,7 @@ impl<T: Send + 'static> Group<T> {
         }
     }
 
-    async fn execute(
-        journal: &RecoveryJournal,
-        operations: Vec<Apply<T>>,
-    ) -> Result<Vec<Result<T>>> {
+    async fn execute(journal: &RecoveryJournal, operations: Vec<Apply>) -> Result<Vec<Result<()>>> {
         journal.healthy_locked().await?;
         let result = journal.db(move |conn| {
             let mut tx = conn.transaction()?;

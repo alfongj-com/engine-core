@@ -22,6 +22,27 @@ use twmq::{
     redis::{self, AsyncCommands},
 };
 
+// Fault tests can keep one manual lock across several reconciliation
+// passes. The queue captures this read in its lease-acquisition script.
+impl SolanaExecutorJobHandler {
+    async fn execute_transaction(
+        &self,
+        rpc_client: &RpcClient,
+        job_data: &SolanaExecutorJobData,
+        lock: &TransactionLock,
+        attempt_number: u32,
+    ) -> JobResult<SolanaExecutorResult, SolanaExecutorError> {
+        let id = &job_data.transaction_id;
+        let stored = self
+            .storage
+            .get_attempt(id, lock)
+            .await
+            .map_err(|e| self.handle_redis_error(e, id))?;
+        self.execute_claim(rpc_client, job_data, lock, attempt_number, stored)
+            .await
+    }
+}
+
 struct Fixture {
     handler: SolanaExecutorJobHandler,
     redis: redis::aio::ConnectionManager,
@@ -2545,4 +2566,133 @@ async fn permanent_unsigned_job_result_requires_a_live_owner_and_persists_before
         .unwrap();
     f.cleanup().await;
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL"]
+async fn leased_claim_keeps_exact_attempt_and_rejects_cross_id_and_stale_writes() {
+    let f = Fixture::new().await;
+    let storage = &f.handler.storage;
+    let old_owner = processing_queue_lease(&f, "old").await;
+    let new_owner = processing_queue_lease(&f, "new").await;
+    let (old, missing) = storage
+        .claim_attempt("intent", Some(&old_owner))
+        .await
+        .unwrap();
+    assert!(missing.is_none());
+    assert!(
+        storage
+            .store_attempt_if_not_exists("foreign", &f.attempt, &old)
+            .await
+            .is_err()
+    );
+    assert!(!storage.has_attempt("foreign").await.unwrap());
+    assert!(
+        storage
+            .store_attempt_if_not_exists("intent", &f.attempt, &old)
+            .await
+            .unwrap()
+    );
+    let key = storage.attempt_key("intent");
+    let mut redis = f.redis.clone();
+    let _: () = redis.expire(&key, 600).await.unwrap();
+    let before: String = redis.get(&key).await.unwrap();
+    assert!(matches!(
+        storage.claim_attempt("intent", Some(&new_owner)).await,
+        Err(LockError::AlreadyLocked)
+    ));
+    assert!(redis.ttl::<_, i64>(&key).await.unwrap() > 0);
+    let _: () = redis.del(old_owner.lease_key()).await.unwrap();
+    let (new, claimed) = storage
+        .claim_attempt("intent", Some(&new_owner))
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_string(&claimed.unwrap()).unwrap(), before);
+    assert_eq!(redis.ttl::<_, i64>(&key).await.unwrap(), -1);
+    assert!(storage.get_attempt("intent", &old).await.is_err());
+    assert!(
+        storage
+            .update_attempt("intent", &f.attempt, &old)
+            .await
+            .is_err()
+    );
+    old.release().await.unwrap();
+    let foreign = storage.try_acquire_lock("foreign").await.unwrap();
+    assert!(storage.get_attempt("intent", &foreign).await.is_err());
+    assert!(
+        storage
+            .update_attempt("intent", &f.attempt, &foreign)
+            .await
+            .is_err()
+    );
+    assert!(
+        storage
+            .resume_reconciliation("intent", &foreign)
+            .await
+            .is_err()
+    );
+    let mut changed = f.attempt.clone();
+    changed.signed_transaction = Some("substitution".to_owned());
+    assert!(
+        storage
+            .update_attempt("intent", &changed, &new)
+            .await
+            .is_err()
+    );
+    changed = f.attempt.clone();
+    changed.restored_from_journal = true;
+    assert!(
+        storage
+            .update_attempt("intent", &changed, &new)
+            .await
+            .is_err()
+    );
+    assert_eq!(redis.get::<_, String>(&key).await.unwrap(), before);
+    let mut debited = f.attempt.clone();
+    debited.broadcast_attempts = 1;
+    storage
+        .update_attempt("intent", &debited, &new)
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .update_attempt("intent", &f.attempt, &new)
+            .await
+            .is_err()
+    );
+    let _: () = redis.del(&key).await.unwrap();
+    assert!(
+        storage
+            .update_attempt("intent", &debited, &new)
+            .await
+            .is_err()
+    );
+    assert!(!storage.has_attempt("intent").await.unwrap());
+    foreign.release().await.unwrap();
+    new.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL"]
+async fn lease_claim_does_not_install_a_lock_on_a_wrong_type_attempt_or_mismatched_job() {
+    let f = Fixture::new().await;
+    let storage = &f.handler.storage;
+    let owner = processing_queue_lease(&f, "owner").await;
+    let key = storage.attempt_key("intent");
+    let mut redis = f.redis.clone();
+    let _: () = redis.lpush(&key, "corrupt").await.unwrap();
+    assert!(matches!(
+        storage.claim_attempt("intent", Some(&owner)).await,
+        Err(LockError::RedisError(_))
+    ));
+    let lock_key = format!("{}:solana_tx_lock:intent", f.namespace);
+    assert!(!redis.exists::<_, bool>(&lock_key).await.unwrap());
+    let mut job = f.job();
+    job.job.id = "foreign".to_owned();
+    assert!(matches!(assert_nack(f.handler.process(&job).await),
+        SolanaExecutorError::InternalError{message} if message.contains("Queue ID")));
+    assert!(!redis.exists::<_, bool>(&lock_key).await.unwrap());
+    assert_eq!(f.handler.rpc_cache.len(), 0);
+    f.cleanup().await;
 }

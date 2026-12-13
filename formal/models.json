@@ -642,6 +642,42 @@
     "kind": "witness"
   },
   {
+    "module": "SolanaProcessingLease",
+    "config": "SolanaProcessingLease_other_id.cfg",
+    "expected": "invariant:SameId",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaProcessingLease",
+    "config": "SolanaProcessingLease_substitute.cfg",
+    "expected": "invariant:SameWire",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaProcessingLease",
+    "config": "SolanaProcessingLease_refund.cfg",
+    "expected": "invariant:NoRefund",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaProcessingLease",
+    "config": "SolanaProcessingLease_resurrect.cfg",
+    "expected": "invariant:OnlyExplicitRestoration",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaProcessingLease",
+    "config": "SolanaProcessingLease_skip_final.cfg",
+    "expected": "invariant:CheckAfterAuthorization",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaProcessingLease",
+    "config": "SolanaProcessingLease_handoff.cfg",
+    "expected": "invariant:NoTakeoverAndSend",
+    "kind": "witness"
+  },
+  {
     "module": "QueueRebuild",
     "config": "QueueRebuild.cfg",
     "expected": "pass",
@@ -1071,6 +1107,60 @@
     "module": "PoolAssignment",
     "config": "PoolAssignment_archive.cfg",
     "expected": "invariant:NoArchivedRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking_tail.cfg",
+    "expected": "invariant:Disjoint",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking_ignore.cfg",
+    "expected": "invariant:Disjoint",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking_skip.cfg",
+    "expected": "invariant:FIFO",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking_stall.cfg",
+    "expected": "invariant:Progress",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking_late.cfg",
+    "expected": "invariant:Cut",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking_budget.cfg",
+    "expected": "invariant:Bound",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking_mixed.cfg",
+    "expected": "invariant:NoSharedTurn",
+    "kind": "witness"
+  },
+  {
+    "module": "JournalPacking",
+    "config": "JournalPacking_ordered.cfg",
+    "expected": "invariant:NoConflictCut",
     "kind": "witness"
   }
 ]

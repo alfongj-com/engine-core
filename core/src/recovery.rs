@@ -25,7 +25,7 @@ mod health;
 mod policy;
 use policy::{Action, Decision, Phase};
 mod terminal;
-use group::{Change, Group};
+use group::{Change, Group, Operation};
 pub mod metrics;
 
 struct SerialGuard<'a> {
@@ -236,11 +236,7 @@ pub struct RecoveryJournal {
     redis: ConnectionManager,
     serial: AsyncMutex<()>,
     fairness: fairness::JournalFairness,
-    admissions: Group<AdmissionReservation>,
-    broadcasts: Group<()>,
-    terminals: Group<bool>,
-    failures: Group<Option<Value>>,
-    preflights: Group<()>,
+    group: Group,
     admission_slots: Arc<Semaphore>,
     health_slots: Arc<Semaphore>,
     probes: health::Probes,
@@ -904,11 +900,7 @@ impl RecoveryJournal {
             redis: redis_connection(redis_url).await?,
             serial: AsyncMutex::new(()),
             fairness: fairness::JournalFairness::new(),
-            admissions: Group::new("admission"),
-            broadcasts: Group::new("broadcast"),
-            terminals: Group::new("terminal"),
-            failures: Group::new("preparation_failure"),
-            preflights: Group::new("replay_validation"),
+            group: Group::default(),
             admission_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_ADMISSIONS)),
             health_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_HEALTH_CHECKS)),
             probes: Mutex::new(tokio::sync::watch::Sender::new(None)),
@@ -1088,7 +1080,8 @@ impl RecoveryJournal {
         }
         self.observe_checkpoint(&current, pending.as_ref()).await?;
         if let Some(pending) = pending {
-            self.complete_pending(&current, pending).await?;
+            self.publish_pending(&current, &pending).await?;
+            self.acknowledge_pending(&current, pending).await?;
         }
         Ok(current)
     }
@@ -1120,10 +1113,10 @@ impl RecoveryJournal {
         Ok(())
     }
 
-    async fn complete_pending(
+    async fn publish_pending(
         &self,
         current: &Control,
-        pending: projection::PendingUpdate,
+        pending: &projection::PendingUpdate,
     ) -> Result<()> {
         let mirror_timer = metrics::timer("checkpoint", "redis_mirror");
         let result: redis::RedisResult<i32> = PUBLISH_CHECKPOINT_SCRIPT
@@ -1166,6 +1159,14 @@ impl RecoveryJournal {
                 let _ = resume.await;
             }
         }
+        Ok(())
+    }
+
+    async fn acknowledge_pending(
+        &self,
+        current: &Control,
+        pending: projection::PendingUpdate,
+    ) -> Result<()> {
         let result = self
             .db(move |conn| projection::acknowledge(conn, &pending))
             .await;
@@ -1192,7 +1193,12 @@ impl RecoveryJournal {
         } = transition;
         // The primary/run/marker observation and application share one Redis
         // command. Post-apply and post-ack checks remain independent.
-        self.complete_pending(&current, pending).await
+        self.publish_pending(&current, &pending).await?;
+        // Acknowledge re-reads and validates control, halt and the full pending
+        // row before its FULL commit, then observes Redis again. Only probes
+        // already waiting before that fresh pair of checks share the result.
+        self.observe_for_waiters(self.acknowledge_pending(&current, pending))
+            .await
     }
     pub async fn reserve_admission(
         self: &Arc<Self>,
@@ -1219,7 +1225,7 @@ impl RecoveryJournal {
         let (kind, id, fingerprint) = (kind.to_owned(), id.to_owned(), fingerprint.to_owned());
         self.run_owned(move |journal| async move {
             let _permit = _permit;
-            journal.admissions.submit(&journal, 1, encoded.len(), move |conn| {
+            journal.group.submit(&journal, Operation::Admission(id.clone()), encoded.len(), move |conn| {
                 let old = lookup(conn, &id)?;
                 if old.as_ref().is_some_and(|r| r.kind != kind || r.fingerprint != fingerprint) {
                     return Err(RecoveryError::Conflict);

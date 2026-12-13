@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import socket
 
 from pool_fixture import PREFIX, TOKEN_HEADER, build_binaries, local_fixture, require, verify_transfers
 
@@ -68,6 +69,25 @@ def check_no_secrets(f):
         require(all(key not in data for key in needles), "Fixture secret escaped into durable state or logs")
 
 
+def verify_halt(f):
+    """A lost checkpoint must reject fresh admissions and archived retries."""
+    before = f.counts()
+    marker = (f.env["APP__QUEUE__EXECUTION_NAMESPACE"] + ":recovery:checkpoint").encode()
+    with socket.create_connection(("127.0.0.1", f.redis_port), timeout=5) as conn:
+        conn.sendall(b"*2\r\n$3\r\nDEL\r\n$%d\r\n%s\r\n" % (len(marker), marker))
+        with conn.makefile("rb") as reader:
+            require(reader.readline(64) == b":1\r\n", "Expected one disposable checkpoint")
+    for family in f.families:
+        for identifier in (f"{family}-recovery-test", f"{family}-0"):
+            code, _ = f.http.request(f"{PREFIX}/{family}", f.body(family, identifier), f.auth)
+            require(code == 503, "Submission bypassed a missing checkpoint")
+    require(f.http.request("/health")[0] == 503, "Readiness reported success after continuity loss")
+    require(f.counts() == before, "A failed continuity check admitted work")
+    with f.read() as db:
+        require(db.execute("SELECT halted FROM control").fetchone() == (1,), "Expected durable halt")
+    print("Verified missing-checkpoint rejection on new submissions and retries.")
+
+
 def run(f, args):
     rejection_checks(f)
     jobs = [(family, f"{family}-{i}") for i in range(args.count) for family in f.families]
@@ -111,11 +131,13 @@ def run(f, args):
             f.submit(family, identifier, archived_signer=assignments[identifier])
             require(f.status(identifier)["signerAddress"] == assignments[identifier], "Lost archived result")
         require(f.counts() == (len(jobs),) * 3, "Archived retry created work")
-    check_no_secrets(f)
     for family, counts in settled.items():
         print(f"{family.upper()}  {sum(counts)} settled   transactions per signer  {counts}")
         print(json.dumps(f.status(f"{family}-0"), indent=2))
     print("Verified chain receipts, sender balances, idempotency and final outcomes.")
+    if args.check_restart:
+        verify_halt(f)
+    check_no_secrets(f)
 
 
 def main():

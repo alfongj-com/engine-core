@@ -16,14 +16,21 @@ token matches and its expiring lease key exists.
 One Redis Lua operation checks the claimant and prior owner before replacing a
 lock. It refuses a dead claimant and a live prior owner. It can replace a known
 owner record immediately after the prior queue lease is lost. Concurrent
-claimants compete in that same operation; only one wins.
+claimants compete in that same operation. Only one wins. On a successful
+queue claim the same script reads the attempt and removes its legacy TTL.
+The job ID must equal the transaction ID. The Rust storage methods reject
+locks belonging to any other transaction or namespace.
 
 Attempt reads, writes and the final pre-RPC ownership check require the exact
 processing-lock value and a live queue lease. A stale worker cannot update the
 replacement's attempt or remove its lock. Release remains compare-and-delete.
-The durable journal still controls broadcast permission and retains the exact
-signed wire. This change creates no signature, changes no retry budget and
-relaxes no expiry, finality or recovery rule.
+The journal controls broadcast permission and retains the exact signed wire.
+The first projection charges its first broadcast with the insert. Losing
+the reply can burn credit. Subsequent updates refuse missing attempts,
+changed wire, signature, blockhash or restoration mode, and decreasing
+broadcast counts. Only explicit restoration can rebuild a missing retained
+attempt. The last ownership check follows the journal permission and
+precedes the RPC. Expiry after that check cannot retract an in-flight send.
 
 ## Compatibility and limits
 
@@ -50,8 +57,13 @@ journal support.
 
 Real-Redis regressions cover immediate takeover after lease expiry, mismatched
 metadata, stale attempt writes, concurrent claimants, stale release and legacy
-lock refusal. `SolanaProcessingLease` models the new ownership rule, with required
-counterexamples for stale mutation and live-owner stealing, plus a reachable
-takeover witness. The finite model abstracts Redis's atomic scripts and does
+lock refusal. Tests also exercise unrelated owners, the combined read,
+corrupt attempt types, immutable bytes, deletion and counter regression.
+[SolanaProcessingLease](../../formal/tla/SolanaProcessingLease.tla) models two
+claimants, one record, an unrelated target, projection loss and a small debit
+counter. Faults exercise stale mutation, live-owner theft, wrong-ID access,
+wire substitution, credit refund, accidental resurrection and missing
+pre-dispatch verification. Witnesses require takeover and sending to be
+reachable. The finite model abstracts Redis's atomic scripts and does
 not prove Lua parsing, timing, RPC behavior or whole-service correctness. Those
 remain regression and process-test obligations.

@@ -120,35 +120,42 @@ impl RecoveryJournal {
         let bytes = payload.len() + proof.as_ref().map_or(0, |p| p.0.len());
         self.run_owned(move |journal| async move {
             journal
-                .failures
-                .submit(&journal, 1, bytes, move |conn| {
-                    let record = lookup(conn, &id)?
-                        .ok_or(RecoveryError::RecoveryRequired("untracked failure"))?;
-                    if record.kind != kind
-                        || record.fingerprint != fingerprint
-                        || canonical(&record.payload)? != payload
-                    {
-                        return Err(RecoveryError::Conflict);
-                    }
-                    if record.state == AdmissionState::Terminal {
-                        return Ok(Change::Unchanged(retained_failure(conn, &record)?));
-                    }
-                    let Some((encoded, error)) = proof else {
-                        return Ok(Change::Unchanged(None));
-                    };
-                    let phase = record.state.phase(record.replay_key.is_some());
-                    if phase.decide(Action::Reject {
-                        attempted: attempted(conn, &id)?,
-                    }) != Decision::Write(Phase::Rejected)
-                    {
-                        return Ok(Change::Unchanged(None));
-                    }
-                    conn.prepare_cached("INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)")?
+                .group
+                .submit(
+                    &journal,
+                    Operation::Failure(id.clone()),
+                    bytes,
+                    move |conn| {
+                        let record = lookup(conn, &id)?
+                            .ok_or(RecoveryError::RecoveryRequired("untracked failure"))?;
+                        if record.kind != kind
+                            || record.fingerprint != fingerprint
+                            || canonical(&record.payload)? != payload
+                        {
+                            return Err(RecoveryError::Conflict);
+                        }
+                        if record.state == AdmissionState::Terminal {
+                            return Ok(Change::Unchanged(retained_failure(conn, &record)?));
+                        }
+                        let Some((encoded, error)) = proof else {
+                            return Ok(Change::Unchanged(None));
+                        };
+                        let phase = record.state.phase(record.replay_key.is_some());
+                        if phase.decide(Action::Reject {
+                            attempted: attempted(conn, &id)?,
+                        }) != Decision::Write(Phase::Rejected)
+                        {
+                            return Ok(Change::Unchanged(None));
+                        }
+                        conn.prepare_cached(
+                            "INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)",
+                        )?
                         .execute(params![id, encoded])?;
-                    conn.prepare_cached("UPDATE admissions SET state='terminal' WHERE id=?")?
-                        .execute([id])?;
-                    Ok(Change::Changed(Some(error)))
-                })
+                        conn.prepare_cached("UPDATE admissions SET state='terminal' WHERE id=?")?
+                            .execute([id])?;
+                        Ok(Change::Changed(Some(error)))
+                    },
+                )
                 .await
         })
         .await

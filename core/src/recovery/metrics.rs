@@ -23,7 +23,7 @@ static GROUPS: LazyLock<HistogramVec> = LazyLock::new(|| {
             "tw_engine_journal_group_size",
             "Intents or health probes per journal group, including read-only and rejected operations.",
         )
-        .buckets(vec![1., 2., 4., 8., 16., 32., 64.]),
+        .buckets(vec![1., 2., 4., 8., 16., 32., 64., 128.]),
         &["operation"],
     )
     .expect("static journal group metric definition")

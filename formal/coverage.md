@@ -14,6 +14,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 | WATCH state belongs to one completion transaction | Queue model + shared-session regression | Redis/client implementation is trusted |
 | EXEC conflict is retried; command error is not replayed | Model for conflicts; real Redis partial-error test | Model per-command partial execution and outbox repair |
 | Queue indexes and payload agree across delay, cancel, prune and ID reuse | One-ID queue model + real Redis regressions | Multiple lane IDs, fairness, pruning liveness; cancellation remains ID-scoped |
+| Mixed phases share a checkpoint only for disjoint IDs | [JournalPacking](group-commit.md#journalpacking), Kani size limits, first and last member overlap tests | Larger populations, real memory and lock scheduling |
 | A committed group is equivalent to serial successful callers with failed callers rolled back | [JournalGroup](group-commit.md), savepoint and all-or-none nonce range tests, four SIGKILL cuts | SQL and fsync correctness, arbitrary group sizes and cross-module refinement |
 | A waiting probe can share only a fresh health observation | [HealthSnapshot](group-commit.md#healthsnapshot), late-arrival, cancellation, drain and capacity regressions | Watch and scheduler implementation, availability during an outage |
 | An EOA arrival racing a retiring wallet remains scheduled | [EoaWake](group-commit.md#eoawake), real Redis simultaneous retries and expired-owner tests | Success of Redis commands, administrative deletion and eventual worker progress |

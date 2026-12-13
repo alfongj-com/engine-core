@@ -12,7 +12,7 @@ assertions in temporary source trees.
 |---|---|---|
 | Choose a signer | [routing.rs](../core/src/pools/routing.rs) | For 1–256 members, the entire 64-bit hash falls in the selected bucket. A retry gets the looked-up index or fails if the pin is absent or invalid. |
 | Authorize an action | [policy.rs](../core/src/recovery/policy.rs) | [The reference matrix](rust/src/state_table.rs) lists all 7 phases × 13 action variants including flag combinations. Check each result and independently exclude sending after unsigned failure, cancellation or quarantine. |
-| Bound group size | [fits](../core/src/recovery/policy.rs) | No wrapped sum, no group above 64 rows, and no multi-request group above 4 MiB. A single large legal item can run alone. |
+| Bound group size | [fits](../core/src/recovery/policy.rs) | No wrapped sum, no caller above 64 rows, no group above 128 rows, and no multi-request group above 4 MiB. A single large legal item can run alone. |
 | Spend a Solana recovery grant | [recovery_credit](../core/src/recovery/policy.rs) | Monotone consumption up to 20, no second credit inside two seconds, no replenishment on clock rollback and no grant for malformed counters or times. |
 | Adjust replacement fees | [fee_math.rs](../executors/src/eoa/worker/fee_math.rs) | [Arithmetic specification](fees.md) including caps, priority and overflow. |
 
@@ -34,6 +34,14 @@ loss of the projection, retries and a terminal decision all interleave.
   assignment before selecting. [Routing](../core/src/pools.rs) orders keys
   by public address. For fresh work it hashes the framed pool, chain and ID.
   The journal compares the full canonical job, including the public credential.
+* The [HTTP guard](../server/src/http/server.rs) retains the mutation pressure
+  limit on both registered POST routes. Their first side effect must remain
+  the journal reservation. They validate locally, read the previous pin and
+  can read queue counts. The reservation performs the fresh health check,
+  including on exact archived retries. The [local test](../scripts/local_pool.py)
+  removes a real marker and requires both routes to reject fresh and archived
+  IDs without changing the record count. A handler that signs, writes or
+  sends data elsewhere before reservation would need its own earlier guard.
 * [Startup inventory](../core/src/recovery/inventory.rs) checks unresolved
   assignments before workers run. Changing indexes cannot change a pin.
   After terminal settlement, an exact retry can return the archived public

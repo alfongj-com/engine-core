@@ -75,8 +75,8 @@ mod proofs {
         let bytes: usize = kani::any();
         let more_rows: usize = kani::any();
         let more_bytes: usize = kani::any();
-        let expected = more_rows > 0
-            && (rows as u128 + more_rows as u128) <= 64
+        let expected = (1..=64).contains(&more_rows)
+            && (rows as u128 + more_rows as u128) <= 128
             && if rows == 0 {
                 bytes == 0
             } else {
@@ -87,7 +87,7 @@ mod proofs {
             "bounded group"
         );
         if expected {
-            assert!(rows + more_rows <= 64);
+            assert!(rows + more_rows <= 128);
             assert!(rows == 0 || bytes + more_bytes <= 4_194_304);
         }
     }

@@ -44,7 +44,7 @@ impl RecoveryJournal {
         let encoded = canonical(&evidence)?;
         let (kind, id) = (kind.to_owned(), id.to_owned());
         self.run_owned(move |journal| async move {
-            journal.terminals.submit(&journal, 1, encoded.len(), move |conn| {
+            journal.group.submit(&journal, Operation::Terminal(id.clone()), encoded.len(), move |conn| {
                 let record = lookup_meta(conn, &id)?;
                 if let Some(key) = &expected
                     && !record.as_ref().is_some_and(|record| {

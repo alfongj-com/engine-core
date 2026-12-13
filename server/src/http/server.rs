@@ -5,7 +5,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::{Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -248,8 +248,23 @@ async fn mutation_limit(
     })
 }
 
+/// Both pool submissions are pure validation and reads until reserve_admission,
+/// which requires an installed journal, a fresh continuity check and a durable
+/// decision before any projection. No direct signing, webhook, admin or custom
+/// RPC path is eligible. Match the registered route, never a client prefix.
+fn fenced_at_reservation(request: &Request) -> bool {
+    request.method() == Method::POST
+        && matches!(
+            request
+                .extensions()
+                .get::<MatchedPath>()
+                .map(MatchedPath::as_str),
+            Some("/v1/pools/{pool}/evm" | "/v1/pools/{pool}/solana")
+        )
+}
+
 async fn recovery_gate(request: Request, next: Next) -> Response {
-    if is_mutation(&request) {
+    if is_mutation(&request) && !fenced_at_reservation(&request) {
         if let Err(error) = engine_core::recovery::ensure_healthy().await {
             return recovery_gate_failure(error);
         }

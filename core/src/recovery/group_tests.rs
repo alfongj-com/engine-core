@@ -25,7 +25,7 @@ fn proof(nonce: u64) -> Value {
         "checkpointNumber":11,"checkpointHash":"hash-11","policy":{"mode":"finalized"}}})
 }
 
-async fn queued<T>(group: &Group<T>, count: usize) {
+async fn queued(group: &Group, count: usize) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let waiting = group
@@ -60,14 +60,14 @@ fn submit(
 
 #[test]
 fn packing_is_bounded_isolated_and_fifo_even_for_an_oversized_singleton() {
-    let group = Group::new("test");
+    let group = Group::default();
     let a = fairness::ChainScope::Evm(1);
     let b = fairness::ChainScope::Evm(2);
     for (chain, rows, bytes) in [
         (a, 1, MAX_BYTES + 1),
         (b, 3, 3),
-        (a, 32, 4),
-        (a, 32, 5),
+        (a, 64, 4),
+        (a, 64, 5),
         (a, 1, 6),
         (a, 3, MAX_BYTES),
     ] {
@@ -78,7 +78,7 @@ fn packing_is_bounded_isolated_and_fifo_even_for_an_oversized_singleton() {
             .entry(chain)
             .or_default()
             .push_back(Entry {
-                rows,
+                operation: Operation::Broadcast(vec!["test".to_owned(); rows]),
                 bytes,
                 apply: Box::new(|_| Ok(Change::Unchanged(()))),
                 reply: oneshot::channel().0,
@@ -110,11 +110,11 @@ async fn same_id_conflicts_are_local_and_cancelled_callers_keep_capacity_until_a
     let (resume, resumed) = oneshot::channel();
     *j.before_ack.lock().unwrap() = Some((entered, resumed));
     let first = submit(&j, "a", request("a"));
-    queued(&j.admissions, 1).await;
+    queued(&j.group, 1).await;
     let same = submit(&j, "a", request("a"));
     let bad = submit(&j, "a", request("changed"));
     let other = submit(&j, "b", request("b"));
-    queued(&j.admissions, 4).await;
+    queued(&j.group, 4).await;
     drop(serial);
     tokio::time::timeout(Duration::from_secs(5), paused)
         .await
@@ -179,11 +179,11 @@ async fn failed_range_rolls_back_its_prefix_and_cannot_steal_a_peer_nonce() {
         tokio::spawn(async move { j.before_broadcast_batch(values).await })
     };
     let conflict = submit(vec![wire("a", 1), wire("b", 1)]);
-    queued(&j.broadcasts, 1).await;
+    queued(&j.group, 1).await;
     let winner = submit(vec![wire("c", 1), wire("d", 2)]);
-    queued(&j.broadcasts, 2).await;
+    queued(&j.group, 2).await;
     let loser = submit(vec![wire("b", 2)]);
-    queued(&j.broadcasts, 3).await;
+    queued(&j.group, 3).await;
     drop(serial);
     assert!(matches!(
         conflict.await.unwrap(),
@@ -258,9 +258,9 @@ async fn sqlite_error_rolls_back_the_whole_group_and_latches_the_safety_gate() {
     .unwrap();
     let serial = j.serial.lock().await;
     let first = submit(&j, "a", request("a"));
-    queued(&j.admissions, 1).await;
+    queued(&j.group, 1).await;
     let second = submit(&j, "b", request("b"));
-    queued(&j.admissions, 2).await;
+    queued(&j.group, 2).await;
     drop(serial);
     for result in [first, second] {
         assert!(matches!(
@@ -292,11 +292,11 @@ async fn conflicting_terminal_in_same_group_retains_both_witnesses_without_a_suc
         tokio::spawn(async move { j.record_eoa_terminal("eoa", "a", &key(1), value).await })
     };
     let first = submit(proof(1));
-    queued(&j.terminals, 1).await;
+    queued(&j.group, 1).await;
     let mut reverted = proof(1);
     reverted["outcome"] = json!("reverted");
     let second = submit(reverted);
-    queued(&j.terminals, 2).await;
+    queued(&j.group, 2).await;
     drop(serial);
     for reply in [first, second] {
         assert!(matches!(
@@ -374,4 +374,105 @@ async fn grouped_attempts_reopen_as_one_complete_checkpoint_at_every_crash_cut()
 
 pub(in crate::recovery) fn crash_group() -> Vec<Broadcast> {
     vec![wire("a", 1), wire("b", 2), wire("c", 3)]
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn disjoint_phases_share_one_checkpoint_but_a_range_fences_every_id() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    for id in ["a", "b", "c", "d", "e"] {
+        admit(&j, "eoa", id, request(id)).await;
+    }
+    j.before_broadcast_batch(vec![wire("c", 3)]).await.unwrap();
+    let serial = j.serial.lock().await;
+    let (entered, paused) = oneshot::channel();
+    let (resume, resumed) = oneshot::channel();
+    *j.before_ack.lock().unwrap() = Some((entered, resumed));
+    let new = submit(&j, "fresh", request("fresh"));
+    let range = tokio::spawn({
+        let j = j.clone();
+        async move {
+            j.before_broadcast_batch(vec![wire("a", 1), wire("b", 2)])
+                .await
+        }
+    });
+    let settle = tokio::spawn({
+        let j = j.clone();
+        async move { j.record_eoa_terminal("eoa", "c", &key(3), proof(3)).await }
+    });
+    let reject = tokio::spawn({
+        let j = j.clone();
+        async move {
+            j.record_eoa_preparation_failure("d", &request("d"), json!({"reason":"invalid"}))
+                .await
+        }
+    });
+    let prepare = tokio::spawn({
+        let j = j.clone();
+        async move {
+            j.validate_eoa_preparation("e", &key(5), &request("e"))
+                .await
+        }
+    });
+    queued(&j.group, 5).await;
+    // The *last* ID in the range must prevent settlement in the same group.
+    let later = tokio::spawn({
+        let j = j.clone();
+        async move { j.record_eoa_terminal("eoa", "b", &key(2), proof(2)).await }
+    });
+    queued(&j.group, 6).await;
+    let tail = submit(&j, "last", request("last"));
+    queued(&j.group, 7).await;
+    drop(serial);
+    tokio::time::timeout(Duration::from_secs(5), paused)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert_eq!(
+        (
+            state.checkpoint,
+            state.admissions,
+            state.attempts,
+            state.terminal
+        ),
+        (7, 6, 3, 2)
+    );
+    assert!(state.projection_pending);
+    assert!(
+        !new.is_finished()
+            && !range.is_finished()
+            && !settle.is_finished()
+            && !reject.is_finished()
+            && !prepare.is_finished()
+            && !later.is_finished()
+            && !tail.is_finished()
+    );
+    queued(&j.group, 2).await;
+    resume.send(()).unwrap();
+    assert_eq!(new.await.unwrap().unwrap().payload, request("fresh"));
+    range.await.unwrap().unwrap();
+    assert!(settle.await.unwrap().unwrap());
+    assert_eq!(
+        reject.await.unwrap().unwrap(),
+        Some(json!({"reason":"invalid"}))
+    );
+    prepare.await.unwrap().unwrap();
+    assert!(later.await.unwrap().unwrap());
+    assert_eq!(tail.await.unwrap().unwrap().payload, request("last"));
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert_eq!(
+        (
+            state.checkpoint,
+            state.admissions,
+            state.attempts,
+            state.terminal
+        ),
+        (8, 7, 3, 3)
+    );
+    assert!(!state.projection_pending);
+    drop(j);
+    f.cleanup(&[]).await;
 }

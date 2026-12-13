@@ -76,13 +76,14 @@ impl Phase {
     }
 }
 
-pub(super) const MAX_ROWS: usize = 64;
+pub(super) const MAX_CALL_ROWS: usize = 64;
+pub(super) const MAX_ROWS: usize = 128;
 pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Allow one oversized item to make progress, subject to the journal's
 /// independent record limit. Every non-singleton group obeys both bounds.
 pub(super) fn fits(rows: usize, bytes: usize, next_rows: usize, next_bytes: usize) -> bool {
-    (1..=MAX_ROWS).contains(&next_rows)
+    (1..=MAX_CALL_ROWS).contains(&next_rows)
         && rows <= MAX_ROWS - next_rows
         && if rows == 0 {
             bytes == 0

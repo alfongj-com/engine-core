@@ -204,11 +204,16 @@ impl RecoveryJournal {
         let bytes = payload.as_ref().map_or(0, |p| p.encoded.len());
         self.run_owned(move |journal| async move {
             journal
-                .preflights
-                .submit(&journal, 1, bytes, move |conn| {
-                    check_binding(conn, &kind, &id, &key, payload.as_ref())?;
-                    Ok(Change::Unchanged(()))
-                })
+                .group
+                .submit(
+                    &journal,
+                    Operation::Preflight(id.clone()),
+                    bytes,
+                    move |conn| {
+                        check_binding(conn, &kind, &id, &key, payload.as_ref())?;
+                        Ok(Change::Unchanged(()))
+                    },
+                )
                 .await
         })
         .await
@@ -235,18 +240,23 @@ impl RecoveryJournal {
             .fold(0usize, |n, r| n.saturating_add(r.bytes()));
         self.run_owned(move |journal| async move {
             journal
-                .broadcasts
-                .submit(&journal, requests.len(), bytes, move |conn| {
-                    let mut changed = false;
-                    for request in requests {
-                        changed |= request.bind(conn)?;
-                    }
-                    Ok(if changed {
-                        Change::Changed(())
-                    } else {
-                        Change::Unchanged(())
-                    })
-                })
+                .group
+                .submit(
+                    &journal,
+                    Operation::Broadcast(requests.iter().map(|r| r.id.clone()).collect()),
+                    bytes,
+                    move |conn| {
+                        let mut changed = false;
+                        for request in requests {
+                            changed |= request.bind(conn)?;
+                        }
+                        Ok(if changed {
+                            Change::Changed(())
+                        } else {
+                            Change::Unchanged(())
+                        })
+                    },
+                )
                 .await
         })
         .await

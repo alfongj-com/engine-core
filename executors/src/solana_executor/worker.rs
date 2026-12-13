@@ -296,10 +296,15 @@ impl DurableExecution for SolanaExecutorJobHandler {
                 job.job.data.transaction.execution_options.chain_id,
             ),
             async {
-                // let queued_at_ms = job.job.created_at * 1000;
                 let data = &job.job.data;
                 let transaction_id = &data.transaction_id;
 
+                if job.id() != transaction_id {
+                    return Err(SolanaExecutorError::InternalError {
+                        message: "Queue ID does not match its Solana request".into(),
+                    }
+                    .nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last));
+                }
                 if let Some(journal) = engine_core::recovery::global() {
                     let payload = serde_json::to_value(data).map_err(|_| {
                         SolanaExecutorError::InternalError {
@@ -317,34 +322,19 @@ impl DurableExecution for SolanaExecutorJobHandler {
                     .map_err(Self::recovery_nack)?;
                 }
 
-                info!("Starting to process Solana transaction");
-
-                // Try to acquire lock - NACK if another worker has it
-                let acquired = match job.queue_lease() {
-                    Some(lease) => {
-                        self.storage
-                            .try_acquire_lock_with_lease(transaction_id, lease)
-                            .await
-                    }
-                    None => self.storage.try_acquire_lock(transaction_id).await,
-                };
-                let lock = acquired.map_err(|e| match e {
-                LockError::AlreadyLocked => {
-                    info!(transaction_id = %transaction_id, "Another worker holds lock, nacking");
-                    SolanaExecutorError::LockHeldByAnotherWorker
-                        .nack(Some(CONFIRMATION_RETRY_DELAY), RequeuePosition::Last)
-                }
-                LockError::QueueLeaseLost => SolanaExecutorError::LockLost
-                    .nack(Some(CONFIRMATION_RETRY_DELAY), RequeuePosition::Last),
-                LockError::RedisError(msg) => {
-                    // An unavailable store says nothing about a prior broadcast's outcome.
-                    // Requeue before creating an RPC client or touching the chain.
-                    SolanaExecutorError::InternalError { message: msg }
-                        .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last)
-                }
-            })?;
-
-                info!(transaction_id = %transaction_id, "Acquired lock");
+                let (lock, attempt) = self
+                    .storage
+                    .claim_attempt(transaction_id, job.queue_lease())
+                    .await
+                    .map_err(|e| {
+                        let delay = match e {
+                            LockError::AlreadyLocked | LockError::QueueLeaseLost => {
+                                CONFIRMATION_RETRY_DELAY
+                            }
+                            LockError::RedisError(_) => NETWORK_ERROR_RETRY_DELAY,
+                        };
+                        SolanaExecutorError::from(e).nack(Some(delay), RequeuePosition::Last)
+                    })?;
 
                 let result = tokio::time::timeout(PROCESS_TIMEOUT, async {
                     let rpc_client = self
@@ -355,7 +345,7 @@ impl DurableExecution for SolanaExecutorJobHandler {
                             SolanaExecutorError::RpcError { inner_error }
                                 .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last)
                         })?;
-                    self.execute_transaction(&rpc_client, data, &lock, job.job.attempts)
+                    self.execute_claim(&rpc_client, data, &lock, job.job.attempts, attempt)
                         .await
                 })
                 .await
@@ -489,6 +479,11 @@ impl DurableExecution for SolanaExecutorJobHandler {
         tx: &mut TransactionContext<'_>,
     ) {
         let transaction_id = &job.job.data.transaction_id;
+
+        if job.id() != transaction_id {
+            // Never send a webhook derived from another queue ID's payload.
+            return;
+        }
 
         match nack_data.error {
             // Special case: TransactionSent is actually a success, send success webhook with stage="send"
@@ -664,12 +659,13 @@ impl SolanaExecutorJobHandler {
 
     /// Reconcile durable signed bytes before considering a new signature. A receipt
     /// cache miss or elapsed wall time never permits rebuilding a transaction.
-    async fn execute_transaction(
+    async fn execute_claim(
         &self,
         rpc_client: &RpcClient,
         job_data: &SolanaExecutorJobData,
         lock: &TransactionLock,
         job_attempt_number: u32,
+        mut stored_attempt: Option<SolanaTransactionAttempt>,
     ) -> JobResult<SolanaExecutorResult, SolanaExecutorError> {
         let transaction_id = &job_data.transaction_id;
         let chain_id_str = &job_data.transaction.execution_options.chain_id;
@@ -680,13 +676,9 @@ impl SolanaExecutorJobHandler {
             SolanaTransactionInput::Serialized(_) => CommitmentConfig::processed(),
             SolanaTransactionInput::Instructions(_) => CommitmentConfig::finalized(),
         };
-        // storage.get_attempt atomically checks owns_processing_lock before reading.
-        let mut stored_attempt = self
-            .storage
-            .get_attempt(transaction_id, lock)
-            .await
-            .map_err(|e| self.handle_redis_error(e, transaction_id))?;
-
+        // The claim captured the wire under this exact lock. Re-read the
+        // journal after takeover: another owner may have bound a signature
+        // between initial payload validation and acquiring this lock.
         let mut journal_terminal = false;
         if let Some(journal) = engine_core::recovery::global() {
             let admission = journal
@@ -911,7 +903,7 @@ impl SolanaExecutorJobHandler {
     }
 
     /// Called only after the absence/binding gates and unsigned retry limit in
-    /// execute_transaction. Reserve the first signed identity before Redis/send.
+    /// execute_claim. Reserve the first signed identity before Redis/send.
     async fn build_and_submit_first_attempt(
         &self,
         rpc_client: &RpcClient,
@@ -1049,17 +1041,22 @@ impl SolanaExecutorJobHandler {
             }
             .fail()
         })?;
-        let attempt = SolanaTransactionAttempt::new(
+        let mut attempt = SolanaTransactionAttempt::new(
             signature,
             actual_blockhash,
             last_valid_height,
             submission_attempt_number,
             base64::engine::general_purpose::STANDARD.encode(bytes),
         );
+        let wire = Self::validated_attempt_wire(job_data, &attempt)?;
         // The external reservation precedes Redis. If this projection is lost,
         // restore only these retained bytes through the separate recovery budget.
         self.verify_lock(lock, transaction_id).await?;
         self.authorize_attempt(job_data, &attempt).await?;
+        // Insert the first debit together with the new projection. A lost
+        // reply conservatively consumes the credit even if no send occurred.
+        attempt.broadcast_attempts = 1;
+        attempt.last_broadcast_at = crate::metrics::current_timestamp_ms();
         if !self
             .storage
             .store_attempt_if_not_exists(transaction_id, &attempt, lock)
@@ -1069,12 +1066,13 @@ impl SolanaExecutorJobHandler {
             return Err(SolanaExecutorError::LockLost
                 .nack(Some(CONFIRMATION_RETRY_DELAY), RequeuePosition::Last));
         }
-        self.broadcast_attempt(
+        self.dispatch_persisted(
             rpc_client,
             job_data,
             attempt,
             lock,
             submission_commitment.commitment,
+            wire,
         )
         .await
     }
@@ -1279,10 +1277,25 @@ impl SolanaExecutorJobHandler {
             .update_attempt(&job_data.transaction_id, &attempt, lock)
             .await
             .map_err(|e| self.handle_redis_error(e, &job_data.transaction_id))?;
-        self.verify_lock(lock, &job_data.transaction_id).await?;
+        self.dispatch_persisted(rpc_client, job_data, attempt, lock, commitment, wire)
+            .await
+    }
+
+    async fn dispatch_persisted(
+        &self,
+        rpc_client: &RpcClient,
+        job_data: &SolanaExecutorJobData,
+        attempt: SolanaTransactionAttempt,
+        lock: &TransactionLock,
+        commitment: CommitmentLevel,
+        wire: String,
+    ) -> JobResult<SolanaExecutorResult, SolanaExecutorError> {
         if !attempt.restored_from_journal {
             self.authorize_attempt(job_data, &attempt).await?;
         }
+        // A lease may expire while the authority is committing peers. Check
+        // ownership after the final journal await, just before the RPC.
+        self.verify_lock(lock, &job_data.transaction_id).await?;
         let config = RpcSendTransactionConfig {
             skip_preflight: false,
             preflight_commitment: Some(commitment),
