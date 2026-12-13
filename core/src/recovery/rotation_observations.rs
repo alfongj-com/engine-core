@@ -1,4 +1,4 @@
-//! Apply every projected PoolRotation restart decision to real admitted rows.
+//! Replay restart decisions from PoolRotation and all durable phase pairs from PoolViews.
 use super::{
     tests::{Fixture, admit},
     *,
@@ -84,7 +84,69 @@ fn proposal(path: &Path, evm: bool, pair: &[Member; 2], modes: [u8; 2]) -> Signe
     SignerPools::read(path).unwrap()
 }
 
-async fn check_history(evm: bool, cases: &[[u8; 5]]) {
+const IDS: [&str; 2] = ["first", "second"];
+type History = [(usize, Phase); 2];
+
+async fn seed(journal: &Arc<RecoveryJournal>, kind: &str, id: &str, member: &Member, phase: Phase) {
+    if phase == Phase::Missing {
+        return;
+    }
+    let mut payload = member.payload.clone();
+    payload["transactionId"] = json!(id);
+    let evm = kind == "eoa";
+    if evm {
+        payload["from"] = json!(member.address);
+    } else {
+        payload["transaction"] = json!({"executionOptions":{"chainId":"solana:local"}});
+    }
+    admit(journal, kind, id, payload.clone()).await;
+    if phase == Phase::Ready {
+        return;
+    }
+    if phase == Phase::Rejected {
+        let error = json!({"message":"permanent"});
+        let saved = if evm {
+            journal
+                .record_eoa_preparation_failure(id, &payload, error)
+                .await
+        } else {
+            journal
+                .record_solana_preparation_failure(id, &payload, error)
+                .await
+        };
+        assert!(saved.unwrap().is_some());
+        return;
+    }
+    let n = 1 + u8::from(id == "second");
+    let (key, wire, evidence) = if evm {
+        let hash = alloy::primitives::B256::repeat_byte(n);
+        (
+            format!("evm:{}:{}:{n}", u64::MAX, member.address.to_lowercase()),
+            json!({"transactionHash":hash,"signedTransaction":id}),
+            json!({"chainId":u64::MAX,"transactionHash":hash,"outcome":"success",
+                   "finality":{"blockNumber":10,"blockHash":"block","checkpointNumber":20,
+                   "checkpointHash":"checkpoint","policy":{"mode":"finalized"}}}),
+        )
+    } else {
+        let sig = solana_signature::Signature::from([n; 64]).to_string();
+        (
+            format!("solana:solana:local:{sig}"),
+            json!({"chainId":"solana:local","signature":sig,
+                    "attempt":{"signature":sig,"signed_transaction":id}}),
+            json!({"chainId":"solana:local","signature":sig,"slot":9,
+                   "commitment":"finalized","outcome":"success"}),
+        )
+    };
+    journal
+        .before_broadcast(kind, id, &key, wire)
+        .await
+        .unwrap();
+    if phase == Phase::Settled {
+        journal.record_terminal(kind, id, evidence).await.unwrap();
+    }
+}
+
+async fn check_history(evm: bool, history: History, cases: &[[u8; 3]]) {
     let kind = if evm { "eoa" } else { "solana" };
     let f = Fixture::fresh();
     f.initialize().await;
@@ -93,38 +155,51 @@ async fn check_history(evm: bool, cases: &[[u8; 5]]) {
         member(&path, evm),
         member(&f.path.with_file_name("b.json"), evm),
     ];
-    let journal = f.open().await;
-    let ids = ["first", "second"];
-    let [a, b, ..] = cases[0];
-    let mut before = vec![];
-    for (id, phase) in ids.into_iter().zip([a, b]) {
-        if phase != 0 {
-            assert!(phase <= 4);
-            let payload = &members[usize::from((phase - 1) % 2)].payload;
-            admit(&journal, kind, id, payload.clone()).await;
-            if phase >= 3 {
-                // Represent a completed intent by a durable, no-attempt terminal.
-                let error = json!({"message":"permanent"});
-                if evm {
-                    journal
-                        .record_eoa_preparation_failure(id, payload, error)
-                        .await
-                } else {
-                    journal
-                        .record_solana_preparation_failure(id, payload, error)
-                        .await
-                }
+    // Recovery quarantines all attempted work. Bind any other live
+    // attempts after the recovery, before the restart under test.
+    let held = history.iter().filter(|r| r.1 == Phase::Quarantined).count();
+    let ns = format!("recovered_{}", uuid::Uuid::new_v4().simple());
+    let open = async || {
+        if held == 0 {
+            f.open().await
+        } else {
+            RecoveryJournal::open(&f.path, &f.url, Some(ns.clone()))
+                .await
                 .unwrap()
-                .unwrap();
+        }
+    };
+    if held > 0 {
+        let journal = f.open().await;
+        for (id, (i, phase)) in IDS.into_iter().zip(history) {
+            if phase == Phase::Quarantined {
+                seed(&journal, kind, id, &members[i], phase).await;
             }
         }
-        before.push(serde_json::to_value(journal.admission(kind, id).await.unwrap()).unwrap());
+        journal.close_and_drain().await;
+        drop(journal);
+        let recovery = RecoveryJournal::recover(&f.path, &f.url, Some(ns.clone()))
+            .await
+            .unwrap();
+        assert_eq!(recovery.quarantined, held as u64);
     }
+    let journal = open().await;
+    let mut before = vec![];
+    for (id, (i, phase)) in IDS.into_iter().zip(history) {
+        if phase != Phase::Quarantined {
+            seed(&journal, kind, id, &members[i], phase).await;
+        }
+        let saved = journal.admission(kind, id).await.unwrap();
+        let actual = saved
+            .as_ref()
+            .map_or(Phase::Missing, |r| r.state.phase(r.replay_key.is_some()));
+        assert_eq!(actual, phase);
+        before.push(serde_json::to_value(saved).unwrap());
+    }
+    journal.close_and_drain().await;
     drop(journal);
-
-    let journal = f.open().await;
+    let journal = open().await;
     assert_eq!(cases.len(), 9);
-    for &[_, _, x, y, allowed] in cases {
+    for &[x, y, allowed] in cases {
         let pools = proposal(&path, evm, &members, [x, y]);
         let policies = HashMap::from([(u64::MAX, FinalityPolicy::Finalized)]);
         let accepted = match journal.check_execution_config(&pools, policies).await {
@@ -136,37 +211,51 @@ async fn check_history(evm: bool, cases: &[[u8; 5]]) {
             }
             Err(error) => panic!("unexpected activation error: {error}"),
         };
-        assert_eq!(u8::from(accepted), allowed, "{kind} {a} {b} {x} {y}");
+        assert_eq!(u8::from(accepted), allowed, "{kind} {history:?} {x} {y}");
         let snapshot = journal
             .pool_activity(pools.addresses_for("pay").unwrap())
             .await;
         if accepted {
             let view = snapshot.unwrap();
-            assert_eq!(view.uninstalled_quarantined, 0);
             let report = if evm { view.evm } else { view.solana };
+            let mut absent = 0;
             for (i, mode) in [x, y].into_iter().enumerate() {
-                let count = [a, b]
-                    .into_iter()
-                    .filter(|&p| usize::from(p) == i + 1)
-                    .count();
+                let count = |phase| history.iter().filter(|r| **r == (i, phase)).count() as u64;
                 let expected = (mode != 0).then_some(MemberActivity {
                     draining: mode == 1,
-                    admitted: count as u64,
-                    attempted: 0,
-                    quarantined: 0,
+                    admitted: count(Phase::Ready),
+                    attempted: count(Phase::Bound),
+                    quarantined: count(Phase::Quarantined),
                 });
+                if mode == 0 {
+                    absent += count(Phase::Quarantined);
+                }
                 assert_eq!(report.get(&members[i].address), expected.as_ref());
             }
+            assert_eq!(view.uninstalled_quarantined, absent);
         } else {
             assert!(matches!(snapshot, Err(RecoveryError::Storage)));
         }
-        for (id, expected) in ids.into_iter().zip(&before) {
+        for (id, expected) in IDS.into_iter().zip(&before) {
             let actual = serde_json::to_value(journal.admission(kind, id).await.unwrap()).unwrap();
             assert!(actual == *expected, "activation changed {id}");
         }
     }
     drop(journal);
-    f.cleanup(&[]).await;
+    if held == 0 {
+        f.cleanup(&[]).await
+    } else {
+        f.cleanup(&[&ns]).await
+    }
+}
+
+fn restart_row(id: u8) -> (usize, Phase) {
+    match id {
+        0 => (0, Phase::Missing),
+        1 | 2 => (usize::from(id - 1), Phase::Ready),
+        3 | 4 => (usize::from(id - 3), Phase::Rejected),
+        _ => panic!("unknown roster assignment"),
+    }
 }
 
 #[tokio::test]
@@ -178,13 +267,56 @@ async fn projected_restarts() {
     let mut counts = [0, 0];
     for (evm, count) in [true, false].into_iter().zip(&mut counts) {
         for group in cases.chunk_by(|a, b| a[..2] == b[..2]) {
-            check_history(evm, group).await;
+            let [a, b, ..] = group[0];
+            let modes: Vec<_> = group
+                .iter()
+                .map(|&[_, _, x, y, allowed]| [x, y, allowed])
+                .collect();
+            check_history(evm, [restart_row(a), restart_row(b)], &modes).await;
             *count += group.len();
         }
     }
     if let Some(dir) = std::env::var_os("ENGINE_TLC_ROTATION") {
         fs::write(
             Path::new(&dir).join("restarts"),
+            format!("{} {}", counts[0], counts[1]),
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn projected_custody() {
+    let cases: Vec<[u8; 6]> =
+        serde_json::from_str(include_str!("../../../formal/custody-observations.json")).unwrap();
+    assert_eq!(cases.len(), 100);
+    let phase = |n: u8| {
+        [
+            Phase::Ready,
+            Phase::Bound,
+            Phase::Rejected,
+            Phase::Settled,
+            Phase::Quarantined,
+        ][usize::from(n)]
+    };
+    let mut counts = [0, 0];
+    for [family, second, a, b, first_needed, second_needed] in cases {
+        let history = [(0, phase(a)), (usize::from(second - 1), phase(b))];
+        let mut modes = vec![];
+        for x in 0..=2 {
+            for y in 0..=2 {
+                let allowed = (first_needed == 0 || x != 0) && (second_needed == 0 || y != 0);
+                modes.push([x, y, u8::from(allowed)]);
+            }
+        }
+        check_history(family == 0, history, &modes).await;
+        counts[usize::from(family)] += modes.len();
+    }
+    assert_eq!(counts, [450, 450]);
+    if let Some(dir) = std::env::var_os("ENGINE_TLC_STATUS_RESULTS") {
+        fs::write(
+            Path::new(&dir).join("custody"),
             format!("{} {}", counts[0], counts[1]),
         )
         .unwrap();

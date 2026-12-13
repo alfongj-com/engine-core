@@ -197,6 +197,16 @@ class PathTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 replay.check_status_views(changed)
 
+    def test_custody_tracks_both_live_assignments_even_when_they_share_a_key(self):
+        rows = json.loads((replay.HERE / "custody-observations.json").read_text())
+        self.assertEqual(100, replay.check_custody(rows + rows))
+        with self.assertRaises(RuntimeError):
+            replay.check_custody(rows[:-1])
+        for row in ([0, 1, 4, 1, 1, 0], [1, 2, 4, 1, 0, 1], [0, 2, 0, 3, 1, 0]):
+            index = rows.index(row)
+            with self.assertRaises(RuntimeError):
+                replay.check_custody(rows[:index] + [row[:4] + row[:3:-1]] + rows[index + 1:])
+
     def test_pages_require_order_repetitions_split_and_hidden_rows(self):
         rows = json.loads((replay.HERE / "page-observations.json").read_text())
         self.assertEqual(256, replay.check_page_status(rows + rows))

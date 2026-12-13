@@ -34,6 +34,7 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/SolanaObservations.tla", "formal/solana-observations.json",
           "executors/src/solana_executor/observations.rs", "executors/src/solana_executor/recovery_tests.rs",
           "formal/tla/PoolViews.tla", "formal/tla/PoolViews.cfg", "formal/PoolViewsObservations.tla",
+          "formal/custody-observations.json",
           "formal/tla/PoolStatusPage.tla", "formal/tla/PoolStatusPage.cfg",
           "formal/PoolStatusPageObservations.tla", "formal/page-observations.json",
           "server/src/http/routes/pools/page_observations.rs", "core/src/recovery/policy.rs",
@@ -343,6 +344,24 @@ def check_status_views(rows):
     return len(expected)
 
 
+def check_custody(rows):
+    """Relate each (family, second payer, phase pair) to the stopped-owner model."""
+    decisions = {(a, b, x, y): allowed for a, b, x, y, allowed in
+                 json.loads((HERE / "rotation-observations.json").read_text())}
+    cases = set(map(tuple, rows))
+    count = check_projection(cases, "PoolViews custody", "custody-observations.json", 100)
+    for _, payer, a, b, key1, key2 in cases:
+        # Rotation represents a closed assignment by its payer plus two.
+        # That projection is used only for the roster check, never for retry.
+        left, right = 1 + 2 * (a >= 2), payer + 2 * (b >= 2)
+        for x in range(3):
+            for y in range(3):
+                usable = (x != 0 or not key1) and (y != 0 or not key2)
+                if decisions.get((left, right, x, y)) != usable:
+                    raise RuntimeError("Rotation and execution disagree on a required key")
+    return count
+
+
 def check_page_status(rows):
     return check_projection(rows, "PoolStatusPage", "page-observations.json", 256)
 
@@ -354,17 +373,24 @@ def check_pool_status(rows):
 def replay_pool_status(directory, binary):
     count = check_pool_status(observe(directory, "PoolStatus", "PoolStatusObservations", POOL_STATUS_STATES))
     pages = check_page_status(observe(directory, "PoolStatusPage", "PoolStatusPageObservations", PAGE_STATES))
-    views = check_status_views(observe(directory, "PoolViews", "PoolViewsObservations", VIEW_STATES,
-                                       imports=("PooledExecution", "PoolStatus", "PoolStatusPage")))
+    rows = set(map(tuple, observe(directory, "PoolViews", "PoolViewsObservations", VIEW_STATES,
+                                  imports=("PooledExecution", "PoolStatus", "PoolStatusPage", "PoolRotation"))))
+    views = check_status_views(r[:3] for r in rows)
+    histories = check_custody((int(r[0] == "solana"), *r[3:]) for r in rows)
     os.environ["ENGINE_TLC_STATUS_RESULTS"] = str(directory)
     os.environ.pop("ENGINE_TEST_POOL_REPLIES", None)
     local_redis_tests.run(binary, [
         ["cargo", "test", "--locked", "-p", "thirdweb-engine", "--lib",
-         "http::routes::pools::status::observations::projected_replies", "--", "--exact", "--ignored"]
+         "http::routes::pools::status::observations::projected_replies", "--", "--exact", "--ignored"],
+        ["cargo", "test", "--locked", "-p", "engine-core", "--lib",
+         "recovery::rotation_observations::projected_custody", "--", "--exact", "--ignored"]
     ])
     if (directory / "replies").read_text() != f"{count} {pages} {views} 784":
         raise RuntimeError("Rust did not confirm every public status reply")
-    return count, pages, dict(model="PoolViews", states=VIEW_STATES, observations=views, executions=784)
+    if (directory / "custody").read_text() != "450 450":
+        raise RuntimeError("Rust did not confirm every roster and activity decision")
+    return count, pages, dict(model="PoolViews", states=VIEW_STATES, observations=views, executions=784,
+                              histories=histories, restarts=histories * 9)
 
 
 def replay_polls(directory, binary):
@@ -532,7 +558,7 @@ def main():
         print(f"{restarts} restart decisions matched for each family", flush=True)
         replies, pages, views = replay_pool_status(directory, binary)
         print(f"{replies} pool replies, {pages} pages and {views['executions']} ordered pairs "
-              "matched through HTTP, Redis and SQLite", flush=True)
+              f"matched through HTTP, Redis and SQLite, plus {views['restarts']} roster checks", flush=True)
         fences = replay_checkpoints(directory, binary)
         print(f"{fences['edges']} checkpoint edges and {fences['pairs']} races matched", flush=True)
         polls, depth = replay_polls(directory, binary)

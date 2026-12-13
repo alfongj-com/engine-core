@@ -3,7 +3,7 @@
 This is a risk inventory, not a claim to enumerate every possible defect.
 **Model** means finite TLA+ exploration of a reviewed abstraction. **Rust proof**
 means Kani checks production code. **Test** means implementation evidence only.
-[PoolViews](pools.md#poolviews) checks the projection between three models.
+[PoolViews](pools.md#poolviews) checks the projection between four models.
 Full composition and Rust-to-TLA+ refinement remain open.
 
 | Invariant / failure | Current coverage | Remaining work |
@@ -16,7 +16,7 @@ Full composition and Rust-to-TLA+ refinement remain open.
 | Solana cannot commit conflicting status and receipt reports | [Rust proof](finality.md#production-decisions), HTTP fixtures for wrong slot, missing metadata and conflicting success or error codes | Trust SDK parser, signature binding, commitment semantics and network evidence |
 | Blocking SQL work retains its dispatch permit and journal lock across cancellation | [SqlDispatch](group-commit.md#sqldispatch) and a real detached closure | Finite population, individual SQL closure, functioning scheduler and storage |
 | Concurrent fee and blockhash reads stay scoped | [SharedRead](shared-reads.md), cancellation tests and HTTP fanout | Actual transport, SDK behavior, provider honesty and rates |
-| Draining keys remain available only for prior IDs | [PoolRotation](pools.md#poolrotation), [450 restart decisions](pools.md#replay-signer-rotation), Kani selection and change rules, exhaustive small-roster tests and restart drill | Trusted files and operators, key derivation, adequate balances and permissions |
+| Draining keys remain available only for prior IDs | [PoolRotation](pools.md#poolrotation), [450 restart decisions](pools.md#replay-signer-rotation), [900 execution and roster checks](pools.md#key-requirements-after-execution), Kani selection and change rules, exhaustive small-roster tests and restart drill | Trusted files and operators, key derivation, adequate balances and permissions |
 | In one running owner the live set on a draining member can only shrink | [DrainingOnlyShrinks](pools.md#poolrotation), [activity counts](../core/src/recovery/activity.rs), [replayed HTTP responses](pools.md#replay-the-status-api) | One owner, immutable roster, no outside sender, SQLite snapshot and aggregate semantics |
 | One ID stays with its original request and signer | [PoolAssignment and routing proofs](pools.md), restart, growth, retirement and conflicting request tests | Hash and key derivation, configuration authenticity and deployments with independent journals |
 | Live records have consistent replay history before startup or recovery | [Phase and history proofs](pools.md#reading-the-journal), foreign key checks and real startup refusal after seven kinds of row damage | Correct result of SQL queries, deserialization and field extraction, complete control data, no undetected rollback or tampering |

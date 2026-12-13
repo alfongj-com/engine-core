@@ -20,6 +20,8 @@ decisions per family with the file loader and reopened journal.
 all 64 distinct public status replies, including quarantine and hidden IDs,
 [256 ordered pages](pools.md#poolstatuspage) and the
 [execution to status projection](pools.md#poolviews) with 784 paired reads.
+[Pool restart checks](pools.md#key-requirements-after-execution) cover
+another 900 combinations of execution phases, payer assignments and rosters.
 [Receipt replay](finality.md#replay-finalized-receipts)
 feeds every distinct completed poll from the finalized and
 [depth](finality.md#replay-depth-receipts) EVM models through the production

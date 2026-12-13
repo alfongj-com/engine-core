@@ -1162,7 +1162,8 @@
       "sha256": "4dcb166fb5b96bebde28bc4ccc254bae0cdf597a38808475e33ea60dab8cf309",
       "models": [
         "PoolAssignment",
-        "PoolRotation"
+        "PoolRotation",
+        "PoolViews"
       ]
     },
     {
@@ -1661,10 +1662,11 @@
     },
     {
       "path": "core/src/recovery/rotation_observations.rs",
-      "sha256": "80f925b6793ea8441fe2f88c2fcfc667fd4a99bb7aa3380fa3734462a17e9fe9",
+      "sha256": "9aae39cddd87c7d46bbb3f3e69b44dfd500866db53002c9b84c05241116d71e9",
       "models": [
         "PoolRotation",
-        "PoolStatus"
+        "PoolStatus",
+        "PoolViews"
       ]
     },
     {
@@ -1673,7 +1675,8 @@
       "models": [
         "PoolRotation",
         "PoolStatus",
-        "SqlDispatch"
+        "SqlDispatch",
+        "PoolViews"
       ]
     },
     {

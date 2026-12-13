@@ -3322,5 +3322,41 @@
     "config": "PoolStatusPage_frozen.cfg",
     "expected": "invariant:NoFrozen",
     "kind": "witness"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_queueOnly.cfg",
+    "expected": "invariant:Custody",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_dropBound.cfg",
+    "expected": "invariant:Custody",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_retain.cfg",
+    "expected": "invariant:Custody",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_lost.cfg",
+    "expected": "invariant:NoLostWork",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_common.cfg",
+    "expected": "invariant:NoSharedHold",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolViews",
+    "config": "PoolViews_released.cfg",
+    "expected": "invariant:NoSplitHold",
+    "kind": "witness"
   }
 ]

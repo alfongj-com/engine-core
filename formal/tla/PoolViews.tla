@@ -41,6 +41,25 @@ Code(i) ==
       [] Status!State(View(i)) = "terminal" -> 2
       [] OTHER -> 3
 Codes == [i \in Ids |-> Code(i)]
+\* Rotate uses "done" only to remove IDs from the key requirements.
+\* For that purpose a quarantine releases custody too. It never becomes
+\* a retryable success. Redis projection loss releases nothing.
+Released ==
+    CASE Fault = "queueOnly" -> Ids \ s.live
+      [] Fault = "dropBound" -> {i \in Ids : Code(i) # 0}
+      [] Fault = "retain" -> {i \in Ids : Code(i) = 2}
+      [] OTHER -> {i \in Ids : Code(i) \in {2,3}}
+Rotation == INSTANCE PoolRotation WITH
+    s <- [pin |-> s.payers, done |-> Released], Fault <- "none"
+
+\* Derive the same requirement directly from durable execution phases.
+\* Both IDs can share a payer. One release cannot free the other's key.
+Custody ==
+    /\ \A k \in Exec!Keys : Rotation!Assigned(k) =
+          {i \in Ids : s.payers[i] = k /\ s.phase[i] \in {"ready","bound"}}
+    /\ \A r \in Rotation!Rosters :
+          Rotation!Valid(r) = (\A i \in Ids :
+            s.phase[i] \in {"ready","bound"} => r[s.payers[i]] # "absent")
 Step(i) ==
     LET after == Row(s',first',i) IN
       after = View(i) \/ after \in Status!Successors(View(i))
@@ -75,6 +94,11 @@ Attribution ==
         IN /\ label = s.proof[i]
            /\ label # 0 => label = s.final[i] /\ label \in s.sent[i]
 
+NoLostWork == ~(s.live = {} /\ Rotation!Required = {1,2})
+NoSharedHold == ~(s.phase = <<"quarantined","bound">> /\ s.payers = <<1,1>>
+                   /\ Rotation!Required = {1})
+NoSplitHold == ~(s.phase = <<"quarantined","bound">> /\ s.payers = <<1,2>>
+                  /\ Rotation!Required = {2})
 NoPair == ~(View(1) = "original" /\ View(2) = "replacement" /\ first = <<2,1>>)
 NoHeld == ~(s.chain = "solana" /\ View(1) = "held" /\ View(2) = "rejected")
 NoDoubleCut == ~(View(1) = "heldAgain" /\ View(2) = "held")

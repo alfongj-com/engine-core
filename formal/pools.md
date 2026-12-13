@@ -413,7 +413,7 @@ truthfulness or cryptography.
 
 ## PoolViews
 
-[PoolViews](tla/PoolViews.tla) checks a link between three finite models.
+[PoolViews](tla/PoolViews.tla) checks a link between four finite models.
 It imports the initial states and **every step** of [PooledExecution](tla/PooledExecution.tla).
 For each step, the visible row for each ID must stay the same or take
 an edge of [PoolStatus](tla/PoolStatus.tla). The two phase codes together
@@ -449,6 +449,35 @@ The checks for read ordering, publication and token scope use separate
 models. HTTP replay uses representative stored records. The projection
 does not verify a Rust implementation against the entire TLA+ execution
 relation or prove finality on a public network.
+
+### Key requirements after execution
+
+Before a new owner can start, each **admitted** or **attempted** row must
+still have its original signer in the right pool. Queue loss changes
+nothing about that requirement. A settled, permanently rejected or
+quarantined row no longer needs a key for automatic execution. An
+unresolved quarantine remains visible, including after key retirement.
+
+For each execution state, [PoolViews](tla/PoolViews.tla) translates both
+visible phases into the live assignments used by [PoolRotation](#poolrotation).
+It checks the exact set of IDs assigned to each key and the startup decision
+for every proposed two-key roster against the underlying execution phases.
+The translation uses the rotation model's closed set only for this key
+check. It grants no retry, replacement or settlement. The injected faults
+release keys on queue loss, omit attempted rows, or keep quarantined rows
+active. Witnesses cover absent queue projections and a quarantine beside
+live work with the same or a different signer.
+
+The projection has [100 histories](custody-observations.json) across both
+families, shared and separate payers, and five phases for each of two IDs.
+The [replay runner](replay.py) compares all nine proposed rosters per
+history with the stopped-owner decisions from PoolRotation.
+[The Rust tests](../core/src/recovery/rotation_observations.rs) persist
+each history, using a real namespace recovery to obtain quarantines, and
+reopen the journal. They try all nine roster files. Each missing signer
+is installed in a different pool. They compare startup, per-address
+activity, retired quarantines and unchanged admissions for **900 cases**.
+An invalid roster must fail both startup and the activity read.
 
 ## PoolStatusPage
 
