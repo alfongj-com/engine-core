@@ -146,13 +146,21 @@ impl EngineServer {
     }
 
     pub fn start(&mut self, listener: tokio::net::TcpListener) -> Result<(), std::io::Error> {
+        if self.handle.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "HTTP server already started",
+            ));
+        }
         // Create a shutdown channel
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let app = self.app.clone();
 
         // Start the HTTP server in a background task
         let handle = tokio::spawn(async move {
-            tracing::info!("HTTP server starting on {}", listener.local_addr().unwrap());
+            if let Ok(address) = listener.local_addr() {
+                tracing::info!(%address, "HTTP server starting");
+            }
 
             axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
@@ -173,29 +181,23 @@ impl EngineServer {
         Ok(())
     }
 
-    pub async fn shutdown(&mut self) -> Result<(), std::io::Error> {
+    /// Wait for the actual serving task. Cancelling this wait leaves its
+    /// handle available for shutdown, including outstanding HTTP requests.
+    pub async fn wait_for_exit(&mut self) -> std::io::Result<()> {
+        let Some(handle) = &mut self.handle else {
+            return Ok(());
+        };
+        let result = handle.await;
+        self.handle = None;
+        result.map_err(std::io::Error::other)?
+    }
+
+    pub async fn shutdown(&mut self) -> std::io::Result<()> {
         if let Some(tx) = self.shutdown_tx.take() {
-            if tx.send(true).is_err() {
-                tracing::error!("Failed to send shutdown signal to HTTP server");
-            }
+            // The task can already be gone after an unexpected exit.
+            let _ = tx.send(true);
         }
-
-        if let Some(handle) = self.handle.take() {
-            match handle.await {
-                Ok(result) => {
-                    if let Err(e) = result {
-                        tracing::error!("HTTP server error during shutdown: {}", e);
-                        return Err(e);
-                    }
-                }
-                Err(e) => {
-                    tracing::error!("Failed to join HTTP server task: {}", e);
-                    return Err(std::io::Error::other(format!("Task join error: {e}")));
-                }
-            }
-        }
-
-        Ok(())
+        self.wait_for_exit().await
     }
 }
 

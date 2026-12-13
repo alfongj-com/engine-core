@@ -58,7 +58,10 @@ async fn main() -> anyhow::Result<()> {
         _ => anyhow::bail!("Unknown command. Run thirdweb-engine --help"),
     };
 
-    let config = config::get_config();
+    let config = config::try_get_config()?;
+    if matches!(mode, Mode::Serve) {
+        config.queue.validate_workers()?;
+    }
     let subscriber = tracing_subscriber::registry().with(
         EnvFilter::try_from_default_env().unwrap_or_else(|_| {
             // Keep startup and shutdown visible. Per-request diagnostics are opt-in.
@@ -264,7 +267,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Start queue workers only after all fallible initialization and listener binding succeed.
     tracing::info!("Starting queue workers...");
-    let all_workers = queue_manager.start_workers(&config.queue);
+    let mut all_workers = queue_manager.start_workers(&config.queue);
 
     let monitored_recovery = recovery.clone();
     let recovery_monitor = tokio::spawn(async move {
@@ -293,27 +296,31 @@ async fn main() -> anyhow::Result<()> {
     server.start(listener)?;
 
     tracing::info!("Servers started, waiting for shutdown signal");
-    shutdown_signal.wait().await?;
-    tracing::info!("Shutdown signal received");
+    let stop: anyhow::Result<()> = tokio::select! {
+        biased;
+        signal = shutdown_signal.wait() => signal.map_err(Into::into),
+        () = all_workers.worker_stopped() => Err(anyhow::anyhow!("Queue worker stopped unexpectedly")),
+        result = server.wait_for_exit() => match result {
+            Ok(()) => Err(anyhow::anyhow!("HTTP server stopped unexpectedly")),
+            Err(error) => Err(error.into()),
+        },
+    };
+    if let Err(error) = &stop {
+        tracing::error!(%error, "Draining after service interruption");
+    } else {
+        tracing::info!("Shutdown signal received");
+    }
 
-    // Orchestrate shutdown with minimal wrapping since internal methods handle their own instrumentation
+    // Even an unexpected exit must stop intake and drain surviving workers
+    // before releasing the journal lock. Return failure to the supervisor.
     tracing::info!("Starting coordinated shutdown");
     recovery_monitor.abort();
-
-    if let Err(e) = server.shutdown().await {
-        tracing::error!("Error during coordinated shutdown: {}", e);
-    } else {
-        tracing::info!("All servers shut down successfully");
-    }
-
-    if let Err(e) = all_workers.shutdown().await {
-        tracing::error!("Error during coordinated shutdown: {}", e);
-    } else {
-        tracing::info!("All workers shut down successfully");
-    }
-
+    let http = server.shutdown().await;
+    let workers = all_workers.shutdown().await;
     recovery.close_and_drain().await;
     tracing::info!("All owned recovery mutations drained");
-
+    stop?;
+    http?;
+    workers?;
     Ok(())
 }

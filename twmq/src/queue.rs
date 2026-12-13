@@ -33,7 +33,7 @@ pub struct QueueOptions {
 
     /// If true, always poll for jobs even if there are no available permits
     /// This is important, because polling is how delayed and timed out jobs are handled
-    /// If you have a horiztonally scaled deployment, this can be set to the default of false
+    /// If you have a horizontally scaled deployment, this can be set to the default of false
     /// But if there's only one node, you can set this to true to avoid the local concurrency from blocking queue housekeeping
     pub always_poll: bool,
 
@@ -52,6 +52,44 @@ impl Default for QueueOptions {
             always_poll: false,
             idempotency_mode: IdempotencyMode::default(),
         }
+    }
+}
+
+const LUA_MAX_INTEGER: u64 = (1_u64 << 53) - 1;
+
+impl QueueOptions {
+    /// A seconds value that fits exactly in a Redis Lua number. Even at this
+    /// limit, converting to an absolute millisecond expiry fits in Redis i64.
+    pub const MAX_LEASE_SECONDS: u64 = LUA_MAX_INTEGER;
+
+    pub(crate) fn check_lease(&self) -> redis::RedisResult<()> {
+        if !(1..=Self::MAX_LEASE_SECONDS).contains(&self.lease_duration.as_secs()) {
+            return Err(redis::RedisError::from((
+                redis::ErrorKind::InvalidClientConfig,
+                "lease_duration_seconds must be at least 1 and fit in a Redis expiry",
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check before starting a worker or accepting requests for its queue.
+    pub fn validate_worker(&self) -> Result<(), TwmqError> {
+        self.check_lease()?;
+        if self.local_concurrency == 0 || self.local_concurrency as u64 > LUA_MAX_INTEGER {
+            return Err(TwmqError::Runtime {
+                message: "Worker concurrency must be positive and fit exactly in Redis Lua".into(),
+            });
+        }
+        if self.polling_interval.is_zero()
+            || std::time::Instant::now()
+                .checked_add(self.polling_interval)
+                .is_none()
+        {
+            return Err(TwmqError::Runtime {
+                message: "polling_interval_ms must advance the worker clock".into(),
+            });
+        }
+        Ok(())
     }
 }
 

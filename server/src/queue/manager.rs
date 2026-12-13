@@ -58,11 +58,11 @@ impl QueueManager {
         authorization_cache: EoaAuthorizationCache,
         kms_client_cache: KmsClientCache,
     ) -> Result<Self, EngineError> {
-        if queue_config.completed_transaction_ttl_seconds == 0 {
-            return Err(EngineError::ValidationError {
-                message: "completed_transaction_ttl_seconds must be positive".into(),
-            });
-        }
+        queue_config
+            .validate_retention()
+            .map_err(|error| EngineError::ValidationError {
+                message: error.to_string(),
+            })?;
         // Create transaction registry
         let transaction_registry = Arc::new(TransactionRegistry::new(
             redis_client.get_connection_manager().await?,
@@ -76,37 +76,6 @@ impl QueueManager {
         let deployment_lock = RedisDeploymentLock::new(redis_client.clone())
             .await?
             .with_namespace(queue_config.execution_namespace.clone());
-
-        // Create queue options
-        let base_queue_opts = QueueOptions {
-            local_concurrency: queue_config.local_concurrency,
-            polling_interval: Duration::from_millis(queue_config.polling_interval_ms),
-            lease_duration: Duration::from_secs(queue_config.lease_duration_seconds),
-            idempotency_mode: twmq::IdempotencyMode::Permanent,
-            always_poll: false,
-            max_success: 1000,
-            max_failed: 1000,
-        };
-
-        let mut external_bundler_send_queue_opts = base_queue_opts.clone();
-        external_bundler_send_queue_opts.local_concurrency =
-            queue_config.external_bundler_send_workers;
-
-        let mut userop_confirm_queue_opts = base_queue_opts.clone();
-        userop_confirm_queue_opts.local_concurrency = queue_config.userop_confirm_workers;
-
-        let mut eip7702_send_queue_opts = base_queue_opts.clone();
-        eip7702_send_queue_opts.local_concurrency = queue_config.external_bundler_send_workers; // Reuse same config for now
-
-        let mut eip7702_confirm_queue_opts = base_queue_opts.clone();
-        eip7702_confirm_queue_opts.local_concurrency = queue_config.userop_confirm_workers; // Reuse same config for now
-
-        let mut webhook_queue_opts = base_queue_opts.clone();
-        webhook_queue_opts.local_concurrency = queue_config.webhook_workers;
-
-        let mut eoa_executor_queue_opts = base_queue_opts.clone();
-        eoa_executor_queue_opts.idempotency_mode = twmq::IdempotencyMode::Active;
-        eoa_executor_queue_opts.local_concurrency = queue_config.eoa_executor_workers;
 
         // Create webhook queue
         let webhook_policy =
@@ -149,7 +118,7 @@ impl QueueManager {
 
         let webhook_queue = Queue::builder()
             .name(webhook_queue_name)
-            .options(webhook_queue_opts)
+            .options(queue_config.worker_options(queue_config.webhook_workers))
             .handler(webhook_handler)
             .redis_client(redis_client.clone())
             .build()
@@ -166,7 +135,7 @@ impl QueueManager {
 
         let userop_confirm_queue = Queue::builder()
             .name(userop_confirm_queue_name)
-            .options(userop_confirm_queue_opts)
+            .options(queue_config.worker_options(queue_config.userop_confirm_workers))
             .handler(confirm_handler)
             .redis_client(redis_client.clone())
             .build()
@@ -182,7 +151,7 @@ impl QueueManager {
 
         let eip7702_confirm_queue = Queue::builder()
             .name(eip7702_confirm_queue_name)
-            .options(eip7702_confirm_queue_opts)
+            .options(queue_config.worker_options(queue_config.userop_confirm_workers))
             .handler(eip7702_confirm_handler)
             .redis_client(redis_client.clone())
             .build()
@@ -206,7 +175,7 @@ impl QueueManager {
 
         let external_bundler_send_queue = Queue::builder()
             .name(external_bundler_send_queue_name)
-            .options(external_bundler_send_queue_opts)
+            .options(queue_config.worker_options(queue_config.external_bundler_send_workers))
             .handler(send_handler)
             .redis_client(redis_client.clone())
             .build()
@@ -235,7 +204,7 @@ impl QueueManager {
 
         let eip7702_send_queue = Queue::builder()
             .name(eip7702_send_queue_name)
-            .options(eip7702_send_queue_opts)
+            .options(queue_config.worker_options(queue_config.external_bundler_send_workers))
             .handler(eip7702_send_handler)
             .redis_client(redis_client.clone())
             .build()
@@ -271,7 +240,10 @@ impl QueueManager {
 
         let eoa_executor_queue = Queue::builder()
             .name(eoa_executor_queue_name)
-            .options(eoa_executor_queue_opts)
+            .options(QueueOptions {
+                idempotency_mode: twmq::IdempotencyMode::Active,
+                ..queue_config.worker_options(queue_config.eoa_executor_workers)
+            })
             .handler(eoa_executor_handler)
             .redis_client(redis_client.clone())
             .build()
@@ -281,8 +253,6 @@ impl QueueManager {
         // Create Solana executor queue
         let solana_executor_queue_name =
             get_queue_name_for_namespace(&queue_config.execution_namespace, "solana_executor");
-        let mut solana_executor_queue_opts = base_queue_opts.clone();
-        solana_executor_queue_opts.local_concurrency = queue_config.solana_executor_workers;
 
         let solana_rpc_urls = engine_executors::solana_executor::rpc_cache::SolanaRpcUrls {
             devnet: solana_config.devnet.http_url.clone(),
@@ -311,7 +281,7 @@ impl QueueManager {
 
         let solana_executor_queue = Queue::builder()
             .name(solana_executor_queue_name)
-            .options(solana_executor_queue_opts)
+            .options(queue_config.worker_options(queue_config.solana_executor_workers))
             .handler(solana_executor_handler)
             .redis_client(redis_client.clone())
             .build()

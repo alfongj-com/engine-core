@@ -1,11 +1,10 @@
-use crate::metrics::{self as timings, Phase, QueueType, Timer};
+use crate::metrics::{self as timings, Phase, QueueType};
+use crate::worker;
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use redis::{AsyncCommands, Pipeline, RedisResult, aio::ConnectionManager};
-use tokio::sync::Semaphore;
-use tokio::time::sleep;
 use tracing::Instrument;
 
 use crate::{
@@ -111,8 +110,8 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local lease_seconds = tonumber(ARGV[4])
         local pop_id = ARGV[5]
 
-        if batch_size > 0 and (not lease_seconds or lease_seconds < 1) then
-            return redis.error_reply('ERR lease_seconds must be at least 1')
+        if batch_size > 0 and (not lease_seconds or lease_seconds < 1 or lease_seconds > 9007199254740991) then
+            return redis.error_reply('ERR lease_seconds must be at least 1 and fit exactly')
         end
 
         local lanes_zset_name = KEYS[1]
@@ -207,7 +206,7 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             local lease_token = now .. '_' .. job_id .. '_' .. attempts .. '_' .. pop_id
             local lease_key = 'twmq_multilane:' .. queue_id .. ':job:' .. job_id .. ':lease:' .. lease_token
 
-            redis.call('SET', lease_key, '1', 'EX', lease_seconds)
+            redis.call('SET', lease_key, '1', 'EX', ARGV[4])
             redis.call('HSET', job_meta_hash, 'processed_at', now, 'lease_token', lease_token)
             redis.call('HSET', lane_active_hash, job_id, attempts)
 
@@ -743,145 +742,30 @@ impl<H: DurableExecution> MultilaneQueue<H> {
 
     /// Start the multilane worker
     pub fn work(self: &Arc<Self>) -> WorkerHandle<MultilaneQueue<H>> {
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let semaphore = Arc::new(Semaphore::new(self.options.local_concurrency));
-        let completed = Arc::new(tokio::sync::Notify::new());
-        let handler = self.handler.clone();
-        let outer_queue_clone = self.clone();
-
-        let join_handle = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(outer_queue_clone.options.polling_interval);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let handler_clone = handler.clone();
-            let always_poll = outer_queue_clone.options.always_poll;
-
-            tracing::info!(
-                "Multilane worker started for queue: {}",
-                outer_queue_clone.queue_id()
-            );
-
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = &mut shutdown_rx => {
-                        tracing::info!("Shutdown signal received for multilane queue: {}", outer_queue_clone.queue_id());
-                        break;
-                    }
-
-                    // Completed permits refill backlog immediately; the timer still
-                    // discovers external work and performs lease/delay housekeeping.
-                    _ = async {
-                        tokio::select! {
-                            _ = interval.tick() => {},
-                            _ = completed.notified() => {},
-                        }
-                    } => {
-                        let queue_clone = outer_queue_clone.clone();
-                        let available_permits = semaphore.available_permits();
-
-                        if available_permits == 0 && !always_poll {
-                            tracing::trace!("No permits available, waiting...");
-                            continue;
-                        }
-
-                        tracing::trace!("Available permits: {}", available_permits);
-
-                        // A Redis reconnect can outlast shutdown. Cancel only
-                        // acquisition: an applied pop with an unseen reply leaves
-                        // leases to expire; no handler or completion is cancelled.
-                        let popped = tokio::select! {
-                            biased;
-                            _ = &mut shutdown_rx => {
-                                tracing::info!("Shutdown interrupted queue polling");
-                                break;
-                            }
-                            result = timings::measure(QueueType::Multilane, Phase::PopBatch,
-                                queue_clone.pop_batch_jobs(available_permits)) => result,
-                        };
-                        match popped {
-                            Ok(jobs) => {
-                                tracing::trace!("Got {} jobs across lanes", jobs.len());
-
-                                for (lane_id, job) in jobs {
-                                    let permit = semaphore.clone().acquire_owned().await.unwrap();
-                                    let queue_clone = queue_clone.clone();
-                                    let job_id = job.id().to_string();
-                                    let handler_clone = handler_clone.clone();
-                                    let completed = completed.clone();
-                                    let dispatch_timer = Timer::start(QueueType::Multilane, Phase::DispatchWait);
-                                    let span = tracing::info_span!(
-                                        "twmq_multilane_worker",
-                                        job_id,
-                                        lane_id = lane_id.as_str()
-                                    );
-
-                                    tokio::spawn(async move {
-                                        dispatch_timer.finish(timings::Outcome::Success);
-                                        let timer = Timer::start(QueueType::Multilane, Phase::Handler);
-                                        let result = handler_clone.process(&job).await;
-                                        timer.finish_job(&result);
-
-                                        if let Err(e) = timings::measure(
-                                            QueueType::Multilane,
-                                            Phase::Complete,
-                                            queue_clone.complete_job_in_lane(&lane_id, &job, result),
-                                        )
-                                        .await
-                                        {
-                                            tracing::error!(
-                                                "Failed to complete job {} handling: {:?}",
-                                                job.id(),
-                                                e
-                                            );
-                                        }
-
-                                        drop(permit);
-                                        completed.notify_one();
-                                    }.instrument(span));
-                                }
-                            }
-                            Err(e) => {
-                                tracing::error!("Failed to pop batch jobs: {:?}", e);
-                                tokio::select! {
-                                    biased;
-                                    _ = &mut shutdown_rx => break,
-                                    _ = sleep(Duration::from_millis(1000)) => {},
-                                }
-                            }
-                        };
-                    }
+        worker::start(
+            self,
+            &self.options,
+            QueueType::Multilane,
+            |queue, n| async move { queue.pop_batch_jobs(n).await },
+            |queue, (lane, job), timer| {
+                let span = tracing::info_span!(
+                    "twmq_multilane_worker",
+                    job_id = job.id(),
+                    lane_id = lane.as_str()
+                );
+                async move {
+                    worker::execute(
+                        QueueType::Multilane,
+                        timer,
+                        queue.handler.as_ref(),
+                        &job,
+                        |result| queue.complete_job_in_lane(&lane, &job, result),
+                    )
+                    .await;
                 }
-            }
-
-            // Graceful shutdown
-            tracing::info!(
-                "Waiting for {} active jobs to complete for multilane queue: {}",
-                outer_queue_clone.options.local_concurrency - semaphore.available_permits(),
-                outer_queue_clone.queue_id()
-            );
-
-            let _permits: Vec<_> = (0..outer_queue_clone.options.local_concurrency)
-                .map(|_| semaphore.clone().acquire_owned())
-                .collect::<futures::future::JoinAll<_>>()
-                .await
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| TwmqError::Runtime {
-                    message: format!("Failed to acquire permits during shutdown: {e}"),
-                })?;
-
-            tracing::info!(
-                "All jobs completed, multilane worker shutdown complete for queue: {}",
-                outer_queue_clone.queue_id()
-            );
-            Ok(())
-        });
-
-        WorkerHandle {
-            join_handle,
-            shutdown_tx,
-            queue: self.clone(),
-        }
+                .instrument(span)
+            },
+        )
     }
 
     /// Pop jobs from multiple lanes in a fair round-robin manner with full atomicity
@@ -889,11 +773,8 @@ impl<H: DurableExecution> MultilaneQueue<H> {
         self: &Arc<Self>,
         batch_size: usize,
     ) -> RedisResult<Vec<(String, BorrowedJob<H::JobData>)>> {
-        if batch_size > 0 && self.options.lease_duration.as_secs() == 0 {
-            return Err(redis::RedisError::from((
-                redis::ErrorKind::InvalidClientConfig,
-                "lease_duration must be at least 1 second",
-            )));
+        if batch_size > 0 {
+            self.options.check_lease()?;
         }
 
         #[cfg(test)]

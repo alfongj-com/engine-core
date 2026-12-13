@@ -47,6 +47,7 @@ and local chains.
 | Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake model and Redis tests](group-commit.md#eoawake) |
 | Server restart | A new journal owner can reclaim an earlier execution lease. A stale pop cannot steal a newer lease. | [WorkerGeneration and 60 Redis decisions](queue.md#workergeneration) |
 | Lane order | Oldest-first service, bounded batches and the next turn, with 1,134 Redis replays | [LaneOrder](queue.md#laneorder) |
+| Worker lifecycle | A lost reply or handler panic preserves recovery. Graceful stop joins active handlers and waits for owned journal work. | [WorkerSlots and ServiceDrain](queue.md#shutdown-correspondence) |
 | Queue ownership | Stale leases cannot commit. [Single-queue retries](queue.md#single-queue-retries) invalidate competing watches. Aborted EXEC, exclusive sessions, ID reuse and cancellation are checked. | [Queue model and Redis regressions](queue.md) |
 | Delayed retries | Whole and fractional scores share a clock. Eligible polls respect cancellation and the deadline. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
 | EVM request reads | Missing or inconsistent data leaves reservations in place. All 136 observed pairs run through real Redis. | [EoaHydration](eoa.md#eoahydration) |
@@ -139,7 +140,7 @@ in the manifest, using 64-bit state fingerprints with the collision estimates
 recorded in its logs. It is not an unbounded inductive theorem. The models have
 small, explicit populations and budgets; no state constraint silently discards
 violations. The EVM progress case checks conditional transaction liveness.
-[SQL dispatch](group-commit.md#sqldispatch), [journal scheduling](group-commit.md#journallanes)
+[Queue shutdown](queue.md#shutdown-correspondence), [SQL dispatch](group-commit.md#sqldispatch), [journal scheduling](group-commit.md#journallanes)
 and [status batching](shared-reads.md#statusfanout) check completion of
 their own bounded operations under the stated fairness and availability
 assumptions. These do not establish end-to-end liveness. Safety models disable

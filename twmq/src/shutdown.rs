@@ -92,6 +92,17 @@ impl ShutdownHandle {
         self.shutdown_txs.push(worker.shutdown_tx);
     }
 
+    /// Wait for any worker to drop its shutdown receiver. Dropping this
+    /// future leaves every join handle intact for coordinated draining.
+    pub async fn worker_stopped(&mut self) {
+        use futures::{StreamExt, stream::FuturesUnordered};
+        let mut exits: FuturesUnordered<_> =
+            self.shutdown_txs.iter_mut().map(|tx| tx.closed()).collect();
+        if exits.next().await.is_none() {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Shutdown all workers gracefully
     pub async fn shutdown(self) -> Result<(), TwmqError> {
         let worker_count = self.join_handles.len();

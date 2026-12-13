@@ -392,3 +392,41 @@ async fn only_registered_pooled_submissions_share_the_reservation_fence_and_keep
         assert_eq!(gate.load(Ordering::SeqCst), 0);
     }
 }
+
+#[tokio::test]
+async fn serving_task_is_joined_once_on_signal_or_unexpected_exit() {
+    for abort in [false, true] {
+        let mut server = EngineServer {
+            app: Router::new(),
+            handle: None,
+            shutdown_tx: None,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        server.start(listener).unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        assert_eq!(
+            server.start(other).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), server.wait_for_exit())
+                .await
+                .is_err()
+        );
+        if abort {
+            server.handle.as_ref().unwrap().abort();
+            assert!(
+                tokio::time::timeout(Duration::from_secs(2), server.wait_for_exit())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        tokio::time::timeout(Duration::from_secs(2), server.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(server.handle.is_none());
+        assert!(server.shutdown_tx.is_none());
+    }
+}

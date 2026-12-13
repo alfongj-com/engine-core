@@ -233,19 +233,72 @@ model checks the two queue projections separately and abstracts the payload.
 
 ## Shutdown correspondence
 
-Workers stop waiting for a Redis pop or error backoff when shutdown arrives.
-An unapplied pop makes no model transition. An applied pop whose reply is lost
-maps to `Poll` followed by stuttering: its lease remains active until `Expire`
-and a later `Poll` reclaims the job. Shutdown neither acknowledges that job nor
-starts its handler. Already-running handlers and their lease-fenced completions
-still drain before worker shutdown returns.
+### WorkerSlots
 
-[Shutdown regressions](../twmq/src/shutdown_tests.rs) withhold real Redis pop
-replies for both queue types, then reclaim and complete the original job after
-explicit lease expiry. Another test holds an active handler through shutdown.
-These are implementation checks. The finite model does not prove a shutdown
-deadline, Tokio cancellation behavior, or network availability; no model action
-or configuration changes for this scheduling fix.
+Both queue types use the same [scheduler](../twmq/src/worker.rs). One
+scheduler may have one outstanding batch request. The number of slots it
+requests is the limit minus its unjoined handlers. A handler owns a slot
+through completion. Its exit can wake the scheduler even if it unwound
+before it could notify anyone. The idle tick still discovers external work
+and drives delay and lease housekeeping.
+
+[WorkerSlots](tla/WorkerSlots.tla) explores one scheduler, one or two
+slots and three distinct loan generations. It separates the Redis operation
+from observing its reply. A tick or an exit can cause a poll. Exits can
+arrive during that poll. Later dispatch consumes the whole observed batch
+without a suspension point. A shutdown after this choice drains that batch.
+If stop and a pending reply are both ready at selection, stop wins.
+
+- An unapplied pop makes no loan. An applied pop whose reply is lost maps
+  to `Poll` in [QueueLease](tla/QueueLease.tla). Its lease can expire for a
+  later poll. A racing command applied after cancellation has the same loan
+  projection as a lost reply.
+- An exited task can leave its lease behind. Only an applied completion
+  consumes it here. A task error alone says nothing about whether the Redis
+  commit or an external effect happened. QueueLease covers lease loss,
+  reassignment, stale completions and hook races separately.
+- Once stop is observed, no additional handler starts. The worker joins
+  all started tasks, including those still completing. Shutdown can finish
+  with leases left to recover. The `lease` counterexample demonstrates this.
+
+The safety case checks slot capacity, conservation, acknowledgement
+authority, the stop boundary and joining. The fair case checks eventual
+join **if** runnable shutdown steps are scheduled and active handlers and
+completions eventually exit. It needs no reply to a stuck pop. Negative
+cases overborrow, discard a loan, acknowledge a panic, start after stop,
+detach tasks or wait indefinitely on a pop. Without handler progress, the
+`stalled` case shows why shutdown has no fixed deadline.
+
+[Redis regressions](../twmq/src/shutdown_tests.rs) withhold real replies
+for both queue types and reclaim after explicit expiry. They also hold an
+active handler during shutdown, force a panic with another job ready and
+reject an unrepresentable expiry before removing work from a queue.
+
+### ServiceDrain
+
+[ServiceDrain](tla/ServiceDrain.tla) checks the [server's ordering](../server/src/main.rs)
+with two representative workers, a listener and up to two outstanding
+journal operations. Its preflight bit represents the result of [validating
+the worker settings](../server/src/config.rs) before opening storage.
+Signals and unexpected task exits trigger the same drain. Join the HTTP
+task, signal and join all worker loops, then close journal admission and
+wait for its owned work before releasing the lock. An error does not skip
+the remaining joins. Unexpected exits return a failure status.
+
+The fault cases admit invalid settings, keep the listener open, abandon a
+peer, release the journal early, mask a failure or miss the exit signal.
+Eventual shutdown assumes fair scheduling, termination of the supervised
+tasks during drain and completion of owned storage operations. The model
+does not require immediate detection of a failure. A task that is alive
+but making no progress can still prevent shutdown. After abrupt task loss,
+detached requests or effects may need the same recovery as a process crash.
+Neither model proves Tokio internals, an HTTP connection drain after a
+listener panic, process supervision outside Engine or network availability.
+
+[CLI tests](../server/tests/pool_cli.rs) cover startup rejection and
+redaction. [HTTP tests](../server/src/http/server_tests.rs) interrupt the
+listener. The worker tests above cancel a supervision wait and verify a
+surviving peer drains after another worker exits.
 
 ## Diagnostic retention correspondence
 

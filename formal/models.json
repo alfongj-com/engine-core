@@ -3034,5 +3034,113 @@
     "config": "LaneOrder_partial.cfg",
     "expected": "invariant:NoPartialRound",
     "kind": "witness"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_drain.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_extra.cfg",
+    "expected": "invariant:WithinBudget",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_discard.cfg",
+    "expected": "invariant:Conservation",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_panic.cfg",
+    "expected": "invariant:OnlyApplied",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_late.cfg",
+    "expected": "invariant:NoLateStart",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_detach.cfg",
+    "expected": "invariant:JoinedAll",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_block.cfg",
+    "expected": "liveness",
+    "kind": "fault"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_lease.cfg",
+    "expected": "invariant:AlwaysClean",
+    "kind": "witness"
+  },
+  {
+    "module": "WorkerSlots",
+    "config": "WorkerSlots_stalled.cfg",
+    "expected": "liveness",
+    "kind": "boundary"
+  },
+  {
+    "module": "ServiceDrain",
+    "config": "ServiceDrain.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "ServiceDrain",
+    "config": "ServiceDrain_drain.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "ServiceDrain",
+    "config": "ServiceDrain_skip.cfg",
+    "expected": "invariant:Preflight",
+    "kind": "fault"
+  },
+  {
+    "module": "ServiceDrain",
+    "config": "ServiceDrain_listener.cfg",
+    "expected": "invariant:IntakeFirst",
+    "kind": "fault"
+  },
+  {
+    "module": "ServiceDrain",
+    "config": "ServiceDrain_abandon.cfg",
+    "expected": "invariant:Supervised",
+    "kind": "fault"
+  },
+  {
+    "module": "ServiceDrain",
+    "config": "ServiceDrain_early.cfg",
+    "expected": "invariant:Locked",
+    "kind": "fault"
+  },
+  {
+    "module": "ServiceDrain",
+    "config": "ServiceDrain_clean.cfg",
+    "expected": "invariant:Honest",
+    "kind": "fault"
+  },
+  {
+    "module": "ServiceDrain",
+    "config": "ServiceDrain_ignore.cfg",
+    "expected": "liveness",
+    "kind": "fault"
   }
 ]

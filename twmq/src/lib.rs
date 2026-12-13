@@ -1,4 +1,4 @@
-use crate::metrics::{self as timings, Phase, QueueType, Timer};
+use crate::metrics::{self as timings, Phase, QueueType};
 mod deadline;
 mod diagnostics;
 mod enqueue;
@@ -12,6 +12,7 @@ pub mod queue;
 mod requeue;
 pub mod shutdown;
 mod transaction;
+mod worker;
 
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
@@ -30,8 +31,6 @@ use redis::Pipeline;
 use redis::{AsyncCommands, RedisResult, aio::ConnectionManager};
 use serde::{Serialize, de::DeserializeOwned};
 use shutdown::WorkerHandle;
-use tokio::sync::Semaphore;
-use tokio::time::sleep;
 
 pub use queue::IdempotencyMode;
 pub use redis;
@@ -117,8 +116,8 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local batch_size = tonumber(ARGV[3])
         local lease_seconds = tonumber(ARGV[4])
 
-        if batch_size > 0 and (not lease_seconds or lease_seconds < 1) then
-            return redis.error_reply('ERR lease_seconds must be at least 1')
+        if batch_size > 0 and (not lease_seconds or lease_seconds < 1 or lease_seconds > 9007199254740991) then
+            return redis.error_reply('ERR lease_seconds must be at least 1 and fit exactly')
         end
 
         local queue_id = KEYS[1]
@@ -266,7 +265,7 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 
                 -- Create separate lease key with TTL
                 local lease_key = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':lease:' .. lease_token
-                redis.call('SET', lease_key, stamp, 'EX', lease_seconds)
+                redis.call('SET', lease_key, stamp, 'EX', ARGV[4])
 
                 -- Store processed_at and lease token in job metadata
                 redis.call('HSET', job_meta_hash_name, 'processed_at', now, 'lease_token', lease_token)
@@ -739,143 +738,30 @@ impl<H: DurableExecution> Queue<H> {
     }
 
     pub fn work(self: &Arc<Self>) -> WorkerHandle<Queue<H>> {
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        // Local semaphore to limit concurrency per instance
-        let semaphore = Arc::new(Semaphore::new(self.options.local_concurrency));
-        let completed = Arc::new(tokio::sync::Notify::new());
-        let handler = self.handler.clone();
-        let outer_queue_clone = self.clone();
-        // Start worker
-        let join_handle = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(outer_queue_clone.options.polling_interval);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let handler_clone = handler.clone();
-            let always_poll = outer_queue_clone.options.always_poll;
-
-            tracing::info!("Worker started for queue: {}", outer_queue_clone.name());
-            loop {
-                tokio::select! {
-                    biased;
-                    // Check for shutdown signal
-                    _ = &mut shutdown_rx => {
-                        tracing::info!("Shutdown signal received for queue: {}", outer_queue_clone.name());
-                        break;
-                    }
-
-                    // Completed permits refill backlog immediately; the timer still
-                    // discovers external work and performs lease/delay housekeeping.
-                    _ = async {
-                        tokio::select! {
-                            _ = interval.tick() => {},
-                            _ = completed.notified() => {},
-                        }
-                    } => {
-                        let queue_clone = outer_queue_clone.clone();
-                        let queue_name = queue_clone.name();
-
-                        // Check available permits for batch size
-                        let available_permits = semaphore.available_permits();
-                        if available_permits == 0 && !always_poll {
-                            tracing::trace!("No permits available, waiting...");
-                            continue;
-                        }
-
-                        tracing::trace!("Available permits: {}", available_permits);
-                        // Try to get multiple jobs - as many as we have permits
-                        // A Redis reconnect can outlast shutdown. Cancel only
-                        // acquisition: an applied pop with an unseen reply leaves
-                        // leases to expire; no handler or completion is cancelled.
-                        let popped = tokio::select! {
-                            biased;
-                            _ = &mut shutdown_rx => {
-                                tracing::info!("Shutdown interrupted queue polling");
-                                break;
-                            }
-                            result = timings::measure(QueueType::Single, Phase::PopBatch,
-                                queue_clone.pop_batch_jobs(available_permits)) => result,
-                        };
-                        match popped {
-                            Ok(jobs) => {
-                                tracing::trace!("Got {} jobs", jobs.len());
-                                for job in jobs {
-                                    let permit = semaphore.clone().acquire_owned().await.unwrap();
-                                    let queue_clone = queue_clone.clone();
-                                    let job_id = job.id().to_string();
-                                    let handler_clone = handler_clone.clone();
-                                    let completed = completed.clone();
-                                    let dispatch_timer = Timer::start(QueueType::Single, Phase::DispatchWait);
-
-                                    tokio::spawn(
-                                        async move {
-                                        dispatch_timer.finish(timings::Outcome::Success);
-                                        // Process job - note we don't pass a context here
-                                        let timer = Timer::start(QueueType::Single, Phase::Handler);
-                                        let result = handler_clone.process(&job).await;
-                                        timer.finish_job(&result);
-
-                                        // Complete job using unified method with hooks and retry logic
-                                        if let Err(e) = timings::measure(QueueType::Single, Phase::Complete, queue_clone.complete_job(&job, result)).await {
-                                            tracing::error!(
-                                                "Failed to complete job {} handling: {:?}",
-                                                job.id(),
-                                                e
-                                            );
-                                        }
-
-                                        // Release permit when done
-                                        drop(permit);
-                                        completed.notify_one();
-                                    }.instrument(tracing::info_span!("twmq_worker", job_id, queue_name)));
-                                }
-                            }
-                            Err(e) => {
-                                // No jobs found, we hit an error
-                                tracing::error!("Failed to pop batch jobs: {:?}", e);
-                                tokio::select! {
-                                    biased;
-                                    _ = &mut shutdown_rx => break,
-                                    _ = sleep(Duration::from_millis(1000)) => {},
-                                }
-                            }
-                        };
-
-                    }
+        worker::start(
+            self,
+            &self.options,
+            QueueType::Single,
+            |queue, n| async move { queue.pop_batch_jobs(n).await },
+            |queue, job, timer| {
+                let span = tracing::info_span!(
+                    "twmq_worker",
+                    job_id = job.id(),
+                    queue_name = queue.name()
+                );
+                async move {
+                    worker::execute(
+                        QueueType::Single,
+                        timer,
+                        queue.handler.as_ref(),
+                        &job,
+                        |result| queue.complete_job(&job, result),
+                    )
+                    .await;
                 }
-            }
-
-            // Graceful shutdown: wait for all active jobs to complete
-            tracing::info!(
-                "Waiting for {} active jobs to complete for queue: {}",
-                outer_queue_clone
-                    .options
-                    .local_concurrency
-                    .saturating_sub(semaphore.available_permits()),
-                outer_queue_clone.name()
-            );
-
-            // Acquire all permits to ensure no jobs are running
-            let _permits: Vec<_> = (0..outer_queue_clone.options.local_concurrency)
-                .map(|_| semaphore.clone().acquire_owned())
-                .collect::<futures::future::JoinAll<_>>()
-                .await
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| TwmqError::Runtime {
-                    message: format!("Failed to acquire permits during shutdown: {e}"),
-                })?;
-
-            tracing::info!(
-                "All jobs completed, worker shutdown complete for queue: {}",
-                outer_queue_clone.name()
-            );
-            Ok(())
-        });
-
-        WorkerHandle {
-            join_handle,
-            shutdown_tx,
-            queue: self.clone(),
-        }
+                .instrument(span)
+            },
+        )
     }
 
     // Improved batch job popping - gets multiple jobs at once
@@ -892,11 +778,8 @@ impl<H: DurableExecution> Queue<H> {
         batch_size: usize,
         sampled: Duration,
     ) -> RedisResult<Vec<BorrowedJob<H::JobData>>> {
-        if batch_size > 0 && self.options.lease_duration.as_secs() == 0 {
-            return Err(redis::RedisError::from((
-                redis::ErrorKind::InvalidClientConfig,
-                "lease_duration must be at least 1 second",
-            )));
+        if batch_size > 0 {
+            self.options.check_lease()?;
         }
 
         #[cfg(test)]

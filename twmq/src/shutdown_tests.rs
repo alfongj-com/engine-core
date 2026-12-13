@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
     task::{JoinHandle, JoinSet},
 };
 
@@ -309,4 +310,233 @@ async fn shutdown_still_drains_an_active_handler_before_acknowledging_it() {
         .unwrap();
     assert_eq!(queue.count(JobStatus::Success).await.unwrap(), 1);
     cleanup(&mut queue.redis.clone(), &format!("twmq:{name}")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn oversized_lease_does_not_remove_runnable_jobs() {
+    let mut q = crate::lease_tests::queue().await;
+    Arc::get_mut(&mut q).unwrap().options.lease_duration = Duration::MAX;
+    q.push(JobOptions::new(1).with_id("one")).await.unwrap();
+    assert!(q.pop_batch_jobs(1).await.is_err());
+    assert_eq!(q.count(JobStatus::Pending).await.unwrap(), 1);
+    assert_eq!(q.count(JobStatus::Active).await.unwrap(), 0);
+    cleanup(&mut q.redis.clone(), &format!("twmq:{}", q.name())).await;
+    let options = QueueOptions {
+        lease_duration: Duration::MAX,
+        ..Default::default()
+    };
+    let multi = MultilaneQueue::new(
+        &redis_url(),
+        &format!("lease-limit-{}", nanoid::nanoid!()),
+        Some(options),
+        Handler {
+            counter: "unused".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .arc();
+    multi
+        .push_to_lane("lane", JobOptions::new(1))
+        .await
+        .unwrap();
+    assert!(multi.pop_batch_jobs(1).await.is_err());
+    assert_eq!(multi.count(JobStatus::Pending, None).await.unwrap(), 1);
+    assert_eq!(multi.count(JobStatus::Active, None).await.unwrap(), 0);
+    cleanup(
+        &mut multi.redis.clone(),
+        &format!("twmq_multilane:{}", multi.queue_id()),
+    )
+    .await;
+}
+
+struct PanicFirst(Arc<tokio::sync::Notify>);
+
+impl DurableExecution for PanicFirst {
+    type JobData = u64;
+    type Output = u64;
+    type ErrorData = crate::lease_tests::TestError;
+
+    async fn process(&self, job: &BorrowedJob<u64>) -> JobResult<u64, Self::ErrorData> {
+        if job.id() == "fault" {
+            panic!("injected handler failure");
+        }
+        self.0.notify_one();
+        Ok(*job.data())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn panicked_handler_releases_only_its_slot_and_refills_both_queue_kinds() {
+    let name = format!("worker-panic-{}", nanoid::nanoid!());
+    let options = QueueOptions {
+        local_concurrency: 1,
+        polling_interval: Duration::from_secs(3600),
+        ..Default::default()
+    };
+    let next = Arc::new(tokio::sync::Notify::new());
+    let single = Arc::new(
+        Queue::new(
+            &redis_url(),
+            &name,
+            Some(options.clone()),
+            PanicFirst(next.clone()),
+        )
+        .await
+        .unwrap(),
+    );
+    let multi = Arc::new(
+        MultilaneQueue::new(&redis_url(), &name, Some(options), PanicFirst(next.clone()))
+            .await
+            .unwrap(),
+    );
+    for id in ["fault", "ready"] {
+        single.push(JobOptions::new(1).with_id(id)).await.unwrap();
+        multi
+            .push_to_lane("lane", JobOptions::new(1).with_id(id))
+            .await
+            .unwrap();
+    }
+    // A handler can unwind without reaching a success, error or notification.
+    // The next job must run before the next poll without ACKing the first.
+    let worker = single.work();
+    tokio::time::timeout(Duration::from_secs(2), next.notified())
+        .await
+        .unwrap();
+    worker.shutdown().await.unwrap();
+    let worker = multi.work();
+    tokio::time::timeout(Duration::from_secs(2), next.notified())
+        .await
+        .unwrap();
+    worker.shutdown().await.unwrap();
+    for (state, expected) in [
+        (JobStatus::Active, 1),
+        (JobStatus::Success, 1),
+        (JobStatus::Pending, 0),
+        (JobStatus::Failed, 0),
+    ] {
+        assert_eq!(single.count(state).await.unwrap(), expected);
+        assert_eq!(multi.count(state, None).await.unwrap(), expected);
+    }
+    cleanup(&mut single.redis.clone(), &format!("twmq:{name}")).await;
+    cleanup(&mut multi.redis.clone(), &format!("twmq_multilane:{name}")).await;
+}
+#[tokio::test]
+async fn worker_loss_signals_the_supervisor_without_detaching_surviving_tasks() {
+    use crate::shutdown::{ShutdownHandle, WorkerHandle};
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (healthy_stop, healthy_receive) = tokio::sync::oneshot::channel();
+    let (drained, healthy_drained) = tokio::sync::oneshot::channel();
+    let (release, ready) = tokio::sync::oneshot::channel();
+    let mut workers = ShutdownHandle::with_worker(WorkerHandle {
+        shutdown_tx: stop,
+        queue: Arc::new(()),
+        join_handle: tokio::spawn(async move {
+            ready.await.unwrap();
+            drop(stopped);
+            Err(TwmqError::Runtime {
+                message: "test worker failure".into(),
+            })
+        }),
+    })
+    .and_worker(WorkerHandle {
+        shutdown_tx: healthy_stop,
+        queue: Arc::new(()),
+        join_handle: tokio::spawn(async move {
+            healthy_receive.await.unwrap();
+            drained.send(()).unwrap();
+            Ok(())
+        }),
+    });
+    // A cancelled supervision wait must not signal, join or lose a task.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), workers.worker_stopped())
+            .await
+            .is_err()
+    );
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), workers.worker_stopped())
+        .await
+        .unwrap();
+    assert!(workers.shutdown().await.is_err());
+    healthy_drained.await.unwrap();
+}
+
+#[test]
+fn worker_options_reject_unusable_or_out_of_range_settings() {
+    let opts = QueueOptions::default();
+    assert!(opts.validate_worker().is_ok());
+    for bad in [
+        QueueOptions {
+            local_concurrency: 0,
+            ..opts.clone()
+        },
+        QueueOptions {
+            polling_interval: Duration::ZERO,
+            ..opts.clone()
+        },
+        QueueOptions {
+            polling_interval: Duration::MAX,
+            ..opts.clone()
+        },
+        QueueOptions {
+            lease_duration: Duration::from_millis(999),
+            ..opts.clone()
+        },
+        QueueOptions {
+            lease_duration: Duration::MAX,
+            ..opts.clone()
+        },
+    ] {
+        assert!(bad.validate_worker().is_err());
+    }
+    assert!(
+        QueueOptions {
+            lease_duration: Duration::from_secs(QueueOptions::MAX_LEASE_SECONDS),
+            ..opts
+        }
+        .validate_worker()
+        .is_ok()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn maximum_lease_round_trips_as_exact_integer_seconds() {
+    let name = format!("max-lease-{}", nanoid::nanoid!());
+    let expiry = QueueOptions::MAX_LEASE_SECONDS;
+    let options = QueueOptions {
+        lease_duration: Duration::from_secs(expiry),
+        ..Default::default()
+    };
+    let handler = || Handler {
+        counter: "unused".into(),
+    };
+    let single = Arc::new(
+        Queue::new(&redis_url(), &name, Some(options.clone()), handler())
+            .await
+            .unwrap(),
+    );
+    let multi = MultilaneQueue::new(&redis_url(), &name, Some(options), handler())
+        .await
+        .unwrap()
+        .arc();
+    single.push(JobOptions::new(1)).await.unwrap();
+    multi
+        .push_to_lane("lane", JobOptions::new(1))
+        .await
+        .unwrap();
+    let a = single.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    let (_, b) = multi.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+    for key in [
+        single.lease_key_name(a.id(), &a.lease_token),
+        multi.lease_key_name(b.id(), &b.lease_token),
+    ] {
+        let actual: u64 = single.redis.clone().ttl(key).await.unwrap();
+        assert!((expiry - 10..=expiry).contains(&actual));
+    }
+    cleanup(&mut single.redis.clone(), &format!("twmq:{name}")).await;
+    cleanup(&mut multi.redis.clone(), &format!("twmq_multilane:{name}")).await;
 }

@@ -562,12 +562,14 @@
     },
     {
       "path": "server/src/config.rs",
-      "sha256": "79fb1536c42ac305c79b3aaf908deee7e0d8e05c631c11317ec32cf9eb5f0ac6",
+      "sha256": "cf078fe640c28cb964c707690dc0febf2a2512c4f7bffae680a44a8888e4aca5",
       "models": [
         "DisasterRecovery",
         "Finality",
         "QueueDeadline",
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "WorkerSlots",
+        "ServiceDrain"
       ]
     },
     {
@@ -598,14 +600,15 @@
     },
     {
       "path": "server/src/http/server.rs",
-      "sha256": "d8c9984c6f1db293fc996ed15b5bf025427ae4b58195e37605cdf36cb1294cd0",
+      "sha256": "9f940659614f3067511614c12fbdd43834d0c80ea37d50c277f83232efca764a",
       "models": [
         "DisasterRecovery",
         "PoolAssignment",
         "HealthSnapshot",
         "ReceiptProbe",
         "PoolStatus",
-        "PoolRotation"
+        "PoolRotation",
+        "ServiceDrain"
       ]
     },
     {
@@ -613,9 +616,10 @@
       "models": [
         "DisasterRecovery",
         "PoolAssignment",
-        "HealthSnapshot"
+        "HealthSnapshot",
+        "ServiceDrain"
       ],
-      "sha256": "3c29c962a8185b557bdc5e55599b99649de74153e2bbd22d4e4ededf512241e7"
+      "sha256": "0c527a8b8ff4264a0a43c957572d535b1efdbd76a312c0d7eef35385f79645dd"
     },
     {
       "path": "server/src/lib.rs",
@@ -626,23 +630,26 @@
     },
     {
       "path": "server/src/main.rs",
-      "sha256": "465493c537acf74555f21d63bef76aafc04cc0842f0c2f86c995205aeeba5b07",
+      "sha256": "11e37f8f6767d64146b3760770b3b1c2620f2ddf4489c6f51ab1b1d2ee1fe34c",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
         "PoolAssignment",
         "PoolNetwork",
         "WorkerGeneration",
-        "PoolAuthority"
+        "PoolAuthority",
+        "ServiceDrain"
       ]
     },
     {
       "path": "server/src/queue/manager.rs",
-      "sha256": "e19ae61bd8b70765d2748a7e533aec3c0535096ee408ef9f37a6b142f8a0f45b",
+      "sha256": "57fd6f49a08b477f75a052b92dd769e01a0b4afb61202b67f2058ea76ca4ff2b",
       "models": [
         "SolanaRecovery",
         "Admission",
-        "WorkerGeneration"
+        "WorkerGeneration",
+        "WorkerSlots",
+        "ServiceDrain"
       ]
     },
     {
@@ -705,22 +712,24 @@
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "2c458d29dc20026c8ec86098309cc0988df699741d80776bb4b44f4d7155ef4d",
+      "sha256": "7eb47d0e1d84ab4d2b3f2f75a1daf250ce47923b22652596b3a3545d4d242d52",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
         "EoaWake",
         "QueueDeadline",
-        "WorkerGeneration"
+        "WorkerGeneration",
+        "WorkerSlots"
       ]
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "9583d3fed56e911ca58443069315e923b9cc2b4829b104b57b36b6ec4725835c",
+      "sha256": "f480e85cd57f64f279f1f9e9b35b857c7e7172fbbc0ff1b20d87dbf37d628027",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
-        "LaneOrder"
+        "LaneOrder",
+        "WorkerSlots"
       ]
     },
     {
@@ -759,7 +768,8 @@
       "path": "server/src/shutdown.rs",
       "sha256": "21ebd4b9aac7fd380d612ac80eba9c05b15af9f780613020a8f55f4aca370fd3",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "ServiceDrain"
       ]
     },
     {
@@ -846,9 +856,11 @@
     },
     {
       "path": "twmq/src/shutdown_tests.rs",
-      "sha256": "6a1fd3884a599bf3789fa5155fc80434d9e45d0153ab7d5fc99f531dacee2625",
+      "sha256": "743263a4abeebb162de3ad92fb684c4e4f579935175ec0cfd60d51cdd29352f2",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "WorkerSlots",
+        "ServiceDrain"
       ]
     },
     {
@@ -1238,11 +1250,12 @@
     },
     {
       "path": "server/tests/pool_cli.rs",
-      "sha256": "e7d5ebb600fbe8df4732c3c4cb387fc4cf0c693ee751cfe648e52f897675a3d6",
+      "sha256": "d88d733be1f364fb0471e700a89d6c6a14e6b052ae1bd419ef2cec5473f70f7c",
       "models": [
         "PoolAssignment",
         "DisasterRecovery",
-        "PoolRotation"
+        "PoolRotation",
+        "ServiceDrain"
       ]
     },
     {
@@ -1371,17 +1384,20 @@
     },
     {
       "path": "twmq/src/queue.rs",
-      "sha256": "64421d6b5d74bb46d3d235c8450a2542202cd202a561c9b1b5ea28831e1a19bc",
+      "sha256": "fa1f87d6bfbeb3672df8128d88211a8c1b82de7be79019cc9660fabd21d23445",
       "models": [
         "QueueLease",
-        "WorkerGeneration"
+        "WorkerGeneration",
+        "WorkerSlots"
       ]
     },
     {
       "path": "twmq/src/shutdown.rs",
-      "sha256": "429dfe8d9d2323979e6f19be04789d10c151c10b28e7f7c81c280666f7d7683d",
+      "sha256": "be9d3977efe0e5e047c356d3f426a7588f6eada9deac1f53633a3d4ac7db3b6c",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "WorkerSlots",
+        "ServiceDrain"
       ]
     },
     {
@@ -1687,6 +1703,27 @@
       "models": [
         "QueueLease",
         "LaneOrder"
+      ]
+    },
+    {
+      "path": "twmq/src/worker.rs",
+      "sha256": "39678c0fe186d01c578a6d47e07a364ddd7f93bc0f098562d80510b506b446a5",
+      "models": [
+        "WorkerSlots"
+      ]
+    },
+    {
+      "path": "server/configuration/server_base.yaml",
+      "sha256": "e620caa5c5f4a7281dd75f3e9aad97fe284490a9d7d200d87ca203e3922add12",
+      "models": [
+        "ServiceDrain"
+      ]
+    },
+    {
+      "path": "server/configuration/server_production.yaml",
+      "sha256": "0c7dd8d895d3e2a76b64db6c6f5c0f5197548cfcf17945dd4c61033ace3557a9",
+      "models": [
+        "ServiceDrain"
       ]
     }
   ],

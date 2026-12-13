@@ -249,3 +249,55 @@ fn partial_rotation_uses_public_identities_and_preserves_other_pools() {
     assert_eq!(fs::read(dir.0.join("b")).unwrap(), original);
     assert_eq!(dir.json(&["inspect", "--file", "paused"]), paused);
 }
+
+#[test]
+fn invalid_workers_stop_before_storage_or_intake_without_exposing_values() {
+    let dir = PrivateDir::new();
+    let config = dir.0.join("configuration");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("server_base.yaml"),
+        include_bytes!("../configuration/server_base.yaml"),
+    )
+    .unwrap();
+    fs::write(
+        config.join("server_production.yaml"),
+        include_bytes!("../configuration/server_production.yaml"),
+    )
+    .unwrap();
+    let journal = dir.0.join("must-not-open.db");
+    for (field, value) in [
+        ("WEBHOOK_WORKERS", "0"),
+        ("EXTERNAL_BUNDLER_SEND_WORKERS", "0"),
+        ("USEROP_CONFIRM_WORKERS", "0"),
+        ("EOA_EXECUTOR_WORKERS", "0"),
+        ("SOLANA_EXECUTOR_WORKERS", "0"),
+        ("POLLING_INTERVAL_MS", "0"),
+        ("LEASE_DURATION_SECONDS", "0"),
+        ("LEASE_DURATION_SECONDS", "9007199254740992"),
+        ("COMPLETED_TRANSACTION_TTL_SECONDS", "0"),
+        ("COMPLETED_TRANSACTION_TTL_SECONDS", "18446744073709551615"),
+        ("EOA_MAX_INFLIGHT", "secret-must-not-escape"),
+        ("EOA_EXECUTOR_WORKERS", "secret-must-not-escape"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_thirdweb-engine"))
+            .current_dir(&dir.0)
+            .env_clear()
+            .env("APP_ENVIRONMENT", "production")
+            .env("APP__RECOVERY__JOURNAL_PATH", &journal)
+            .env("APP__REDIS__URL", "redis://127.0.0.1:1/")
+            .env(format!("APP__QUEUE__{field}"), value)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{field}");
+        assert!(
+            stderr
+                .to_ascii_lowercase()
+                .contains(&field.to_ascii_lowercase()),
+            "{field}: {stderr}"
+        );
+        assert!(!stderr.contains("panicked") && !stderr.contains("secret-must-not-escape"));
+        assert!(!journal.exists());
+    }
+}

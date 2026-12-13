@@ -37,12 +37,8 @@ queue:
   # A 50 TPS signer with 12 second inclusion needs at least 600 slots.
   eoa_max_inflight: 50
   solana_executor_workers: 100
-  local_concurrency: 100
   polling_interval_ms: 100
   lease_duration_seconds: 600
-  always_poll: false
-  max_success: 1000
-  max_failed: 10000
   monitoring:
     eoa_send_degradation_threshold_seconds: 30
     eoa_confirmation_degradation_threshold_seconds: 60
