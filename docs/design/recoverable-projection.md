@@ -108,8 +108,8 @@ SQLite write and Redis write one transaction.
 ## Shared-chain scheduling
 
 The journal keeps its single writer. Before contending for that lock, an operation
-acquires its chain's one-slot lane. HTTP execution and EOA, Solana, 4337 and 7702 workers supply
-an explicit task-local chain context; detached journal operations retain it.
+acquires its chain's one-slot lane. HTTP execution and EOA, Solana and ERC-4337 workers supply
+an explicit task-local chain context. Detached journal operations retain it.
 There are at most 32 EVM lanes, three Solana lanes and one shared unscoped/overflow
 mutation lane. Idle EVM lanes can be reclaimed once no holder or waiter retains
 them. While overflow work remains, a new chain stays in overflow to avoid assigning

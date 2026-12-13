@@ -8,7 +8,6 @@ use alloy::{
     primitives::{Address, Bytes, ChainId, U256},
 };
 use engine_core::{defs::AddressDef, error::EngineError, transaction::InnerTransaction};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use thirdweb_core::{
@@ -21,11 +20,10 @@ use thirdweb_core::{
 /// This is the base type used by all contract interaction endpoints.
 /// It supports both function names and full function signatures, with
 /// automatic ABI resolution when needed.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContractCall {
     /// The address of the smart contract to call
-    #[schemars(with = "AddressDef")]
     #[schema(value_type = AddressDef)]
     pub contract_address: Address,
     /// The function to call - can be a name like "transfer" or full signature like "transfer(address,uint256)"
@@ -33,7 +31,6 @@ pub struct ContractCall {
     /// Array of parameters to pass to the function
     pub params: Vec<JsonValue>,
     /// Optional ABI to use instead of fetching from contract verification services
-    #[schemars(with = "Option<JsonValue>")]
     #[schema(value_type = Option<JsonValue>)]
     pub abi: Option<JsonAbi>,
 }

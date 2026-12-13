@@ -11,7 +11,6 @@ use engine_core::{
 use engine_solana_core::transaction::{
     SolanaTransaction, SolanaTransactionInput, encode_transaction_wire,
 };
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::http::{
@@ -36,7 +35,7 @@ pub struct SignSolanaTransactionRequest {
 }
 
 /// Data returned from successful signing
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignSolanaTransactionResponse {
     /// The signature (base58-encoded)

@@ -497,7 +497,7 @@
     },
     {
       "path": "server/src/execution_router/mod.rs",
-      "sha256": "2fc54eda45c746a820bda7d737d293ffc6dac31805c33b5089b414d6f44aa499",
+      "sha256": "075678f9a2e170dea283bdf0f1975f5d91f9bc2df77af4703afd27a78b194e4b",
       "models": [
         "Admission",
         "DisasterRecovery",
@@ -547,7 +547,7 @@
     },
     {
       "path": "server/src/main.rs",
-      "sha256": "7af804b0772cf045a5f510006b7cf4793c73fd2aaa2921c12d27c82eef10ba79",
+      "sha256": "731b4e8a8c1709a7b678e6484f4998b3a147185d057d2b9305872d3eb09adfed",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
@@ -556,9 +556,10 @@
     },
     {
       "path": "server/src/queue/manager.rs",
-      "sha256": "ccca5fa04f028476807f82c8b7353c25373604bb605fe57d74ab2aa38a2c199a",
+      "sha256": "6854744b9cdd052809ec45db74b373df40b669b675cdab731d32dfa79d8e3305",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "Admission"
       ]
     },
     {
@@ -586,7 +587,7 @@
     },
     {
       "path": "server/tests/api_safety.rs",
-      "sha256": "46f3d185650e3ca83f3e438a6c053d2cac4d96cf3e0692b68d376c972ab7f784",
+      "sha256": "d32592f58dffb87170585f1385d1ba97e6b9f07dfe307aa03c620ca898c2492e",
       "models": [
         "Admission",
         "DisasterRecovery",
@@ -1045,7 +1046,7 @@
     },
     {
       "path": "server/src/http/extractors.rs",
-      "sha256": "83eae72a7f4b86e6e52e4b3f4bd0a3aa0527775437e76c128b31a5aed2252b2d",
+      "sha256": "5c134b357419118d51c2178b17d8160e81d2e9c299c14ab267036dc8c3693ffa",
       "models": [
         "PoolAssignment"
       ]
@@ -1103,7 +1104,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "6d6039d5da914936dac3d63324424a7b8f75b94cee9bffdcde3cbe55fe1e29b3",
+      "sha256": "2bf085aa9e45de1df4757ac6c2ccbee6482ce619d849768f0761bc12634eec24",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1112,7 +1113,7 @@
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "6e5894fdcac2270e39bc1234f83e68ba9aa5bd14948e11497e1eba5cccd97612",
+      "sha256": "d50c6c280d3757700ce399335bb5e140966d6ec6d4ab2e5b9cbdd6ec24ff1aef",
       "models": [
         "PoolAssignment",
         "PooledExecution"

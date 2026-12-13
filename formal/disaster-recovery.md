@@ -168,8 +168,8 @@ filled by one chain. Health repairs are owned operations with a separate bounded
 admission semaphore. No Tokio fairness or elapsed-time theorem is claimed.
 
 The review fixes leave the authority transitions unchanged. Unscoped health
-checks use separate bounded capacity, and 4337/7702 workers carry their chain
-scope. Idle scheduling lanes may be reused only after all references are gone;
+checks use separate bounded capacity, and ERC-4337 workers carry their chain
+scope. Bundled EIP-7702 queues are disabled. Idle scheduling lanes may be reused only after all references are gone;
 live overflow work must not acquire a second lane for the same chain. Ownership
 registration fails fast when shutdown has queued its exclusive drain, releasing
 any lane/health permits rather than waiting on an inverted lock order. These

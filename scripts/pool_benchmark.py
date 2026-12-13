@@ -92,19 +92,14 @@ def trial(fixture, args, rate):
               "admissions_complete_seconds": round(admissions_done, 3), "accepted": len(assignments),
               "at_load_end": by_end, "assessment": assessment, "samples": samples, "verified": False}
     deadline = start + args.seconds + args.drain_seconds
-    last = during
     next_sample = time.monotonic()
     while time.monotonic() < deadline:
-        if last["chains"][family]["terminal"] == len(assignments) and not errors and not pool.failures:
-            break
-        if last["chains"][family]["terminal"] >= last["chains"][family]["admitted"] >= len(assignments):
+        if fixture.settled(len(assignments)):
             break
         if time.monotonic() >= next_sample:
             last = sample(fixture, family, start, "drain")
             samples.append(last)
             next_sample = time.monotonic() + 1
-        if fixture.counts()[2] >= len(assignments):
-            break
         time.sleep(.2)
     final = sample(fixture, family, start, "drain")
     samples.append(final)

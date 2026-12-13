@@ -1,9 +1,7 @@
-use aide::OperationIo;
 use engine_core::error::EngineError;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, OperationIo, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SuccessResponse<T> {
     pub result: T,
 }
@@ -29,7 +27,7 @@ pub struct ErrorResponseInner<E = EngineError> {
 ///
 /// Each result can either be successful (containing the encoded transaction data)
 /// or failed (containing detailed error information).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(untagged)]
 pub enum BatchResultItem<S, E = EngineError> {
     #[schema(title = "BatchItemSuccess")]
@@ -39,7 +37,7 @@ pub enum BatchResultItem<S, E = EngineError> {
     Failure { error: E },
 }
 /// Collection of results from multiple contract encode operations
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct BatchResults<S, E = EngineError> {
     /// Array of results, one for each input contract call
     pub result: Vec<BatchResultItem<S, E>>,

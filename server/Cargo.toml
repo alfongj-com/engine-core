@@ -37,13 +37,6 @@ solana-signature = { workspace = true }
 solana-signer = { workspace = true }
 solana-system-interface = { workspace = true }
 solana-transaction = { workspace = true }
-aide = { workspace = true, features = [
-    "axum",
-    "axum-json",
-    "macros",
-    "scalar",
-] }
-schemars = { workspace = true }
 utoipa = { workspace = true, features = [
     "macros",
     "chrono",

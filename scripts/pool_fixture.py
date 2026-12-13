@@ -1,6 +1,7 @@
 """Loopback-only, disposable processes shared by the pool demo and benchmarks."""
 import concurrent.futures
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -251,6 +252,16 @@ class Fixture:
         with self.read() as db:
             return db.execute("SELECT COUNT(*),COUNT(replay_key),COUNT(*) FILTER(WHERE state='terminal') FROM admissions").fetchone()
 
+    def settled(self, count):
+        """A staged terminal row can be visible before its checkpoint is acknowledged."""
+        with self.read() as db:
+            return db.execute("""
+                SELECT COUNT(*) = ?
+                       AND NOT EXISTS (SELECT 1 FROM projection_pending)
+                       AND (SELECT halted FROM control) = 0
+                FROM admissions WHERE state='terminal'
+            """, (count,)).fetchone() == (1,)
+
     def close(self):
         for client in (self.http, self.evm, self.sol):
             client.close()
@@ -269,6 +280,18 @@ def local_fixture(*args, **kwargs):
             yield fixture
         finally:
             fixture.close()
+
+
+def expected_member(original, family, identifier):
+    """Compute the bucket independently, using the membership at first admission."""
+    digest = hashlib.sha256(b"engine-core/pool/v1")
+    chain = "evm:31337" if family == "evm" else "solana:local"
+    for component in (original["name"], chain, identifier):
+        encoded = component.encode()
+        digest.update(len(encoded).to_bytes(8, "big") + encoded)
+    number = int.from_bytes(digest.digest()[:8], "big")
+    members = original[family]
+    return members[(number * len(members)) // 2**64]
 
 
 def verify_transfers(fixture, assignments, *, all_statuses=False):
@@ -300,7 +323,9 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
         wallet = assignments[identifier]
         proof = json.loads(evidence)
         require(proof["outcome"] == "success", "Unexpected terminal failure")
+        require(kind in ("eoa", "solana"), "Unexpected admission family")
         family = "evm" if kind == "eoa" else "solana"
+        require(wallet == expected_member(fixture.funded, family, identifier), "Incorrect signer bucket")
         identity = proof["transactionHash" if family == "evm" else "signature"]
         require((replay, identity) in attempts[identifier] and all(key == replay for key, _ in attempts[identifier]),
                 "Winning receipt is not bound to the original replay identity")

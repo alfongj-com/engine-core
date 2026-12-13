@@ -111,7 +111,7 @@ def run(f, args):
                 "The same ID was allowed to move between chain families")
     if args.check_restart:
         restart_with_more_keys(f, assignments)
-    f.wait(lambda: f.counts()[2] == len(jobs), "all transactions to settle", 150)
+    f.wait(lambda: f.settled(len(jobs)), "all transactions to settle", 150)
     for family in f.families:
         identifier = f"{family}-0"
         require(f.submit(family, identifier) == assignments[identifier], "Terminal retry moved the transaction")

@@ -1,4 +1,3 @@
-use aide::OperationIo;
 use aws_arn::known;
 use axum::{
     Json,
@@ -42,7 +41,6 @@ fn extract_ecosystem_headers(parts: &Parts) -> (Option<String>, Option<String>) 
 }
 
 /// Extractor for RPC credentials from headers
-#[derive(OperationIo)]
 pub struct RpcCredentialsExtractor(pub RpcCredentials);
 
 impl<S> FromRequestParts<S> for RpcCredentialsExtractor
@@ -113,7 +111,6 @@ where
 }
 
 /// Extractor for optional RPC credentials from headers
-#[derive(OperationIo)]
 pub struct OptionalRpcCredentialsExtractor(pub Option<RpcCredentials>);
 
 impl<S> FromRequestParts<S> for OptionalRpcCredentialsExtractor
@@ -131,7 +128,6 @@ where
 }
 
 /// Extractor for signing credentials from headers
-#[derive(OperationIo)]
 pub struct SigningCredentialsExtractor(pub SigningCredential);
 
 impl FromRequestParts<EngineServerState> for SigningCredentialsExtractor {
@@ -229,7 +225,6 @@ impl PoolAuth {
 }
 
 /// The Solana API intentionally does not reuse EVM key selection.
-#[derive(OperationIo)]
 pub struct SolanaSigningCredentialsExtractor(pub SigningCredential);
 
 impl<S: Send + Sync> FromRequestParts<S> for SolanaSigningCredentialsExtractor {
@@ -376,8 +371,6 @@ impl OptionalRpcCredentialsExtractor {
 }
 
 /// Custom JSON extractor that converts serde errors to ApiEngineError
-#[derive(OperationIo)]
-#[aide(input_with = "Json<T>", json_schema)]
 pub struct EngineJson<T>(pub T);
 
 impl<T, S> axum::extract::FromRequest<S> for EngineJson<T>
@@ -411,7 +404,6 @@ where
 }
 
 /// Extractor for diagnostic access authentication
-#[derive(OperationIo)]
 pub struct DiagnosticAuthExtractor;
 
 impl FromRequestParts<EngineServerState> for DiagnosticAuthExtractor {

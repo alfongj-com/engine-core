@@ -16,7 +16,7 @@ is recoverable or that a dishonest RPC provider reports consensus truth.
 | EOA, including direct type-4 transactions | Exact admitted payload, signer, chain, calls and authorization list; recomputed signed-wire hash; durable wallet/nonce reservation | Requested receipt hash must be recorded for this ID. Redis sender/nonce must match the reservation before cleanup. Canonical receipt and configured finality policy still apply. |
 | ERC-4337 | Stable admitted nonce, EntryPoint, account and signed UserOperation; confirmation credentials/webhooks must match admission | Independently derived UserOperation hash must match a recorded operation. Canonical EntryPoint event binds hash, sender, nonce, success and gas fields; outer transaction passes finality. |
 | Solana | Exact admitted payload; signature and signed bytes recorded externally **before** saving the Redis attempt | Signature must belong to the recorded attempt. Finalized status and transaction receipt must agree on signature, slot and error. |
-| Bundled EIP-7702 | **Disabled** | The current bundler queue-ID-to-transaction-hash reply does not independently prove execution of the admitted UID/calls. New requests reject before admission; existing send/confirm jobs park without signing or provider calls. |
+| Bundled EIP-7702 | **Disabled** | The current bundler queue-ID-to-transaction-hash reply does not independently prove execution of the admitted UID/calls. New requests fail before admission. Engine leaves existing send and confirm jobs untouched and starts no workers for those queues. |
 
 The journal checks attempt membership again inside the terminal SQLite
 transaction, including chain-halt state. A successful earlier read cannot bypass
@@ -169,7 +169,7 @@ Local tests exercise:
 - SQL-before-Redis Solana crash, unbound Redis attempt and different valid signed
   wire substitution causing no RPC/signing; changed counters retaining one
   durable wire record.
-- Actual HTTP bundled EIP-7702 rejection and parked legacy workers with no RPC.
+- HTTP rejection of bundled EIP-7702, preservation of both disabled queues through startup and shutdown, and direct handler tests with no RPC.
 - Missing/wrong/unconfigured/short legacy access tokens causing zero journal or
   queue admissions; authenticated KMS/IAW requests retaining their selected
   backend; ambiguous reserved-AA cancellation preserving tracking.

@@ -14,7 +14,6 @@ use engine_core::{
     error::EngineError,
     signer::{AccountSigner, EoaSigningOptions, SigningOptions},
 };
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -81,7 +80,7 @@ pub struct TypedDataDomainDef {
 }
 
 /// Data returned from successful signing
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignResultData {
     /// The resulting signature

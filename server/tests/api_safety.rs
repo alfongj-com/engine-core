@@ -1,6 +1,6 @@
 #![recursion_limit = "256"]
 
-//! Actual HTTP routes with a disposable Redis process and no blockchain workers.
+//! Loopback HTTP, isolated Redis and queue lifecycle tests. No live chain access.
 //! Run: REDIS_SERVER_BIN=/path/to/redis-server cargo test -p thirdweb-engine --test api_safety -- --ignored
 
 use std::{
@@ -84,12 +84,8 @@ async fn state_with_rpc(
     state_with_rpc_and_fallback_url(client, evm_rpc, "invalid").await
 }
 
-async fn state_with_rpc_and_fallback_url(
-    client: twmq::redis::Client,
-    evm_rpc: thirdweb_engine::EvmRpcConfig,
-    fallback_rpc_host: &str,
-) -> EngineServerState {
-    let config = QueueConfig {
+fn queue_config() -> QueueConfig {
+    QueueConfig {
         webhook_workers: 1,
         external_bundler_send_workers: 1,
         userop_confirm_workers: 1,
@@ -104,7 +100,15 @@ async fn state_with_rpc_and_fallback_url(
         lease_duration_seconds: 30,
         monitoring: MonitoringConfig::default(),
         completed_transaction_ttl_seconds: 3600,
-    };
+    }
+}
+
+async fn state_with_rpc_and_fallback_url(
+    client: twmq::redis::Client,
+    evm_rpc: thirdweb_engine::EvmRpcConfig,
+    fallback_rpc_host: &str,
+) -> EngineServerState {
+    let config = queue_config();
     // Port 1 has no test RPC service. An accidental network dependency must fail.
     let rpc_url = "http://127.0.0.1:1";
     let chains = Arc::new(
@@ -163,10 +167,7 @@ async fn state_with_rpc_and_fallback_url(
         authorization_cache,
         webhook_queue: queue_manager.webhook_queue.clone(),
         external_bundler_send_queue: queue_manager.external_bundler_send_queue.clone(),
-        userop_confirm_queue: queue_manager.userop_confirm_queue.clone(),
         eoa_executor_queue: queue_manager.eoa_executor_queue.clone(),
-        eip7702_send_queue: queue_manager.eip7702_send_queue.clone(),
-        eip7702_confirm_queue: queue_manager.eip7702_confirm_queue.clone(),
         solana_executor_queue: queue_manager.solana_executor_queue.clone(),
         transaction_registry: queue_manager.transaction_registry.clone(),
     });
@@ -1254,4 +1255,32 @@ async fn eoa_single_transaction_rejects_invalid_chain_config_before_admission() 
         eoa_keys.is_empty(),
         "rejected EOA request must not persist EOA store state: {eoa_keys:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "starts its own disposable loopback redis-server"]
+async fn disabled_bundle_queues_remain_inspectable_and_do_not_consume_jobs() {
+    let (_redis, client) = start_redis().await;
+    let manager = state(client.clone()).await.queue_manager;
+    let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+    for key in [
+        manager.eip7702_send_queue.pending_list_name(),
+        manager.eip7702_confirm_queue.pending_list_name(),
+    ] {
+        let _: usize = conn
+            .rpush(key, "legacy-manual-reconciliation")
+            .await
+            .unwrap();
+    }
+    let workers = manager.start_workers(&queue_config());
+    assert_eq!(workers.worker_count(), 5);
+    let stats = manager.get_stats().await.unwrap();
+    assert_eq!(stats.eip7702_send.pending, 1);
+    assert_eq!(stats.eip7702_confirm.pending, 1);
+    assert_eq!(stats.solana_executor.pending, 0);
+    assert_eq!(stats.eoa_executor.pending, 0);
+    workers.shutdown().await.unwrap();
+    let stats = manager.get_stats().await.unwrap();
+    assert_eq!(stats.eip7702_send.pending, 1);
+    assert_eq!(stats.eip7702_confirm.pending, 1);
 }

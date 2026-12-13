@@ -330,132 +330,33 @@ impl QueueManager {
         })
     }
 
-    /// Start all workers
+    /// Keep the legacy bundled EIP-7702 handles for diagnostics. Those jobs
+    /// require operator reconciliation. Polling them can only requeue them.
     pub fn start_workers(&self, queue_config: &QueueConfig) -> ShutdownHandle {
-        tracing::info!("Starting queue workers...");
-
-        // Start webhook workers
-        tracing::info!("Starting webhook worker");
-        let webhook_worker = self.webhook_queue.work();
-
-        // Start ERC-4337 send workers
-        tracing::info!("Starting external bundler send worker");
-        let external_bundler_send_worker = self.external_bundler_send_queue.work();
-
-        // Start ERC-4337 confirmation workers
-        tracing::info!("Starting external bundler confirmation worker");
-        let userop_confirm_worker = self.userop_confirm_queue.work();
-
-        // Start EOA executor workers
-        tracing::info!("Starting EOA executor worker");
-        let eoa_executor_worker = self.eoa_executor_queue.work();
-
-        // Start EIP-7702 send workers
-        tracing::info!("Starting EIP-7702 send worker");
-        let eip7702_send_worker = self.eip7702_send_queue.work();
-
-        // Start EIP-7702 confirmation workers
-        tracing::info!("Starting EIP-7702 confirmation worker");
-        let eip7702_confirm_worker = self.eip7702_confirm_queue.work();
-
-        // Start Solana executor workers
-        tracing::info!("Starting Solana executor worker");
-        let solana_executor_worker = self.solana_executor_queue.work();
-
         tracing::info!(
-            "Started {} webhook workers, {} send workers, {} confirm workers, {} eoa workers, {} EIP-7702 send workers, {} EIP-7702 confirm workers, {} solana workers",
-            queue_config.webhook_workers,
-            queue_config.external_bundler_send_workers,
-            queue_config.userop_confirm_workers,
-            queue_config.eoa_executor_workers,
-            queue_config.external_bundler_send_workers, // Reusing same config for now
-            queue_config.userop_confirm_workers,        // Reusing same config for now
-            queue_config.solana_executor_workers,
+            webhook = queue_config.webhook_workers,
+            bundler = queue_config.external_bundler_send_workers,
+            userop = queue_config.userop_confirm_workers,
+            eoa = queue_config.eoa_executor_workers,
+            solana = queue_config.solana_executor_workers,
+            "Starting queue workers. Bundled EIP-7702 queues are offline"
         );
-
-        ShutdownHandle::with_worker(webhook_worker)
-            .and_worker(external_bundler_send_worker)
-            .and_worker(userop_confirm_worker)
-            .and_worker(eoa_executor_worker)
-            .and_worker(eip7702_send_worker)
-            .and_worker(eip7702_confirm_worker)
-            .and_worker(solana_executor_worker)
+        ShutdownHandle::with_worker(self.webhook_queue.work())
+            .and_worker(self.external_bundler_send_queue.work())
+            .and_worker(self.userop_confirm_queue.work())
+            .and_worker(self.eoa_executor_queue.work())
+            .and_worker(self.solana_executor_queue.work())
     }
 
-    /// Get queue statistics for monitoring
     pub async fn get_stats(&self) -> Result<QueueStats, Box<dyn std::error::Error + Send + Sync>> {
-        use twmq::job::JobStatus;
-
-        let webhook_stats = QueueStatistics {
-            pending: self.webhook_queue.count(JobStatus::Pending).await?,
-            active: self.webhook_queue.count(JobStatus::Active).await?,
-            delayed: self.webhook_queue.count(JobStatus::Delayed).await?,
-            success: self.webhook_queue.count(JobStatus::Success).await?,
-            failed: self.webhook_queue.count(JobStatus::Failed).await?,
-        };
-
-        let send_stats = QueueStatistics {
-            pending: self
-                .external_bundler_send_queue
-                .count(JobStatus::Pending)
-                .await?,
-            active: self
-                .external_bundler_send_queue
-                .count(JobStatus::Active)
-                .await?,
-            delayed: self
-                .external_bundler_send_queue
-                .count(JobStatus::Delayed)
-                .await?,
-            success: self
-                .external_bundler_send_queue
-                .count(JobStatus::Success)
-                .await?,
-            failed: self
-                .external_bundler_send_queue
-                .count(JobStatus::Failed)
-                .await?,
-        };
-
-        let confirm_stats = QueueStatistics {
-            pending: self.userop_confirm_queue.count(JobStatus::Pending).await?,
-            active: self.userop_confirm_queue.count(JobStatus::Active).await?,
-            delayed: self.userop_confirm_queue.count(JobStatus::Delayed).await?,
-            success: self.userop_confirm_queue.count(JobStatus::Success).await?,
-            failed: self.userop_confirm_queue.count(JobStatus::Failed).await?,
-        };
-
-        let eoa_executor_stats = QueueStatistics {
-            pending: self.eoa_executor_queue.count(JobStatus::Pending).await?,
-            active: self.eoa_executor_queue.count(JobStatus::Active).await?,
-            delayed: self.eoa_executor_queue.count(JobStatus::Delayed).await?,
-            success: self.eoa_executor_queue.count(JobStatus::Success).await?,
-            failed: self.eoa_executor_queue.count(JobStatus::Failed).await?,
-        };
-
-        let eip7702_send_stats = QueueStatistics {
-            pending: self.eip7702_send_queue.count(JobStatus::Pending).await?,
-            active: self.eip7702_send_queue.count(JobStatus::Active).await?,
-            delayed: self.eip7702_send_queue.count(JobStatus::Delayed).await?,
-            success: self.eip7702_send_queue.count(JobStatus::Success).await?,
-            failed: self.eip7702_send_queue.count(JobStatus::Failed).await?,
-        };
-
-        let eip7702_confirm_stats = QueueStatistics {
-            pending: self.eip7702_confirm_queue.count(JobStatus::Pending).await?,
-            active: self.eip7702_confirm_queue.count(JobStatus::Active).await?,
-            delayed: self.eip7702_confirm_queue.count(JobStatus::Delayed).await?,
-            success: self.eip7702_confirm_queue.count(JobStatus::Success).await?,
-            failed: self.eip7702_confirm_queue.count(JobStatus::Failed).await?,
-        };
-
         Ok(QueueStats {
-            webhook: webhook_stats,
-            external_bundler_send: send_stats,
-            userop_confirm: confirm_stats,
-            eoa_executor: eoa_executor_stats,
-            eip7702_send: eip7702_send_stats,
-            eip7702_confirm: eip7702_confirm_stats,
+            webhook: QueueStatistics::read(&self.webhook_queue).await?,
+            external_bundler_send: QueueStatistics::read(&self.external_bundler_send_queue).await?,
+            userop_confirm: QueueStatistics::read(&self.userop_confirm_queue).await?,
+            eoa_executor: QueueStatistics::read(&self.eoa_executor_queue).await?,
+            solana_executor: QueueStatistics::read(&self.solana_executor_queue).await?,
+            eip7702_send: QueueStatistics::read(&self.eip7702_send_queue).await?,
+            eip7702_confirm: QueueStatistics::read(&self.eip7702_confirm_queue).await?,
         })
     }
 }
@@ -466,6 +367,7 @@ pub struct QueueStats {
     pub external_bundler_send: QueueStatistics,
     pub userop_confirm: QueueStatistics,
     pub eoa_executor: QueueStatistics,
+    pub solana_executor: QueueStatistics,
     pub eip7702_send: QueueStatistics,
     pub eip7702_confirm: QueueStatistics,
 }
@@ -477,4 +379,26 @@ pub struct QueueStatistics {
     pub delayed: usize,
     pub success: usize,
     pub failed: usize,
+}
+
+impl QueueStatistics {
+    async fn read<H: twmq::DurableExecution>(
+        queue: &Queue<H>,
+    ) -> Result<Self, twmq::error::TwmqError> {
+        use twmq::job::JobStatus;
+        let (pending, active, delayed, success, failed) = tokio::try_join!(
+            queue.count(JobStatus::Pending),
+            queue.count(JobStatus::Active),
+            queue.count(JobStatus::Delayed),
+            queue.count(JobStatus::Success),
+            queue.count(JobStatus::Failed)
+        )?;
+        Ok(Self {
+            pending,
+            active,
+            delayed,
+            success,
+            failed,
+        })
+    }
 }
