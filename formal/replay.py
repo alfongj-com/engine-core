@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Replay journal, receipt and public status observations through the Rust implementation."""
 from collections import defaultdict, deque
+from itertools import combinations
 import hashlib
 import json
 import os
@@ -173,6 +174,82 @@ def paths(edges):
     return [[json.loads(state) for state in path] for path in sorted(traces)]
 
 
+def action(source, target):
+    """Identify the *request* that changed one row, independent of the starting phase."""
+    before, after = json.loads(source), json.loads(target)
+    if after[2]:
+        return None  # global halt
+    pair = [(i, a, b) for i, (a, b) in enumerate(zip(before[3], after[3])) if a != b]
+    if pair and all(b[0] == "quarantined" for _, _, b in pair):
+        return None  # requires exclusive offline ownership
+    (i, a, b), = pair
+    if b[0] == "bound":
+        wire, = [n - 1 for n in (2, 3) if b[n] and not a[n]]
+        return i, "authorize", b[1], wire
+    if b[0] == "rejected":
+        return i, "reject", 0, 0
+    if b[0] == "settled":
+        return i, "settle", b[1], b[4]
+    raise RuntimeError(f"Unrecognized durable change {a} -> {b}")
+
+
+def races(edges, traces):
+    """Enumerate competing distinct writes and both possible serial histories."""
+    prefixes = {}
+    for trace in traces:
+        for k, state in enumerate(trace):
+            key = json.dumps(state)
+            if key not in prefixes or len(prefixes[key]) > k + 1:
+                prefixes[key] = trace[:k + 1]
+    graph = defaultdict(dict)
+    for source, target in sorted(edges):
+        op = action(source, target)
+        if op is not None:
+            if op in graph[source]:
+                raise RuntimeError(f"Ambiguous write {op} from {source}")
+            graph[source][op] = target
+    cases = []
+    for source, choices in list(graph.items()):
+        # The graph collapses stutters. Independently require idempotence
+        # of an exact duplicate, even when both calls overlap.
+        for a in sorted(choices):
+            target = json.loads(choices[a])
+            cases.append([prefixes[source], [[target, target], [[True, True, target]] * 2]])
+        for a, b in combinations(sorted(choices), 2):
+            if a[:2] == b[:2] and a[1] == "settle":
+                # Two different winners of one nonce require contradictory
+                # evidence. Handled by the separate halt transitions.
+                continue
+            outcomes = []
+            for first, second in [(a, b), (b, a)]:
+                middle = choices[first]
+                end = graph.get(middle, {}).get(second)
+                # The rejected request must leave the winning write intact.
+                outcomes.append([first == a or end is not None, first == b or end is not None,
+                                 json.loads(end or middle)])
+            if outcomes[0][:2] == outcomes[1][:2] and outcomes[0] != outcomes[1]:
+                raise RuntimeError("Ambiguous state for the same pair of replies")
+            candidates = [json.loads(choices[a]), json.loads(choices[b])]
+            cases.append([prefixes[source], [candidates, outcomes]])
+    return cases
+
+
+RACES_SHA256 = "bc61135d65b8bec3c1af0cf7efcc89404ce162ef95440188a3c734919f158692"
+
+
+def write_races(directory, edges, traces):
+    cases = races(edges, traces)
+    duplicates = sum(1 for _, (targets, _) in cases if targets[0] == targets[1])
+    branches = len(cases) - duplicates
+    body = json.dumps(cases).encode()
+    digest = hashlib.sha256(body).hexdigest()
+    if (branches, duplicates, digest) != (1668, 1488, RACES_SHA256):
+        raise RuntimeError(f"Review the changed races ({branches} distinct, {duplicates} duplicates, {digest})")
+    (directory / "races.json").write_bytes(body)
+    print(f"{branches} competing and {duplicates} duplicate writes", flush=True)
+    return dict(competing=branches, duplicates=duplicates, sha256=digest)
+
+
 def main():
     report = HERE / "results/replay.json"
     report.unlink(missing_ok=True)
@@ -194,6 +271,8 @@ def main():
         if (len(edges), len(states), digest) != (2514, 1576, PROJECTION_SHA256):
             raise RuntimeError(f"Review the changed projection ({len(edges)} edges, {len(states)} states, {digest})")
         traces = paths(edges)
+        concurrency = write_races(directory, edges, traces)
+        pairs = concurrency["competing"] + concurrency["duplicates"]
         steps = sum(len(p) - 1 for p in traces)
         path = directory / "traces.json"
         path.write_text(json.dumps(traces))
@@ -204,13 +283,13 @@ def main():
             ["cargo", "test", "--locked", "-p", "engine-core", "--test", "journal_replay",
              "--", "--ignored", "--nocapture"]
         ])
-        if (directory / "replayed").read_text() != str(len(traces)):
-            raise RuntimeError("Rust did not confirm every trace")
+        if (directory / "replayed").read_text() != f"{len(traces)} {pairs}":
+            raise RuntimeError("Rust did not confirm every trace and pair")
     if sources != inputs():
         raise RuntimeError("Sources changed during replay")
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
-                  projection_sha256=digest, source_sha256=sources, passed=True,
+                  concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
                   pool_status={"model": "PoolStatus", "states": POOL_STATUS_STATES, "observations": replies},
                   solana={"model": "SolanaRecovery", "config": "SolanaRecoveryRounds",
                           "states": SOLANA_ROUND_STATES, "observations": rounds},

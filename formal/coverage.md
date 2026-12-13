@@ -7,7 +7,7 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 
 | Invariant / failure | Current coverage | Remaining work |
 |---|---|---|
-| Both pooled intents retain their bindings, attempts and evidence across journal updates | [Model replay](pools.md#replay-the-journal) uses the public Rust journal API and checks all 2,514 distinct projected changes against SQLite and Redis | Representative inputs and sequential projected paths. Concurrent refinement, executor traces and trusted chain observations remain separate. |
+| Both pooled intents retain their bindings, attempts and evidence across journal updates | [Model replay](pools.md#replay-the-journal) uses the public Rust journal API and checks all 2,514 distinct projected changes against SQLite and Redis, then [races 3,156 pairs](pools.md#race-two-writes) | Representative inputs and sampled schedules. Exhaustive concurrent refinement, executor traces and trusted chain observations remain separate. |
 | A public pool result uses a consistent acknowledged snapshot | [PoolStatus](pools.md#poolstatus), [64 HTTP replies](pools.md#replay-the-status-api), losing replacement, dropped readback and redaction tests | Trusted intact journal, independent reads can return out of order |
 | Pooled EVM work stays on the admitted policy and requires a current network check | [PoolNetwork](pools.md#poolnetwork), HTTP tests, wrong-chain restart and resumption | Trusted RPC identity during the check interval, migration for non-pool admissions |
 | Concurrent checkpoint progress stays monotone and halts fence terminal commits | [CheckpointRace and Rust proofs](finality.md#checkpointrace), real two-worker CAS race, restart and halt tests | Separate models of receipt qualification and publication, operator intervention after a halt |
@@ -84,6 +84,6 @@ recovery scheduler's liveness or a new TLC case.
    copy cannot replace the current authority; quarantined outcomes may stay unknown.
 3. Extend ERC-4337 to account deployment and paymaster behavior. Model
    delegated authorization and key rotation.
-4. Extend the sequential journal replay to concurrent workers sharing
-   a namespace. Check interleavings across real Redis leases, signature
-   collection, dispatch and terminal publication.
+4. Extend the journal races to concurrent executors sharing a namespace.
+   Check interleavings across real Redis leases, signature collection,
+   dispatch and terminal publication.

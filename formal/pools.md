@@ -201,8 +201,39 @@ path can join steps reached under different external histories. The test uses
 representative wire labels and supplies the trusted receipt at the journal
 boundary. When either settled intent could trigger the same halt, it chooses
 the first. This establishes coverage of the modeled journal changes for these
-inputs. It leaves cryptography, the choice of canonical chain, concurrency
-and exhaustive implementation refinement to separate work.
+inputs. It leaves cryptography, the choice of canonical chain and exhaustive
+implementation refinement to separate work.
+
+### Race two writes
+
+The runner also finds every pair of distinct online writes enabled from
+the same projected state. It labels each by intent and action, preserving
+the nonce or signature and wire for authorization and the winner for
+settlement. For each possible ordering it checks the graph again after the
+first write. If the second write is then disabled, only the first may
+succeed. If both succeed, the graph must prescribe the same final state
+for the same pair of replies.
+
+There are **1,668 pairs of distinct writes**. In 712 cases only one can
+win. In 684 both succeed in either order. In 272 cases an EVM replacement
+can be authorized just before the original settles, but must be refused
+if settlement wins first. In addition, the runner races **1,488 exact
+duplicates**, one per online write. The model omits repeated transitions
+that leave the state unchanged. The duplicate test separately requires
+two successful replies with a single durable change.
+
+Each race runs from a fresh prefix. Two Tokio tasks wait at a barrier,
+then use the production journal. Both replies must match a legal ordering.
+After closing and reopening SQLite, the test checks both records, attempts,
+receipts, control and Redis marker against that same ordering. Two changes
+may share a checkpoint or publish separately. A denied or duplicate write
+cannot advance the checkpoint.
+
+The projection has 566 starting states with online writes. Quarantine
+requires exclusive offline ownership. Contradictory winners are checked by
+the separate halt paths above. The tests sample actual schedules with
+concurrent callers. They do not force every low-level interleaving, prove
+liveness or simulate simultaneous processes owning one file.
 
 ## PoolStatus
 

@@ -10,7 +10,9 @@ decisions cannot erase prior events or reopen execution. The
 [journal matrix tests](pools.md#journal-transition-tests) apply the reference
 decisions to actual SQLite and Redis. [Model replay](pools.md#replay-the-journal)
 also exercises every distinct durable change in the two-intent pool model
-through the Rust journal. [HTTP replay](pools.md#replay-the-status-api) checks
+through the Rust journal. [Concurrent replay](pools.md#race-two-writes) checks
+3,156 pairs of competing or duplicate writes across a journal restart.
+[HTTP replay](pools.md#replay-the-status-api) checks
 all 64 distinct public status replies, including quarantine and hidden IDs.
 [Receipt replay](finality.md#replay-finalized-receipts)
 feeds every distinct completed poll from the finalized and

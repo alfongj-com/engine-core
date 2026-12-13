@@ -10,6 +10,38 @@ def vertex(phase):
 
 
 class PathTests(unittest.TestCase):
+    def test_race_binds_replies_to_the_winning_row(self):
+        source = vertex("ready")
+        rejected = vertex("rejected")
+        target = json.loads(source)
+        target[3][0] = ["bound", 1, 1, 0, 0]
+        bound = json.dumps(target)
+        edges = {(source, rejected), (source, bound)}
+        pairs = replay.races(edges, replay.paths(edges))
+        self.assertEqual(3, len(pairs))
+        for _, ([a, b], orders) in pairs:
+            if a == b:
+                self.assertEqual([[True, True, a]] * 2, orders)
+            else:
+                self.assertEqual([[True, False, a], [False, True, b]], orders)
+
+    def test_race_uses_the_residual_authorization_for_both_orders(self):
+        source = vertex("ready")
+
+        def grant(first, second):
+            state = json.loads(source)
+            state[3][0] = ["bound", 1, first, second, 0]
+            return json.dumps(state)
+
+        a, b, both = grant(1, 0), grant(0, 1), grant(1, 1)
+        edges = {(source, a), (source, b), (a, both), (b, both)}
+        pairs = replay.races(edges, replay.paths(edges))
+        self.assertEqual(5, len(pairs))
+        distinct = [orders for _, ([x, y], orders) in pairs if x != y]
+        self.assertEqual([[[True, True, json.loads(both)]] * 2], distinct)
+        with self.assertRaises(RuntimeError):
+            replay.action(source, vertex("unrecognized"))
+
     def test_status_requires_visibility_and_original_receipt_winner(self):
         rows = json.loads((replay.HERE / "pool-status-observations.json").read_text())
         self.assertEqual(64, replay.check_pool_status(rows + rows))

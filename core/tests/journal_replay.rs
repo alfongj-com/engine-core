@@ -26,7 +26,7 @@ enum Phase {
     Quarantined,
 }
 
-#[derive(Debug, Eq, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Eq, PartialEq, Deserialize)]
 struct Intent {
     phase: Phase,
     key: u8,
@@ -52,6 +52,7 @@ struct State {
     intents: [Intent; 2],
 }
 
+#[derive(Clone)]
 struct Request {
     id: &'static str,
     kind: &'static str,
@@ -135,13 +136,21 @@ impl Request {
         }
     }
 
-    async fn apply(&self, j: &Arc<RecoveryJournal>, old: &Intent, new: &Intent) {
+    async fn apply(&self, j: &Arc<RecoveryJournal>, old: &Intent, new: &Intent) -> bool {
         match new.phase {
             Phase::Bound => {
                 let wire = new.wires().find(|w| !old.wires().any(|v| v == *w)).unwrap();
-                j.before_broadcast_batch(vec![self.broadcast(new.key, wire)])
+                match j
+                    .before_broadcast_batch(vec![self.broadcast(new.key, wire)])
                     .await
-                    .unwrap();
+                {
+                    Ok(()) => true,
+                    Err(
+                        RecoveryError::Conflict
+                        | RecoveryError::RecoveryRequired("transaction is terminal or quarantined"),
+                    ) => false,
+                    Err(e) => panic!("unexpected authorization error: {e:?}"),
+                }
             }
             Phase::Rejected => {
                 let error = json!({"reason":"rejected"});
@@ -152,12 +161,17 @@ impl Request {
                     j.record_solana_preparation_failure(self.id, &self.payload, error.clone())
                         .await
                 };
-                assert_eq!(saved.unwrap(), Some(error));
+                let Some(saved) = saved.unwrap() else {
+                    return false;
+                };
+                assert_eq!(saved, error);
+                true
             }
             Phase::Settled => {
                 j.record_terminal(self.kind, self.id, self.receipt(new, "success"))
                     .await
                     .unwrap();
+                true
             }
             _ => panic!("unexpected individual transition {old:?} -> {new:?}"),
         }
@@ -294,7 +308,68 @@ fn namespace() -> String {
     format!("replay_{}", Uuid::new_v4().simple())
 }
 
-async fn replay(trace: Vec<State>, url: &str, mut redis: MultiplexedConnection) {
+// Each candidate is the target of one enabled write, applied by itself.
+// Outcomes are the two possible orders, with the observed grant bits for
+// both callers. SQLite and Redis must agree with the *same* ordering.
+#[derive(Debug, Deserialize)]
+struct Race {
+    candidates: [State; 2],
+    outcomes: [(bool, bool, State); 2],
+}
+
+impl Race {
+    async fn compete(
+        &self,
+        source: &State,
+        requests: &[Request; 2],
+        journal: &Arc<RecoveryJournal>,
+    ) -> (&State, i64) {
+        let start = Arc::new(tokio::sync::Barrier::new(2));
+        let [a, b] = self.candidates.each_ref().map(|to| {
+            let i = source
+                .intents
+                .iter()
+                .zip(&to.intents)
+                .position(|(x, y)| x != y)
+                .unwrap();
+            assert_eq!(source.intents[1 - i], to.intents[1 - i]);
+            let job = requests[i].clone();
+            let old = source.intents[i].clone();
+            let new = to.intents[i].clone();
+            let start = start.clone();
+            let journal = journal.clone();
+            tokio::spawn(async move {
+                start.wait().await;
+                job.apply(&journal, &old, &new).await
+            })
+        });
+        let replies = (a.await.unwrap(), b.await.unwrap());
+        let (_, _, expected) = self
+            .outcomes
+            .iter()
+            .find(|(a, b, _)| replies == (*a, *b))
+            .unwrap_or_else(|| {
+                panic!("no legal order for {source:?}, replies={replies:?}, {self:?}")
+            });
+        // An identical request is a stutter after the first decision.
+        let distinct = self.candidates[0].intents != self.candidates[1].intents;
+        (
+            expected,
+            if distinct && replies == (true, true) {
+                2
+            } else {
+                1
+            },
+        )
+    }
+}
+
+async fn replay(
+    trace: Vec<State>,
+    race: Option<Race>,
+    url: &str,
+    mut redis: MultiplexedConnection,
+) {
     let mut ns = namespace();
     let directory = env::temp_dir().join(&ns);
     let file = directory.join("journal");
@@ -317,9 +392,29 @@ async fn replay(trace: Vec<State>, url: &str, mut redis: MultiplexedConnection) 
             .unwrap();
     }
     let (mut epoch, mut checkpoint) = (1i64, 2i64);
-    for (step, state) in trace.iter().enumerate() {
+    for step in 0..trace.len() + usize::from(race.is_some()) {
         let mut conflict = None;
-        if step > 0 {
+        let mut extra = 0;
+        let state = if let Some(state) = trace.get(step) {
+            state
+        } else {
+            let (expected, changes) = race
+                .as_ref()
+                .unwrap()
+                .compete(trace.last().unwrap(), &requests, &journal)
+                .await;
+            // Distinct changes may share a durable checkpoint or get
+            // their own. Denied contenders and retries cannot advance it.
+            checkpoint += 1;
+            extra = changes - 1;
+            journal.close_and_drain().await;
+            drop(journal);
+            journal = RecoveryJournal::open(&file, url, Some(ns.clone()))
+                .await
+                .unwrap();
+            expected
+        };
+        if step > 0 && step < trace.len() {
             let old = &trace[step - 1];
             if state.halted == 1 {
                 // The model preserves the first proof, without identifying the
@@ -358,9 +453,11 @@ async fn replay(trace: Vec<State>, url: &str, mut redis: MultiplexedConnection) 
                     epoch += 1;
                     checkpoint = 0;
                 } else {
-                    requests[i]
-                        .apply(&journal, &old.intents[i], &state.intents[i])
-                        .await;
+                    assert!(
+                        requests[i]
+                            .apply(&journal, &old.intents[i], &state.intents[i])
+                            .await
+                    );
                     checkpoint += 1;
                 }
             }
@@ -370,20 +467,20 @@ async fn replay(trace: Vec<State>, url: &str, mut redis: MultiplexedConnection) 
         }
         let token = {
             let db = Connection::open_with_flags(&file, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-            let (version, deployment): (i64, String) = db
+            let (version, deployment, observed): (i64, String, i64) = db
                 .query_row(
-                    "SELECT schema_version,deployment FROM control
-                 WHERE namespace=? AND epoch=? AND checkpoint=? AND halted=?
+                    "SELECT schema_version,deployment,checkpoint FROM control
+                 WHERE namespace=? AND epoch=? AND checkpoint BETWEEN ? AND ? AND halted=?
                    AND (SELECT count(*) FROM admissions)=2
                    AND NOT EXISTS (SELECT 1 FROM projection_pending)",
-                    rusqlite::params![ns, epoch, checkpoint, state.halted],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    rusqlite::params![ns, epoch, checkpoint, checkpoint + extra, state.halted],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .unwrap_or_else(|e| panic!("invalid control after step {step}, {state:?}: {e}"));
             for (i, r) in requests.iter().enumerate() {
                 r.audit(&db, &state.intents[i], conflict == Some(i));
             }
-            format!("v{version}:{deployment}:{epoch}:{checkpoint}")
+            format!("v{version}:{deployment}:{epoch}:{observed}")
         };
         let observed: String = redis
             .get(format!("{ns}:recovery:checkpoint"))
@@ -411,17 +508,29 @@ async fn every_projected_write() {
     let paths: Vec<Vec<State>> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     let count = paths.len();
     assert_eq!(count, 1616);
+    let races: Vec<(Vec<State>, Race)> =
+        serde_json::from_slice(&fs::read(Path::new(&file).with_file_name("races.json")).unwrap())
+            .unwrap();
+    let pair_count = races.len();
+    assert_eq!(pair_count, 3156);
+    let cases = paths
+        .into_iter()
+        .map(|p| (p, None))
+        .chain(races.into_iter().map(|(p, pair)| (p, Some(pair))));
     let mut tasks = tokio::task::JoinSet::new();
-    for (index, path) in paths.into_iter().enumerate() {
+    for (index, (path, race)) in cases.enumerate() {
         if tasks.len() >= 6 {
             tasks.join_next().await.unwrap().unwrap();
         }
         let url = url.clone();
         let conn = redis.clone();
         tasks.spawn(async move {
-            tokio::time::timeout(std::time::Duration::from_secs(30), replay(path, &url, conn))
-                .await
-                .unwrap_or_else(|_| panic!("trace {index} timed out"));
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                replay(path, race, &url, conn),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("trace {index} timed out"));
         });
     }
     while let Some(task) = tasks.join_next().await {
@@ -429,7 +538,7 @@ async fn every_projected_write() {
     }
     fs::write(
         Path::new(&file).with_file_name("replayed"),
-        count.to_string(),
+        format!("{count} {pair_count}"),
     )
     .unwrap();
 }
