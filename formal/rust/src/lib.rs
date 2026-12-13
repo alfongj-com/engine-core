@@ -529,6 +529,28 @@ mod proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(34)]
+    fn eoa_acknowledgement_requires_the_exact_wire_hash() {
+        let local: [u8; 32] = kani::any();
+        let reply: Result<[u8; 32], u8> = kani::any();
+        let actual = dispatch::check_ack(local, reply, || 0);
+        match reply {
+            Err(e) => assert!(actual == Err(e), "preserve uncertain RPC errors"),
+            Ok(remote) => {
+                // Compare individual bytes independently of Rust array equality.
+                let mut identical = true;
+                for i in 0..32 {
+                    identical &= local[i] == remote[i];
+                }
+                assert!(
+                    actual == if identical { Ok(()) } else { Err(0) },
+                    "acknowledge only the expected wire"
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
     fn dispatch_groups_respect_both_limits() {
         let limit: usize = kani::any();
         match dispatch::layout(limit) {
@@ -952,6 +974,20 @@ mod tests {
                         check_claim(journal, terminal, key, attempt);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn acknowledgements_cover_every_digest_byte_and_lost_replies() {
+        let expected = [0xa5; 32];
+        assert_eq!(dispatch::check_ack(expected, Ok(expected), || 1), Ok(()));
+        assert_eq!(dispatch::check_ack(expected, Err(2), || 1), Err(2));
+        for byte in 0..32 {
+            for bit in 0..8 {
+                let mut other = expected;
+                other[byte] ^= 1 << bit;
+                assert_eq!(dispatch::check_ack(expected, Ok(other), || 1), Err(1));
             }
         }
     }

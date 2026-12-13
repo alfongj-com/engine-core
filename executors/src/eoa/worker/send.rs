@@ -1,13 +1,19 @@
 use super::dispatch;
 use super::fee_reads::FeeReads;
-use alloy::providers::Provider;
+use alloy::{
+    consensus::{Signed, TxEnvelope, TypedTransaction},
+    eips::eip2718::Encodable2718,
+    primitives::B256,
+    providers::Provider,
+    transports::{TransportErrorKind, TransportResult},
+};
 use engine_core::{chain::Chain, error::AlloyRpcErrorToEngineError};
 use futures::StreamExt;
 
 use crate::{
     eoa::{
         EoaExecutorStore,
-        store::{BorrowedTransaction, PendingTransaction, SubmissionResult},
+        store::{BorrowedTransaction, PendingTransaction, SubmissionResult, SubmissionResultType},
         worker::{
             EoaExecutorWorker,
             error::{
@@ -34,7 +40,7 @@ const HEALTH_CHECK_INTERVAL_MS: u64 = 60 * 5 * 1000; // 5 minutes in millisecond
 /// values, including uncertain sends. A known authorization error suppresses
 /// buffered work before its first dispatch poll. Already-started calls drain
 /// before the error returns; callers then retain the entire borrowed batch.
-async fn authorize_then_dispatch<A, AF, D, DF, T, E>(
+async fn authorize_then_dispatch<A, AF, D, DF, G, T, E>(
     count: usize,
     concurrency: usize,
     authorize: A,
@@ -42,8 +48,8 @@ async fn authorize_then_dispatch<A, AF, D, DF, T, E>(
 ) -> Result<Vec<T>, E>
 where
     A: Fn(usize) -> AF,
-    AF: Future<Output = Result<(), E>>,
-    D: Fn(usize) -> DF,
+    AF: Future<Output = Result<G, E>>,
+    D: Fn(usize, G) -> DF,
     DF: Future<Output = T>,
 {
     assert!(concurrency > 0, "broadcast concurrency must be positive");
@@ -70,7 +76,7 @@ where
             let authorization_failed = authorization_failed.clone();
             let dispatch = &dispatch;
             async move {
-                authorization?;
+                let grant = authorization?;
                 // Buffered refills before polling sends. A later immediately
                 // ready authorization may already have failed: do not start a
                 // known-revoked prefix merely because it entered the buffer.
@@ -78,7 +84,7 @@ where
                 if authorization_failed.load(std::sync::atomic::Ordering::Acquire) {
                     return Ok(None);
                 }
-                Ok(Some(dispatch(index).await))
+                Ok(Some(dispatch(index, grant).await))
             }
         })
         .buffered(concurrency)
@@ -95,7 +101,10 @@ impl<C: Chain> EoaExecutorWorker<C> {
     /// Fence durable authorization on both sides of its awaited work.
     /// Ownership can still change after the final read; previously authorized
     /// calls may finish, and stale Redis state commits remain owner-fenced.
-    async fn authorize_while_owned<F>(&self, authorization: F) -> Result<(), EoaExecutorWorkerError>
+    pub(super) async fn authorize_while_owned<F>(
+        &self,
+        authorization: F,
+    ) -> Result<(), EoaExecutorWorkerError>
     where
         F: Future<Output = Result<(), EoaExecutorWorkerError>>,
     {
@@ -108,53 +117,104 @@ impl<C: Chain> EoaExecutorWorker<C> {
     /// The caller has already atomically reserved every signed transaction in
     /// borrowed state. An authorization failure leaves ALL reservations there,
     /// even when earlier RPC calls were acknowledged while it was awaited.
-    async fn dispatch_reserved_transactions(
+    pub(super) async fn dispatch_reserved_transactions(
         &self,
         transactions: &[BorrowedTransaction],
+        context: SendContext,
     ) -> Result<Vec<SubmissionResult>, EoaExecutorWorkerError> {
-        // One slot here represents a whole group of immediately runnable
-        // RPCs. Do not authorize it until all its slots are free. In particular
-        // a later group cannot reuse a check made while its slot was occupied.
-        // A grant is bounded independently of the configured RPC concurrency.
+        // The producer handles only one grant at a time. A new group must
+        // have room for all of its sends before it starts checking receipts.
         let (groups, width) = dispatch::layout(self.broadcast_concurrency)
             .ok_or_else(|| crate::recovery::eoa_required("Invalid broadcast concurrency"))?;
-        let ranges: Vec<_> = transactions.chunks(width).collect();
+        let ranges = &transactions.chunks(width).collect::<Vec<_>>();
         let results = authorize_then_dispatch(
             ranges.len(),
             groups,
-            |index| {
+            |index| async move {
+                let rows = ranges[index];
+                // On recovery probe up to 32 hashes in parallel, before
+                // checking ownership. A slow read cannot carry an old grant
+                // across a takeover. Even positive hits require the full
+                // journal check before any change to the Redis projection.
+                let included = match context {
+                    SendContext::InitialBroadcast => None,
+                    SendContext::Rebroadcast => Some(
+                        futures::future::join_all(rows.iter().map(|tx| self.has_inclusion(tx)))
+                            .await,
+                    ),
+                };
                 measure_eoa(
                     self.chain_id,
                     ExecutorOperation::DurableAuthorization,
-                    self.authorize_while_owned(crate::recovery::before_eoa_range(ranges[index])),
+                    self.authorize_while_owned(crate::recovery::before_eoa_range(rows)),
                 )
+                .await?;
+                Ok::<_, EoaExecutorWorkerError>(included)
             },
-            |index| {
-                futures::future::join_all(
-                    ranges[index]
-                        .iter()
-                        .map(|borrowed| self.dispatch_wire(borrowed)),
-                )
+            |index, included| {
+                futures::future::join_all(ranges[index].iter().enumerate().map(|(i, tx)| {
+                    self.dispatch_wire(tx, context, included.as_ref().is_some_and(|hits| hits[i]))
+                }))
             },
         )
         .await?;
         Ok(results.into_iter().flatten().collect())
     }
 
-    async fn dispatch_wire(&self, borrowed: &BorrowedTransaction) -> SubmissionResult {
-        let sent = measure_eoa(self.chain_id, ExecutorOperation::RpcBroadcast, async {
-            self.chain
-                .provider()
-                .send_tx_envelope(borrowed.signed_transaction.clone().into())
-                .await
+    /// A matching inclusion permits polling. It cannot establish finality.
+    async fn has_inclusion(&self, tx: &BorrowedTransaction) -> bool {
+        let hash = *tx.signed_transaction.hash();
+        let receipt = measure_eoa(self.chain_id, ExecutorOperation::RpcReceipt, async {
+            self.chain.provider().get_transaction_receipt(hash).await
         })
         .await;
-        SubmissionResult::from_send_result(
-            borrowed,
-            sent,
-            SendContext::InitialBroadcast,
-            &self.chain,
+        matches!(receipt, Ok(Some(receipt)) if receipt.transaction_hash == hash
+                && receipt.block_number.is_some() && receipt.block_hash.is_some())
+    }
+
+    async fn dispatch_wire(
+        &self,
+        borrowed: &BorrowedTransaction,
+        context: SendContext,
+        included: bool,
+    ) -> SubmissionResult {
+        if included {
+            return SubmissionResult {
+                transaction: borrowed.into(),
+                result: SubmissionResultType::Reconcile,
+            };
+        }
+        let sent = measure_eoa(
+            self.chain_id,
+            ExecutorOperation::RpcBroadcast,
+            self.broadcast_signed(borrowed.signed_transaction.clone()),
         )
+        .await;
+        SubmissionResult::from_send_result(borrowed, sent, context, &self.chain)
+    }
+
+    pub(super) async fn broadcast_signed(
+        &self,
+        tx: Signed<TypedTransaction>,
+    ) -> TransportResult<()> {
+        let hash = *tx.hash();
+        let envelope: TxEnvelope = tx.into();
+        self.broadcast_wire(hash, &envelope.encoded_2718()).await
+    }
+
+    /// All initial, borrowed, replacement, gap and NOOP sends compare the
+    /// reply with the exact local hash. The journal verifies that this hash
+    /// commits to the authorized EIP-2718 bytes before any dispatch.
+    pub(super) async fn broadcast_wire(&self, expected: B256, bytes: &[u8]) -> TransportResult<()> {
+        let reply = self
+            .chain
+            .provider()
+            .send_raw_transaction(bytes)
+            .await
+            .map(|pending| pending.tx_hash().0);
+        dispatch::check_ack(expected.0, reply, || {
+            TransportErrorKind::custom_str("RPC returned a different transaction hash")
+        })
     }
 
     // ========== SEND FLOW ==========
@@ -290,7 +350,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
             );
 
             let submission_results = self
-                .dispatch_reserved_transactions(&cleaned_results)
+                .dispatch_reserved_transactions(&cleaned_results, SendContext::InitialBroadcast)
                 .await?;
 
             // Use batch processing to handle all submission results
@@ -501,7 +561,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
             // Authorize ranges in order and preserve the order of the results,
             // even if later RPCs finish before earlier ones.
             let submission_results = self
-                .dispatch_reserved_transactions(&cleaned_results)
+                .dispatch_reserved_transactions(&cleaned_results, SendContext::InitialBroadcast)
                 .await?;
 
             // Use batch processing to handle all submission results

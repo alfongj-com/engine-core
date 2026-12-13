@@ -166,7 +166,7 @@ async fn mixed_refusals_publish_only_eligible_failures_and_keep_global_halts_fat
     }
     assert_eq!(
         failure_notifications(&fixture).await,
-        [eligible.transaction_id.clone()]
+        std::slice::from_ref(&eligible.transaction_id)
     );
     assert!(
         fixture
@@ -246,16 +246,9 @@ async fn mixed_refusals_publish_only_eligible_failures_and_keep_global_halts_fat
     );
     assert_eq!(
         failure_notifications(&fixture).await,
-        [eligible.transaction_id.clone()]
+        std::slice::from_ref(&eligible.transaction_id)
     );
     fixture.cleanup().await;
-}
-
-fn receipt(hash: &str) -> Value {
-    json!({"transactionHash":hash,"transactionIndex":"0x0","blockNumber":"0xa",
-        "blockHash":alloy::primitives::B256::repeat_byte(9),"from":Address::ZERO,"to":Address::ZERO,
-        "cumulativeGasUsed":"0x5208","gasUsed":"0x5208","effectiveGasPrice":"0x1",
-        "contractAddress":null,"logs":[],"logsBloom":format!("0x{}","00".repeat(256)),"status":"0x1","type":"0x0"})
 }
 
 #[tokio::test]
@@ -359,21 +352,22 @@ async fn stale_refused_attempt_does_not_starve_unsigned_cull_rebroadcast_or_conf
         );
         assert_eq!(result.submitted_transactions, 1);
         assert_eq!(result.borrowed_transactions, 0);
-        let seen = fixture.state.lock().unwrap();
-        assert_eq!(
-            seen.wires,
-            [(
-                1,
-                format!(
-                    "0x{}",
-                    hex::encode(
-                        TxEnvelope::from(fixture.prepared[1].signed_transaction.clone())
-                            .encoded_2718()
+        {
+            let seen = fixture.state.lock().unwrap();
+            assert_eq!(
+                seen.wires,
+                [(
+                    1,
+                    format!(
+                        "0x{}",
+                        hex::encode(
+                            TxEnvelope::from(fixture.prepared[1].signed_transaction.clone())
+                                .encoded_2718()
+                        )
                     )
-                )
-            )]
-        );
-        drop(seen);
+                )]
+            );
+        }
         assert_unfailed(&fixture, "intent-01").await;
         assert_eq!(failure_notifications(&fixture).await, ["intent-02"]);
         let status: String = conn

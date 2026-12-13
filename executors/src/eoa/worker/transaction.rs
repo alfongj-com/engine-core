@@ -312,10 +312,17 @@ impl<C: Chain> EoaExecutorWorker<C> {
         &self,
         nonce: u64,
     ) -> Result<SubmittedNoopTransaction, EoaExecutorWorkerError> {
+        self.store.ensure_eoa_lock_owned().await?;
         let recovery_id = crate::recovery::reserve_noop(self.chain_id, self.eoa, nonce).await?;
         let tx = self.build_and_sign_noop_transaction(nonce).await?;
 
-        crate::recovery::before_noop(&recovery_id, self.chain_id, self.eoa, &tx).await?;
+        self.authorize_while_owned(crate::recovery::before_noop(
+            &recovery_id,
+            self.chain_id,
+            self.eoa,
+            &tx,
+        ))
+        .await?;
 
         // The nonce is durably assigned even if dispatch is rejected or its
         // response is lost. Remove it from recycling before contacting the node.
@@ -328,18 +335,15 @@ impl<C: Chain> EoaExecutorWorker<C> {
         self.store
             .process_noop_transactions(std::slice::from_ref(&submitted))
             .await?;
-        let _ = self
-            .chain
-            .provider()
-            .send_tx_envelope(tx.into())
-            .await
-            .map_err(|e| EoaExecutorWorkerError::TransactionSendError {
+        self.broadcast_signed(tx).await.map_err(|e| {
+            EoaExecutorWorkerError::TransactionSendError {
                 message: format!(
                     "NOOP broadcast outcome unknown; retaining reserved identity: {}",
                     engine_core::error::rpc_error_diagnostic(&e)
                 ),
                 inner_error: e.to_engine_error(&self.chain),
-            })?;
+            }
+        })?;
         Ok(submitted)
     }
 

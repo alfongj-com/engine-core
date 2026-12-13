@@ -151,7 +151,7 @@ impl UserCancellable for EoaExecutorWorkerError {
 
 // Once dispatch starts, neither provider error text nor a transport failure can
 // revoke the durable nonce reservation. Reconcile or retry the same signed bytes.
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SendContext {
     Rebroadcast,
     InitialBroadcast,
@@ -275,7 +275,7 @@ pub fn is_retryable_preparation_error(error: &EoaExecutorWorkerError) -> bool {
 }
 
 impl SubmissionResult {
-    /// Convert a send result to a SubmissionResult for batch processing
+    /// Convert a hash-checked send result to a SubmissionResult for batch processing
     /// This handles the specific RpcError<TransportErrorKind> type from alloy
     pub fn from_send_result<SR>(
         borrowed_transaction: &BorrowedTransaction,

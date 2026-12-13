@@ -74,33 +74,48 @@ and [JournalGroup](#journalgroup) covers its durability.
 
 ## EoaDispatch
 
-[The EVM producer](../executors/src/eoa/worker/send.rs) reserves every signed
-transaction in Redis before starting. A slot represents a group of up to
-32 immediately runnable sends. The producer checks wallet ownership before
-and after the ordered journal grant. It obtains a new grant only once an
-entire slot is free. A group starts its RPCs concurrently. Completed outcomes
-remain ordered. Each later group must make its own ownership checks.
+[The EVM worker](../executors/src/eoa/worker/send.rs) reserves the entire
+signed batch in Redis. Initial sends and [crash recovery](../executors/src/eoa/worker/mod.rs)
+use the same ordered producer. Each free slot can process up to 32 wires.
+Recovery first probes receipts for **one group at a time**. Earlier sends can
+finish during the read. A matching transaction hash, block number and block
+hash permit a return to polling without a new send or submission event.
+This includes a mined revert. Uncertain observations require the original
+signed bytes. A terminal journal record restores its recorded winner separately.
 
-[The layout proof](rust/src/lib.rs) imports [the production calculation](../executors/src/eoa/worker/dispatch.rs).
-For every supported RPC limit from 1 to 128, one to four groups fit under
-the limit. Width is 1–32. Rounding leaves fewer unused RPC slots than groups.
-A mutation that rounds width up must exceed the configured bound.
+The worker checks wallet ownership on both sides of each ordered journal
+grant, after any receipt reads. Only then may the group send or return
+receipt hits for projection. A known refusal suppresses buffered work that
+has yet to start. Outstanding RPCs drain. Cancellation or a failed grant
+leaves the batch reserved. Losing ownership after the last check cannot
+retract a network call. Applying results still requires a fenced Redis write.
+
+[Two Kani proofs](rust/src/lib.rs) import [the production decisions](../executors/src/eoa/worker/dispatch.rs).
+
+- Every RPC limit from 1 to 128 fits one to four groups of 1–32 wires each.
+  Rounding leaves fewer unused RPC slots than groups. Rounding up the group
+  width instead must produce a counterexample.
+- An acknowledgement requires equality of all 32 bytes of the local and
+  returned transaction hashes. An RPC error must propagate unchanged.
+  Mutations compare only one byte or accept a missing response. The digest
+  computation and JSON decoder are outside this proof.
 
 [EoaDispatch.tla](tla/EoaDispatch.tla) uses two slots, two pairs of wires and
-a final singleton. Losing ownership after the last check cannot retract a
-send. A known authorization failure suppresses all unstarted groups and drains
-in-flight RPCs. Cancellation and errors retain the borrowed batch for exact
-recovery. The model checks effective authorizations, ordered release eligibility
-and the larger pending batch. It abstracts out the Redis owner checks for
-result projection and the HTTP transport. Faults skip the journal or owner
-check, oversubscribe slots, send after a known refusal or release partial work.
-Witnesses require overlap, drain after error, and full completion.
+a final singleton. Each probe can identify any subset as already included.
+Each actual send can receive its own hash, a foreign hash or no valid reply.
+The model checks durable grants, ownership, bounded work, suppression, full
+result collection, skipping included wires and the exact set of submission
+events eligible for publication. Faults also try using a pre-probe lease,
+announcing a receipt as a send and accepting another transaction's hash.
+Witnesses exercise a lost lease during a read, overlapping work, draining a
+failed batch, mixed receipt hits and mixed RPC replies. The transport,
+post-dispatch Redis transaction and eventual delivery are separate concerns.
 
 [Real dispatch tests](../executors/src/eoa/worker/send_dispatch_tests.rs)
-hold HTTP responses, revoke ownership with two of five calls in progress and
-check all original bytes and the two durable authorizations. Releasing an
-RPC result only permits fenced Redis processing. An uncertain response
-retains the original nonce and signed identity.
+hold HTTP replies across Redis owner changes, exchange two valid hashes,
+verify the exact bytes on retry, inject partial or foreign receipts and
+check webhook counts. A 65-wire recovery starting before the first grant
+must create exactly three durable checkpoints for groups of 32, 32 and 1.
 
 ## HealthSnapshot
 

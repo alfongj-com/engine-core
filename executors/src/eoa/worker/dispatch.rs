@@ -3,6 +3,19 @@ use std::time::Duration;
 
 const MAX_GROUP: usize = 32;
 
+/// An RPC may acknowledge another valid transaction or report no answer.
+/// Neither permits announcing submission. Preserve the original RPC error.
+pub(super) fn check_ack<E>(
+    expected: [u8; 32],
+    reply: Result<[u8; 32], E>,
+    mismatch: impl FnOnce() -> E,
+) -> Result<(), E> {
+    if reply? != expected {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 /// Cap new reservations conservatively if the delegation lookup failed.
 /// Neither a chain override nor the delegated cap can widen the operator limit.
 pub(super) fn window(configured: u64, chain: u64, delegated: Option<bool>) -> u64 {

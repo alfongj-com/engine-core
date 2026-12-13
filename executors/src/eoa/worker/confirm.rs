@@ -738,9 +738,9 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .await?;
 
         // Send the bumped transaction
-        crate::recovery::before_eoa(&user_request, &bumped_tx).await?;
-        let tx_envelope = bumped_tx.into();
-        match self.chain.provider().send_tx_envelope(tx_envelope).await {
+        self.authorize_while_owned(crate::recovery::before_eoa(&user_request, &bumped_tx))
+            .await?;
+        match self.broadcast_signed(bumped_tx).await {
             Ok(_) => {
                 tracing::info!(
                     transaction_id = ?transaction_id,

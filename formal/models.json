@@ -1314,6 +1314,54 @@
     "kind": "witness"
   },
   {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_cached.cfg",
+    "expected": "invariant:Owned",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_foreign.cfg",
+    "expected": "invariant:ExactReplies",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_missing.cfg",
+    "expected": "invariant:ExactReplies",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_included.cfg",
+    "expected": "invariant:ExactReplies",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_splitreply.cfg",
+    "expected": "invariant:NoSplitReply",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_probeloss.cfg",
+    "expected": "invariant:NoProbeLoss",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_resend.cfg",
+    "expected": "invariant:SkipIncluded",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaDispatch",
+    "config": "EoaDispatch_recover.cfg",
+    "expected": "invariant:NoRecovery",
+    "kind": "witness"
+  },
+  {
     "module": "SharedRead",
     "config": "SharedRead.cfg",
     "expected": "pass",

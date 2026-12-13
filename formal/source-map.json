@@ -210,21 +210,23 @@
     },
     {
       "path": "executors/src/eoa/worker/confirm.rs",
-      "sha256": "5c1ace69a4c69c62250da27732a6cdd7f9f1f5fd43555d549af6abd40e58a231",
+      "sha256": "c4c356925bb23cfcf8cc2e7b4c381f19622d1018df01a915c59fe156f851ec80",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
         "NonceAllocator",
         "JournalGroup",
-        "DepthPoll"
+        "DepthPoll",
+        "EoaDispatch"
       ]
     },
     {
       "path": "executors/src/eoa/worker/error.rs",
-      "sha256": "fd803a733d4ff4d78eb2ed1ceb46a7a0a23eb01a3e8aade83986c25889495982",
+      "sha256": "c6c9e0bb6e345ebd5de701d20e769a6e411cd4811f1a56d2a3ae0522f209c316",
       "models": [
-        "EoaRecovery"
+        "EoaRecovery",
+        "EoaDispatch"
       ]
     },
     {
@@ -243,10 +245,11 @@
     },
     {
       "path": "executors/src/eoa/worker/gap_replay.rs",
-      "sha256": "e5761b451c1943e37ae5a21c6c45fbd5e7f6bc758630fc36fce0f74cff336bda",
+      "sha256": "ade584386eb05eb514b70766f06787d2d816dc1270ffaf140ad20ab5601e61cd",
       "models": [
         "EoaRecovery",
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "EoaDispatch"
       ]
     },
     {
@@ -260,7 +263,7 @@
     },
     {
       "path": "executors/src/eoa/worker/mod.rs",
-      "sha256": "cf45691bff68d6f2a7fb85985f40059408f5483d85015b851a34bd8324957fb5",
+      "sha256": "7a43e800ea074328db06456461ec3d1fdf118ea288887cb4417be790390e3798",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -269,7 +272,8 @@
         "PooledExecution",
         "PoolNetwork",
         "QueueDeadline",
-        "EoaClaim"
+        "EoaClaim",
+        "EoaDispatch"
       ]
     },
     {
@@ -291,7 +295,7 @@
     },
     {
       "path": "executors/src/eoa/worker/send.rs",
-      "sha256": "5f6e8d92099d6f046df6839f483b2547a025fc65c8075bd3e094818b12bbafb0",
+      "sha256": "22e2f782e7f03253e155dae8c2b24a5bcd8f2f018af3041e0b48b57625181767",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -306,7 +310,7 @@
     },
     {
       "path": "executors/src/eoa/worker/send_dispatch_tests.rs",
-      "sha256": "49eef24502b2908b7d39c2348b05f38865beba5a9bc05e2359a4bd00739ae288",
+      "sha256": "7fa6b94905708b53057a5dab3f802a10a749c610c0af3245c8d36d18c75264e6",
       "models": [
         "EoaRecovery",
         "DisasterRecovery",
@@ -324,12 +328,14 @@
     },
     {
       "path": "executors/src/eoa/worker/transaction.rs",
-      "sha256": "c0f257d3c1ccfe556c6a67f13c56272950119f3e38ca2ac5160c78422bdc9abf",
+      "sha256": "e36af41d204f7a08d50e6346fad699a0cff816ec9426c2736194b5ac56f25bbc",
       "models": [
         "DisasterRecovery",
         "Fees",
         "EoaPreparationFailure",
-        "SharedRead"
+        "SharedRead",
+        "EoaDispatch",
+        "EoaRecovery"
       ]
     },
     {
@@ -989,9 +995,10 @@
       "path": "executors/src/eoa/worker/send_failure_progress_tests.rs",
       "models": [
         "EoaRecovery",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "EoaDispatch"
       ],
-      "sha256": "e4cfe3ac06115201398516c8079ce7feda689ace65f6780f0e42eb89d4dda510"
+      "sha256": "07a1e9dec7832856661caa1db17b00078326735e6474a0abf945db0c019fcb09"
     },
     {
       "path": "executors/src/eoa/worker/send_kms_service_tests.rs",
@@ -1261,7 +1268,7 @@
     },
     {
       "path": "executors/src/eoa/worker/dispatch.rs",
-      "sha256": "031e22fd5de8f50636b7b7b5189123e4d8d8e40ea571064baedf9525afa0af0f",
+      "sha256": "fbc18edb48d9e34f27e3586a6bfab6f97f3cf3fe17ca1dfa71c393e8e281dfc1",
       "models": [
         "EoaDispatch",
         "QueueDeadline"

@@ -8,7 +8,7 @@ use engine_core::{
     signer::EoaSigner,
 };
 use engine_eip7702_core::delegated_account::DelegatedAccount;
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 use twmq::Queue;
@@ -480,23 +480,34 @@ impl<C: Chain> EoaExecutorWorker<C> {
         // Sort borrowed transactions by nonce to ensure proper ordering
         borrowed_transactions.sort_by_key(|tx| tx.signed_transaction.nonce());
 
-        // A crash can leave the Redis projection behind a durable final outcome.
-        // Restore it to submitted and revalidate the final receipt; never rebroadcast.
-        let mut submission_results = Vec::new();
-        let mut to_broadcast = Vec::new();
-        for borrowed in borrowed_transactions {
-            let terminal_hash = if let Some(journal) = engine_core::recovery::global() {
-                crate::finality::terminal_eoa_projection(
-                    &journal,
-                    &borrowed.user_request,
-                    borrowed.signed_transaction.nonce(),
-                )
-                .await
-                .map_err(crate::recovery::eoa_error)?
-            } else {
-                None
-            };
-            if let Some(hash) = terminal_hash {
+        // Redis can lag a durable final outcome. Validate every admission
+        // before starting receipt reads. Bounded concurrent lookups share
+        // healthy journal observations and preserve input nonce order.
+        let owner = engine_core::recovery::global();
+        let journal = owner.as_ref();
+        let checked = futures::stream::iter(borrowed_transactions)
+            .map(|borrowed| async move {
+                let proof = match journal {
+                    Some(journal) => crate::finality::terminal_eoa_projection(
+                        journal,
+                        &borrowed.user_request,
+                        borrowed.signed_transaction.nonce(),
+                    )
+                    .await
+                    .map_err(crate::recovery::eoa_error)?,
+                    None => None,
+                };
+                Ok::<_, EoaExecutorWorkerError>((borrowed, proof))
+            })
+            .buffered(32)
+            .try_collect::<Vec<_>>()
+            .await?;
+
+        let mut submission_results = Vec::with_capacity(checked.len());
+        let mut retained = Vec::new();
+        for (borrowed, proof) in checked {
+            if let Some(hash) = proof {
+                // Restore the recorded winner without another send or event.
                 let mut transaction: crate::eoa::store::SubmittedTransaction = borrowed.into();
                 transaction.data.transaction_hash = hash.to_string();
                 submission_results.push(SubmissionResult {
@@ -504,67 +515,13 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     result: crate::eoa::store::SubmissionResultType::Reconcile,
                 });
             } else {
-                measure_eoa(
-                    self.chain_id,
-                    ExecutorOperation::DurableAuthorization,
-                    crate::recovery::before_eoa(
-                        &borrowed.user_request,
-                        &borrowed.signed_transaction,
-                    ),
-                )
-                .await?;
-                to_broadcast.push(borrowed);
+                retained.push(borrowed);
             }
         }
-        // Broadcast tuning must not increase the existing borrowed-receipt
-        // lookup fanout. Release the read permit before awaiting the raw send.
-        let receipt_slots = tokio::sync::Semaphore::new(32);
-        let receipt_slots = &receipt_slots;
-        let recovery_results =
-            futures::stream::iter(to_broadcast.into_iter().map(|borrowed| async move {
-                let hash = *borrowed.signed_transaction.hash();
-                // A matching inclusion permits receipt polling, not a terminal outcome.
-                // Wrong-hash, absent or failed reads are unknown; retry the original wire.
-                let receipt = {
-                    let _permit = receipt_slots
-                        .acquire()
-                        .await
-                        .expect("local receipt semaphore is never closed");
-                    measure_eoa(self.chain_id, ExecutorOperation::RpcReceipt, async {
-                        self.chain.provider().get_transaction_receipt(hash).await
-                    })
-                    .await
-                };
-                if let Ok(Some(receipt)) = receipt {
-                    if receipt.transaction_hash == hash
-                        && receipt.block_number.is_some()
-                        && receipt.block_hash.is_some()
-                    {
-                        return SubmissionResult {
-                            transaction: borrowed.into(),
-                            result: crate::eoa::store::SubmissionResultType::Reconcile,
-                        };
-                    }
-                }
-                let send_result =
-                    measure_eoa(self.chain_id, ExecutorOperation::RpcBroadcast, async {
-                        self.chain
-                            .provider()
-                            .send_tx_envelope(borrowed.signed_transaction.clone().into())
-                            .await
-                    })
-                    .await;
-                SubmissionResult::from_send_result(
-                    &borrowed,
-                    send_result,
-                    SendContext::Rebroadcast,
-                    &self.chain,
-                )
-            }))
-            .buffered(self.broadcast_concurrency)
-            .collect::<Vec<_>>()
-            .await;
-        submission_results.extend(recovery_results);
+        submission_results.extend(
+            self.dispatch_reserved_transactions(&retained, SendContext::Rebroadcast)
+                .await?,
+        );
 
         // Process all results in one batch operation
         let report = self

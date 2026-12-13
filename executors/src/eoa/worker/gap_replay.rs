@@ -4,7 +4,6 @@ use alloy::{
     consensus::{Transaction, TxEnvelope},
     eips::eip2718::{Decodable2718, Encodable2718},
     primitives::B256,
-    providers::Provider,
 };
 use engine_core::{chain::Chain, recovery};
 use serde::{Deserialize, Serialize};
@@ -238,16 +237,10 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     pipe.set(&key, &encoded);
                 })
                 .await?;
-            crate::recovery::before_eoa(&request, &signed).await?;
-            match self.chain.provider().send_raw_transaction(&wire).await {
-                Ok(pending) if pending.tx_hash() == &saved_hash => {}
-                Ok(_) => {
-                    tracing::warn!(
-                        nonce,
-                        "Gap replay returned a different hash; retaining unknown outcome"
-                    );
-                    break;
-                }
+            self.authorize_while_owned(crate::recovery::before_eoa(&request, &signed))
+                .await?;
+            match self.broadcast_wire(saved_hash, &wire).await {
+                Ok(()) => {}
                 Err(error) => {
                     tracing::warn!(nonce, error = %engine_core::error::rpc_error_diagnostic(&error),
                         "Gap replay response unknown; preserving wire and cooldown");

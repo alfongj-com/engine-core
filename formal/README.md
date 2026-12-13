@@ -42,7 +42,7 @@ and local chains.
 | Database scheduling | Submitted closures retain capacity and file ownership until completion. Shutdown drains registered work. | [SqlDispatch](group-commit.md#sqldispatch) |
 | Sharing spare journal capacity | A full turn for the current chain, then at most one disjoint peer prefix | [JournalPeers](group-commit.md#journalpeers) |
 | Journal groups | Serial staging, atomic range rollback, no early success, fresh health snapshots, durable contradictory terminal halt | [Model and crash cuts](group-commit.md) |
-| EVM dispatch | Bounded concurrent groups, ordered grants, owner changes and retention on failure | [EoaDispatch and layout proof](group-commit.md#eoadispatch) |
+| EVM dispatch | Bounded groups, checked recovery, exact hash acknowledgements and lease changes | [EoaDispatch and Rust proofs](group-commit.md#eoadispatch) |
 | Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake model and Redis tests](group-commit.md#eoawake) |
 | Queue ownership | Stale leases cannot commit. [Single-queue retries](queue.md#single-queue-retries) invalidate competing watches. Aborted EXEC, exclusive sessions, ID reuse and cancellation are checked. | [Queue model and Redis regressions](queue.md) |
 | Delayed retries | Whole and fractional scores share a clock. Eligible polls respect cancellation and the deadline. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
