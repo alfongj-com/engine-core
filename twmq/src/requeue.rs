@@ -23,14 +23,24 @@ const REQUEUE: &str = r#"
         or not valid_type(KEYS[5], delayed and 'zset' or 'list') then
         return redis.error_reply('invalid retry key type')
     end
+    -- The producer can race the worker's final empty read. If new work
+    -- is already present, this retry is due now. Otherwise let the next
+    -- fresh admission shorten this one idle wait inside its own script.
+    local due = ARGV[5]
+    local wake = false
+    if KEYS[6] then
+        if not delayed then return redis.error_reply('wake requires a delay') end
+        if redis.call('ZCARD', KEYS[6]) > 0 then due = '0' else wake = true end
+    end
     redis.call('DEL', KEYS[1])
     redis.call('HDEL', KEYS[2], id)
-    redis.call('HDEL', KEYS[3], 'lease_token')
+    redis.call('HDEL', KEYS[3], 'lease_token', 'wake_on_arrival')
     redis.call('LPUSH', KEYS[4], ARGV[3])
     redis.call('LTRIM', KEYS[4], 0, ARGV[4])
     if delayed then
         redis.call('HSET', KEYS[3], 'reentry_position', ARGV[6])
-        redis.call('ZADD', KEYS[5], ARGV[5], id)
+        if wake then redis.call('HSET', KEYS[3], 'wake_on_arrival', 1) end
+        redis.call('ZADD', KEYS[5], due, id)
     elseif ARGV[6] == 'first' then
         redis.call('LPUSH', KEYS[5], id)
     else
@@ -49,6 +59,7 @@ pub(super) struct Retry<'a> {
     pub errors: &'a str,
     pub target: &'a str,
     pub lane: Option<&'a str>,
+    pub wake_on_arrival: Option<String>,
 }
 
 impl Retry<'_> {
@@ -67,7 +78,19 @@ impl Retry<'_> {
             details: JobErrorType::nack(delay, position),
             created_at: sampled.as_secs(),
         })?;
-        let targets = [self.lease, self.active, self.meta, self.errors, self.target];
+        let targets = [
+            self.lease,
+            self.active,
+            self.meta,
+            self.errors,
+            self.target,
+            self.wake_on_arrival.as_deref().unwrap_or_default(),
+        ];
+        let targets = if self.wake_on_arrival.is_some() {
+            &targets[..]
+        } else {
+            &targets[..5]
+        };
         let kind = if self.lane.is_some() {
             QueueType::Multilane
         } else {
@@ -100,7 +123,7 @@ impl Retry<'_> {
                 kind,
                 Phase::Exec,
                 SCRIPT
-                    .key(&targets[..])
+                    .key(targets)
                     .arg(args)
                     .invoke_async(&mut self.redis.clone()),
             )
@@ -112,7 +135,7 @@ impl Retry<'_> {
                 .cmd("EVAL")
                 .arg(REQUEUE)
                 .arg(targets.len())
-                .arg(&targets[..])
+                .arg(targets)
                 .arg(args);
             self.transactions
                 .commit_if_leased(kind, self.lease, hooks)

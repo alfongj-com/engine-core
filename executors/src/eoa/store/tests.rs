@@ -1598,6 +1598,7 @@ struct WalletDrain {
     pending: String,
     observed: tokio::sync::mpsc::UnboundedSender<Vec<String>>,
     release: tokio::sync::Notify,
+    idle_wait: Option<bool>,
 }
 
 impl twmq::DurableExecution for WalletDrain {
@@ -1606,6 +1607,10 @@ impl twmq::DurableExecution for WalletDrain {
     type JobData = crate::eoa::worker::EoaExecutorWorkerJobData;
     fn drain_zset(&self, _: &Self::JobData) -> Option<String> {
         Some(self.pending.clone())
+    }
+
+    fn interruptible(&self, _: &Self::ErrorData, _: Duration) -> bool {
+        self.idle_wait == Some(true)
     }
 
     async fn process(
@@ -1620,8 +1625,18 @@ impl twmq::DurableExecution for WalletDrain {
             .query_async(&mut self.redis.clone())
             .await
             .unwrap();
+        let defer = self.idle_wait.is_some() && ids == ["first"];
         self.observed.send(ids).unwrap();
         self.release.notified().await;
+        if defer {
+            return Err(twmq::job::JobError::Nack {
+                delay: Some(Duration::from_secs(3600)),
+                error: Self::ErrorData::InternalError {
+                    message: "test delay".into(),
+                },
+                position: twmq::job::RequeuePosition::Last,
+            });
+        }
         Ok(())
     }
 }
@@ -1651,6 +1666,7 @@ async fn atomic_admission_and_drain_cover_both_sides_of_the_final_empty_read() {
                 pending: store.pending_transactions_zset_name(),
                 observed,
                 release: tokio::sync::Notify::new(),
+                idle_wait: None,
             },
         )
         .await
@@ -1756,6 +1772,134 @@ async fn atomic_admission_and_drain_cover_both_sides_of_the_final_empty_read() {
     assert_eq!(store.get_pending_transactions_count().await.unwrap(), 0);
     assert!(receiver.try_recv().is_err());
     fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn fresh_admission_interrupts_only_the_idle_wait_on_either_side_of_its_commit() {
+    use crate::transaction_registry::TransactionRegistry;
+    use twmq::{IdempotencyMode, job::JobStatus, queue::QueueOptions};
+    let bounded = Duration::from_secs(4);
+    for (idle, before) in [(true, true), (true, false), (false, true), (false, false)] {
+        let f = Fixture::new().await;
+        let mut redis = f.shared.clone();
+        let store = f.store();
+        let registry = TransactionRegistry::new(redis.clone(), Some(f.namespace.clone()));
+        let (observed, mut read) = tokio::sync::mpsc::unbounded_channel();
+        let queue = Arc::new(
+            twmq::Queue::new(
+                &std::env::var("TEST_REDIS_URL").unwrap(),
+                &format!("{}:wallet", f.namespace),
+                Some(QueueOptions {
+                    idempotency_mode: IdempotencyMode::Active,
+                    local_concurrency: 1,
+                    polling_interval: Duration::from_millis(10),
+                    ..Default::default()
+                }),
+                WalletDrain {
+                    redis: redis.clone(),
+                    pending: store.pending_transactions_zset_name(),
+                    observed,
+                    release: tokio::sync::Notify::new(),
+                    idle_wait: Some(idle),
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let admit = |id: &str| store.admit(serializable_request(id), &registry, &queue);
+        let wallet = format!("eoa_{}_31337", Address::ZERO);
+        let meta = queue.job_meta_hash_name(&wallet);
+        let delayed = queue.delayed_zset_name();
+        admit("first").await.unwrap();
+        let worker = queue.work();
+        assert_eq!(
+            tokio::time::timeout(bounded, read.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            ["first"]
+        );
+
+        // A 1h test deadline lets us observe the scheduling decision without
+        // relying on subsecond wall time. Production selects ordinary 1s waits.
+        let mut deadline = None;
+        if !before {
+            queue.handler.release.notify_one();
+            tokio::time::timeout(bounded, async {
+                while queue.count(JobStatus::Delayed).await.unwrap() != 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            deadline = redis
+                .zscore::<_, _, Option<f64>>(&delayed, &wallet)
+                .await
+                .unwrap();
+            assert!(deadline.is_some_and(|d| d > 0.0));
+            assert_eq!(
+                redis
+                    .hexists::<_, _, bool>(&meta, "wake_on_arrival")
+                    .await
+                    .unwrap(),
+                idle
+            );
+            admit("first").await.unwrap();
+            assert_eq!(
+                redis
+                    .zscore::<_, _, Option<f64>>(&delayed, &wallet)
+                    .await
+                    .unwrap(),
+                deadline
+            );
+        }
+        for result in futures::future::join_all((0..16).map(|_| admit("second"))).await {
+            result.unwrap();
+        }
+        if before {
+            queue.handler.release.notify_one();
+        }
+        if !idle {
+            // Backoff is never shortened, even by a genuinely new request.
+            tokio::time::timeout(bounded, async {
+                while queue.count(JobStatus::Delayed).await.unwrap() != 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let actual: f64 = redis.zscore(&delayed, &wallet).await.unwrap();
+            assert!(actual > 0.0 && deadline.is_none_or(|d| d == actual));
+            assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 0);
+            let _: () = redis.zadd(&delayed, &wallet, 0).await.unwrap();
+        }
+        assert_eq!(
+            tokio::time::timeout(bounded, read.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            ["second"]
+        );
+        assert!(
+            !redis
+                .hexists::<_, _, bool>(&meta, "wake_on_arrival")
+                .await
+                .unwrap()
+        );
+        queue.handler.release.notify_one();
+        tokio::time::timeout(bounded, worker.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(queue.count(JobStatus::Success).await.unwrap(), 1);
+        for status in [JobStatus::Delayed, JobStatus::Pending, JobStatus::Active] {
+            assert_eq!(queue.count(status).await.unwrap(), 0);
+        }
+        assert_eq!(store.get_pending_transactions_count().await.unwrap(), 0);
+        assert!(read.try_recv().is_err());
+        f.cleanup().await;
+    }
 }
 
 #[tokio::test]

@@ -287,6 +287,11 @@ where
         result
     }
 
+    fn interruptible(&self, error: &Self::ErrorData, delay: Duration) -> bool {
+        matches!(error, EoaExecutorWorkerError::WorkRemaining { result }
+            if result.cycle().interruptible(delay))
+    }
+
     fn drain_zset(&self, data: &Self::JobData) -> Option<String> {
         Some(
             crate::eoa::store::EoaExecutorStoreKeys::new(

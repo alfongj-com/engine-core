@@ -203,7 +203,7 @@
     },
     {
       "path": "executors/src/eoa/store/tests.rs",
-      "sha256": "adad498327709ff8592130ba09e25305bc887400fc8c6818e1b4a728538e0a44",
+      "sha256": "b86bceb310efbefee127ced9d82d620cddfad050cd0e5aa1720a3bc859aced2c",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -271,7 +271,7 @@
     },
     {
       "path": "executors/src/eoa/worker/mod.rs",
-      "sha256": "51d9c16b36ee266d7e02b5dcc9b758e6ab08215083b909591405a472a56f8ca6",
+      "sha256": "b8ed609aa3165800ea63fe9f71c2be2a9f60b3ff8ecfccefe69973c6ef205d77",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -713,7 +713,7 @@
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "a22f2d50f0c204abf511adb8094845e6d14c992e9e60f5d93a24d82cdf16ecbc",
+      "sha256": "f8daf27d20af948a12ff9d38a20b14b0313c8348a4062262956380cfdbf1d872",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
@@ -725,13 +725,14 @@
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "d535e1588174930c3a1d807d9f6579f7166cfb821d13b7facddc0ee7f339e304",
+      "sha256": "3b74b3be75cd3b0ed7e06adc5dcd510b13545848d5bdf8de8218ba9c7fb14e2b",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
         "LaneOrder",
         "WorkerSlots",
-        "QueueDeadline"
+        "QueueDeadline",
+        "EoaWake"
       ]
     },
     {
@@ -1107,7 +1108,7 @@
     },
     {
       "path": "executors/src/eoa/store/admission.rs",
-      "sha256": "1c4a8fbe9f4f3fe927260402ec75cdca03c9ae509e4afde4e9e89314212c613b",
+      "sha256": "b2a8b79d09e26ef506eb8b7b627d2359879da100c645139e79c018fcd3297746",
       "models": [
         "EoaWake",
         "Admission",
@@ -1312,10 +1313,11 @@
     },
     {
       "path": "executors/src/eoa/worker/dispatch.rs",
-      "sha256": "fbc18edb48d9e34f27e3586a6bfab6f97f3cf3fe17ca1dfa71c393e8e281dfc1",
+      "sha256": "c536e1d0b61b6baa649b170584f3bcaeb33e2ab76afab9fb5795985e43a39c43",
       "models": [
         "EoaDispatch",
-        "QueueDeadline"
+        "QueueDeadline",
+        "EoaWake"
       ]
     },
     {
@@ -1488,10 +1490,11 @@
     },
     {
       "path": "twmq/src/requeue.rs",
-      "sha256": "94b94775860e98face42f1c82ba6794660f1a625e1ead9a30085eba7df102b66",
+      "sha256": "0f09a10469a321cfaa14c525bbb164895e44b22f807c483d0e8f5dd60864d31d",
       "models": [
         "QueueLease",
-        "QueueDeadline"
+        "QueueDeadline",
+        "EoaWake"
       ]
     },
     {
@@ -1705,11 +1708,12 @@
     },
     {
       "path": "twmq/src/enqueue.rs",
-      "sha256": "f9e3c774da38cc2380985e15983146b8a84ed80289e20956f1995d8af7b9beff",
+      "sha256": "cd8f2d68bfa23cc7ee9ec7453d16355ed488d9369d81cb48754147a3ff85cb84",
       "models": [
         "QueueLease",
         "LaneOrder",
-        "QueueDeadline"
+        "QueueDeadline",
+        "EoaWake"
       ]
     },
     {

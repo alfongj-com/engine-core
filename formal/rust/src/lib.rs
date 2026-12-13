@@ -484,6 +484,26 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn receipt_wait_only_yields_to_new_work() {
+        use std::time::Duration;
+        let cycle = dispatch::Cycle {
+            unsigned: kani::any(),
+            submitted: kani::any(),
+            recovering: kani::any(),
+            progressed: kani::any(),
+        };
+        let (seconds, nanos): (u64, u32) = kani::any();
+        kani::assume(nanos < 1_000_000_000);
+        let requested = Duration::new(seconds, nanos);
+        let eligible =
+            !cycle.unsigned && cycle.submitted && !cycle.recovering && seconds == 1 && nanos == 0;
+        assert!(
+            cycle.interruptible(requested) == eligible,
+            "only ordinary receipt waits"
+        );
+    }
+
+    #[kani::proof]
     fn queue_cadence_distinguishes_full_windows_from_recovery() {
         use std::time::Duration;
         let cycle = dispatch::Cycle {

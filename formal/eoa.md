@@ -202,6 +202,10 @@ or revoke outstanding transactions when the cap falls.
 | Known nondelegated, pending and at least one acknowledged send or recovery | Immediate |
 | Other successful cycles, including unknown delegation | One-second deadline |
 
+A new admission can [interrupt an ordinary receipt wait](group-commit.md#eoawake)
+when no unsigned, borrowed or recycled work remained at the end of the cycle.
+A duplicate cannot do so. A new observation must still enforce the window.
+
 The worker sees an exhausted budget if the available fresh count was zero
 or all available slots were used by acknowledged sends. The observation is
 a scheduling hint. It cannot authorize another transaction. A provisional

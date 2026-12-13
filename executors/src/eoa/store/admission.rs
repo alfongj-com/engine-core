@@ -22,7 +22,7 @@ static ADD: LazyLock<Script> = LazyLock::new(|| {
         if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('ZSCORE',KEYS[2],id) then return -1 end
         if redis.call('ZCARD', KEYS[2]) >= limit then return -2 end
     end
-    local schedule = false
+    local schedule, advance = false, false
     if wallet then
         local owner = redis.call('HGET', KEYS[3], id)
         if owner and owner ~= 'eoa_executor' then return -1 end
@@ -33,9 +33,12 @@ static ADD: LazyLock<Script> = LazyLock::new(|| {
             schedule = true
         elseif redis.call('HEXISTS', KEYS[4], wallet) == 0
             or redis.call('HEXISTS', KEYS[5], 'created_at') == 0
-            or redis.call('HEXISTS', KEYS[5], 'attempts') == 0
-            or (redis.call('HEXISTS', KEYS[9], wallet) == 0 and not redis.call('ZSCORE', KEYS[10], wallet)
-                and not redis.call('LPOS', KEYS[7], wallet)) then return -3 end
+            or redis.call('HEXISTS', KEYS[5], 'attempts') == 0 then return -3
+        elseif redis.call('HEXISTS', KEYS[9], wallet) == 0 then
+            if redis.call('ZSCORE', KEYS[10], wallet) then
+                advance = not existing and redis.call('HGET', KEYS[5], 'wake_on_arrival') == '1'
+            elseif not redis.call('LPOS', KEYS[7], wallet) then return -3 end
+        end
     end
     -- No writes until every type, capacity and ownership check has passed.
     if not existing then
@@ -51,6 +54,11 @@ static ADD: LazyLock<Script> = LazyLock::new(|| {
             redis.call('SADD', KEYS[6], wallet)
             redis.call('RPUSH', KEYS[7], wallet)
             redis.call('HDEL', KEYS[8], wallet)
+        elseif advance then
+            -- Only an existing delayed owner may be made eligible. A
+            -- normal poll still applies cancellation and borrows a lease.
+            redis.call('ZADD', KEYS[10], 'XX', 0, wallet)
+            redis.call('HDEL', KEYS[5], 'wake_on_arrival')
         end
     end
     return 1

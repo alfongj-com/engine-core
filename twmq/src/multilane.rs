@@ -1119,6 +1119,7 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                     active: &self.lane_active_hash_name(lane_id),
                     target: &target,
                     lane: Some(lane_id),
+                    wake_on_arrival: None,
                 }
                 .commit(job, error, *delay, *position, hook_pipeline)
                 .await;

@@ -36,7 +36,7 @@ const PUSH: &str = r#"
     -- A terminal owner may have finished before the next cancel sweep.
     -- The replacement must not inherit its cancellation or timestamps.
     redis.call('SREM', cancel, id)
-    redis.call('HDEL', meta, 'processed_at', 'finished_at', 'reentry_position')
+    redis.call('HDEL', meta, 'processed_at', 'finished_at', 'reentry_position', 'wake_on_arrival')
     redis.call('HSET', meta, 'created_at', now, 'attempts', 0)
     redis.call('HSET', data, id, payload)
     redis.call('SADD', dedup, id)

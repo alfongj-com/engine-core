@@ -46,6 +46,13 @@ impl Cycle {
         self.unsigned || self.submitted || self.recovering
     }
 
+    /// During an ordinary receipt wait newly admitted work may trigger
+    /// an earlier poll. No change to the nonce window or broadcast checks.
+    pub(super) fn interruptible(&self, delay: Duration) -> bool {
+        let only_receipts = self.submitted && !self.unsigned && !self.recovering;
+        only_receipts && delay == Duration::from_secs(1)
+    }
+
     /// Every continuation releases its lease and rejoins at the tail.
     /// A filled window needs a new chain observation before more work
     /// can start. Poll independently of whole-second block boundaries.

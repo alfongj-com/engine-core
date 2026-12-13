@@ -1170,6 +1170,36 @@
     "kind": "witness"
   },
   {
+    "module": "EoaWake",
+    "config": "EoaWake_during.cfg",
+    "expected": "invariant:FreshEligible",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_miss.cfg",
+    "expected": "invariant:FreshEligible",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_retry.cfg",
+    "expected": "invariant:OnlyFresh",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_backoff.cfg",
+    "expected": "invariant:OnlyFresh",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaWake",
+    "config": "EoaWake_advance.cfg",
+    "expected": "invariant:NoAdvance",
+    "kind": "witness"
+  },
+  {
     "module": "HealthSnapshot",
     "config": "HealthSnapshot.cfg",
     "expected": "pass",

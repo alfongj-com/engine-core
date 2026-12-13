@@ -151,6 +151,8 @@ New delayed pushes, hook admissions and retries in both queue types share a
 clock while preparing the command. The wait starts at that sample. Network
 or queue latency can consume part of it before the write becomes visible.
 A retry still needs a fresh lease. No timestamp grants broadcast permission.
+An [idle EVM receipt timer](group-commit.md#eoawake) may be explicitly made
+due by newly admitted work. The clock model takes a fixed deadline as input.
 
 [QueueDeadline](tla/QueueDeadline.tla) explores every starting phase of
 one second, with eight ticks per second and two ticks per score quantum.

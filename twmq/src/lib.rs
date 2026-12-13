@@ -228,7 +228,7 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 
             -- Remove from delayed
             redis.call('ZREM', delayed_zset_name, job_id)
-            redis.call('HDEL', job_meta_hash_name, 'reentry_position')
+            redis.call('HDEL', job_meta_hash_name, 'reentry_position', 'wake_on_arrival')
 
             -- Add to pending based on position
             if reentry_position == 'first' then
@@ -398,6 +398,13 @@ pub trait DurableExecution: Sized + Send + Sync + 'static {
     /// schedules the same job once more, without publishing a terminal result.
     fn drain_zset(&self, _data: &Self::JobData) -> Option<String> {
         None
+    }
+
+    /// For an Active queue that drains a sorted set, the producer may
+    /// interrupt an idle delay on new work. Both sides must opt in.
+    /// Backoff and recovery waits stay on their original deadlines.
+    fn interruptible(&self, _error: &Self::ErrorData, _delay: Duration) -> bool {
+        false
     }
 
     fn on_success(
@@ -1139,6 +1146,12 @@ impl<H: DurableExecution> Queue<H> {
                         &keys.pending_list
                     },
                     lane: None,
+                    wake_on_arrival: delay
+                        .filter(|d| {
+                            self.options.idempotency_mode == IdempotencyMode::Active
+                                && self.handler.interruptible(error, *d)
+                        })
+                        .and_then(|_| self.handler.drain_zset(job.data())),
                 }
                 .commit(job, error, *delay, *position, hook_pipeline)
                 .await;

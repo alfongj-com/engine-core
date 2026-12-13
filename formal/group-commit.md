@@ -163,8 +163,31 @@ An arrival before EXEC keeps deduplication and requeues at the tail. An arrival
 after EXEC creates a fresh job. This guarantees scheduling, subject to an intact
 projection and a functioning worker. It makes no claim about time to inclusion.
 
+A successful worker can also have **only submitted work** left. In that
+case an ordinary one-second receipt wait is interruptible. [The scheduling
+rule](../executors/src/eoa/worker/dispatch.rs) excludes unsigned or recovering
+work, delegated two-second polls and all other delay lengths. The handler
+opts in only for a successful cycle with work remaining. RPC errors, funding
+failures and other backoff paths cannot opt in.
+
+The [retry script](../twmq/src/requeue.rs) checks the pending sorted set
+before releasing the lease. A racing arrival already present makes the
+timer due now. Otherwise the script marks this delay as interruptible.
+The first fresh admission makes the existing timer eligible with `ZADD XX`
+and clears the mark. An exact request retry cannot do that. Normal promotion
+still checks cancellation, rejoins at the tail and needs a new lease. Earlier
+eligibility never bypasses a nonce, network or signed-attempt check.
+
+The model treats idle and backoff choices as inputs. The Rust proof checks
+the idle predicate. Four fault cases miss work before or after the retry
+commit, shorten a backoff or allow a duplicate to shorten the wait. The
+advance witness exercises a successful interruption. The queue clock model
+checks the unchanged deadline between authorized adjustments.
+
 [Redis tests](../executors/src/eoa/store/tests.rs) pause at the last empty read,
-race 16 retries, and exercise a fresh generation. [Lease tests](../twmq/src/lease_tests.rs)
+race 16 retries, and exercise a fresh generation. They force an hour-long
+test timer on both sides of the retry commit and check that protected waits
+keep their exact deadline. [Lease tests](../twmq/src/lease_tests.rs)
 expire a worker and replay stale and duplicate completions. Faults in the model
 drop a wakeup, duplicate a job, skip lease protection, forget deduplication,
 publish a partial registry, or revive completed work. Witnesses require both
