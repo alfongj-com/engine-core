@@ -14,7 +14,7 @@ Configuration accepts scheme/host/port only; no path, query, credentials, wildca
 
 New EVM and Solana admissions validate every supplied destination against the same policy instance used by the worker. An unapproved origin or malformed URL rejects the whole request with HTTP 400 before reserving the request ID or queuing execution. Contract writes also validate before fetching an ABI. No DNS lookup or outbound request occurs during admission.
 
-The worker validates every delivery again, including previously queued jobs. Disallowed jobs fail with `DESTINATION_REJECTED`; their associated blockchain transaction may already have completed. DNS failures and later policy changes can still prevent delivery after admission. Configure destinations before enabling workloads that require notification delivery. The local HTTP webhook listener in the upstream benchmark script no longer qualifies.
+The worker validates every delivery again, including previously queued jobs. Disallowed jobs fail with `DESTINATION_REJECTED`; their associated blockchain transaction may already have completed. DNS failures and later policy changes can still prevent delivery after admission. Configure destinations before enabling workloads that require notification delivery. The [local benchmark](../../scripts/benchmarks/README.md) verifies receipts directly and needs no webhook exception.
 
 ## Enforcement
 
