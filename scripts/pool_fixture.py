@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 
+from capacity_campaign import SOLANA_LEDGER_SHRED_LIMIT
 from local_redis_tests import child_ready
 from local_solana_recovery import ROOT, port, stop
 
@@ -215,7 +216,10 @@ class Fixture:
                     "owner": "11111111111111111111111111111111", "executable": False, "rentEpoch": 0, "space": 0}}
             (accounts / f"{address}.json").write_text(json.dumps(data))
         validator = tool("solana-test-validator", self.solana_bin_dir / "solana-test-validator" if self.solana_bin_dir else None)
+        # The post-load audit needs the earliest signatures through the end
+        # of a long drain. Use the same local history cap as capacity campaigns.
         self.spawn("validator", [validator, "--quiet", "--reset", "--ledger", self.dir / "ledger",
+                                 "--limit-ledger-size", SOLANA_LEDGER_SHRED_LIMIT,
                                  "--rpc-port", self.sol.number, "--faucet-port", port(), "--gossip-port", port(),
                                  "--dynamic-port-range", "25000-25200", "--bind-address", "127.0.0.1",
                                  "--account-dir", accounts])

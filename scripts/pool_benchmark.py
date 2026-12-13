@@ -15,7 +15,8 @@ from pathlib import Path
 import threading
 import time
 
-from capacity_campaign import BoundedPool, distribution, open_loop, rate_assessment
+from capacity_campaign import (SOLANA_LEDGER_SHRED_LIMIT, BoundedPool, distribution, open_loop,
+                               rate_assessment)
 from pool_fixture import (EVM_RECIPIENT, build_binaries,
                           local_fixture, preflight, require, verify_transfers)
 
@@ -266,7 +267,8 @@ def main():
     if "evm" in families:
         report["chain_settings"].update(block_seconds=args.block_seconds, depth=args.depth, window=args.window)
     if "solana" in families:
-        report["chain_settings"].update(poll_seconds=args.poll_seconds, solana_recipients=args.solana_recipients)
+        report["chain_settings"].update(poll_seconds=args.poll_seconds, solana_recipients=args.solana_recipients,
+                                        ledger_shred_limit=SOLANA_LEDGER_SHRED_LIMIT)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     with args.report.open("x") as output:
         for n in args.members:
