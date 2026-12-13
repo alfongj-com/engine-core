@@ -110,7 +110,8 @@ export async function submitPool({ origin, token, pool, concurrency = 16 }, requ
       }
       const type = payload?.error?.details?.type
       const retryAfter = response?.headers.get("retry-after") ?? null
-      const delay = Math.max(retryDelay(retryAfter), (1 + Math.random()) * 100 * 2 ** attempt)
+      // Keep callers spread out even when they see the same Retry-After.
+      const delay = Math.max(0, retryDelay(retryAfter)) + (1 + Math.random()) * 100 * 2 ** attempt
       const retry = !response || status === 408 || status === 429 || status >= 500 ||
         (status === 202 && !payload)
       if (!retry || type === "RECOVERY_REQUIRED" || attempt === 3 || !(delay <= 10_000)) {

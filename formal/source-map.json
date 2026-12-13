@@ -601,7 +601,7 @@
     },
     {
       "path": "server/src/http/server.rs",
-      "sha256": "ecbf172e0b48ed852794aec11797e11c6f0ec9357a504e4a0be1efbd6a59c1f1",
+      "sha256": "6362a078cc750e45be8a3f9003c4095fbb32b8da28e3c8ba05c65c6ffa937a2c",
       "models": [
         "DisasterRecovery",
         "PoolAssignment",
@@ -657,7 +657,7 @@
     },
     {
       "path": "server/src/recovery.rs",
-      "sha256": "f923f9aac76a57f6d857105f7d0dd743a58bd5b9c107202687b26dc411926015",
+      "sha256": "42dfbbe04bb552feb9ed94baa1dbf01904ff97d0824fbfa69ac7c5cbb8e2d3dd",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
@@ -862,7 +862,7 @@
       "models": [
         "DisasterRecoveryProjection"
       ],
-      "sha256": "1c86ac510b41d449c60372cc43cedb275939777ef5f67bc07a29ac448c24c4cb"
+      "sha256": "7710ca6a41468bc8d80fa5d746cd203b5d737165be9478141c981c9e00037989"
     },
     {
       "path": "twmq/src/shutdown_tests.rs",
@@ -1778,7 +1778,7 @@
     },
     {
       "path": "server/src/http/routes/pools/page_observations.rs",
-      "sha256": "e1163203e2d9ad4a0eac3c538505a83c4325bc0918bdc1e6997f4ee04b6f44fc",
+      "sha256": "cde0badc7fe0e43cb78f5a3d44633684710268f77a8b9d2e60691d5dda09dfa0",
       "models": [
         "PoolStatusPage"
       ]

@@ -166,22 +166,20 @@ mod tests {
     fn admission_pressure_is_retryable_429_and_does_not_request_disaster_recovery() {
         let error = recovery_error(recovery::RecoveryError::Busy);
         assert!(matches!(error, EngineError::Overloaded { .. }));
-        assert_eq!(
-            ApiEngineError(error).into_response().status(),
-            StatusCode::TOO_MANY_REQUESTS
-        );
-        assert_eq!(
-            ApiEngineError(recovery_error(recovery::RecoveryError::Conflict))
-                .into_response()
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
-        assert_eq!(
-            ApiEngineError(recovery_error(recovery::RecoveryError::Storage))
-                .into_response()
-                .status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
+        let busy = ApiEngineError(error).into_response();
+        assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(busy.headers()["retry-after"], "1");
+        for (cause, code) in [
+            (recovery::RecoveryError::Conflict, StatusCode::BAD_REQUEST),
+            (
+                recovery::RecoveryError::Storage,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            let response = ApiEngineError(recovery_error(cause)).into_response();
+            assert_eq!(response.status(), code);
+            assert!(!response.headers().contains_key("retry-after"));
+        }
     }
 
     #[tokio::test]

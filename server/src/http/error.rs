@@ -4,11 +4,9 @@ use engine_core::error::{
 };
 use serde_json::json;
 
-// Extension trait that lets you pair an error with a status code
-/// Extension trait for EngineError to add HTTP response conversion
+/// Convert a typed engine failure to its public HTTP response.
 pub struct ApiEngineError(pub EngineError);
 
-// 2. Allow automatic conversion from EngineError
 impl From<EngineError> for ApiEngineError {
     fn from(error: EngineError) -> Self {
         ApiEngineError(error)
@@ -17,9 +15,18 @@ impl From<EngineError> for ApiEngineError {
 
 impl IntoResponse for ApiEngineError {
     fn into_response(self) -> axum::response::Response {
+        // Only local pressure carries this advice. Never turn an
+        // arbitrary upstream error or durable halt into a retry signal.
+        let local_limit = matches!(self.0, EngineError::Overloaded { .. });
         let code = self.status_code();
-
-        self.with_status(code)
+        let mut response = self.with_status(code);
+        if local_limit {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("1"),
+            );
+        }
+        response
     }
 }
 
@@ -106,7 +113,6 @@ impl ApiEngineError {
     }
 }
 
-// 5. Result extension trait for more ergonomic usage
 pub trait EngineResult<T, E> {
     fn api_error(self) -> Result<T, ApiEngineError>;
 }
@@ -114,5 +120,25 @@ pub trait EngineResult<T, E> {
 impl<T, E: Into<EngineError>> EngineResult<T, E> for Result<T, E> {
     fn api_error(self) -> Result<T, ApiEngineError> {
         self.map_err(|e| ApiEngineError(e.into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn upstream_429_does_not_invent_a_local_retry_interval() {
+        let response = ApiEngineError(EngineError::SolanaRpcError {
+            chain_id: "solana:local".into(),
+            message: "provider rate limited".into(),
+            kind: SolanaRpcErrorKind::Reqwest {
+                message: "rate limited".into(),
+                url: None,
+                status: Some(429),
+            },
+        })
+        .into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(!response.headers().contains_key("retry-after"));
     }
 }

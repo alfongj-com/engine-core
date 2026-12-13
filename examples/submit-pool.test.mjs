@@ -81,6 +81,7 @@ test("keeps uncertain rows separate and never follows a redirect with the signin
       case "redirect": return res.writeHead(307, { Location: "/somewhere" }).end()
       case "halt": return res.writeHead(503).end('{"error":{"details":{"type":"RECOVERY_REQUIRED"}}}')
       case "busy": return res.writeHead(429, { "Retry-After": "600" }).end()
+      case "edge": return res.writeHead(429, { "Retry-After": "10" }).end()
       case "conflict": return res.writeHead(400).end()
       case "retry": return res.writeHead(502).end()
       case "ok": break
@@ -88,12 +89,14 @@ test("keeps uncertain rows separate and never follows a redirect with the signin
     }
     res.writeHead(202).end(JSON.stringify({ result }))
   })
-  const ids = ["ok", "redirect", "halt", "busy", "conflict", "transactionId", "chainId", "pool", "retry"]
+  const ids = ["ok", "redirect", "halt", "busy", "conflict", "transactionId", "chainId", "pool", "retry", "edge"]
   const answers = await submitPool(config, ids.map(id => row(id)))
   assert.equal(answers[0].assignment.transactionId, "ok")
   assert.ok(answers.slice(1).every(x => x.assignment === null))
   assert.deepEqual(calls.sort(), [...ids, "retry", "retry", "retry"].sort())
   assert.equal(answers[3].retryAfter, "600")
+  // The server interval alone reaches the local limit. Jitter would exceed it.
+  assert.equal(answers.at(-1).retryAfter, "10")
 })
 
 test("bad configuration, duplicate IDs and unsafe integers fail before any I/O", async t => {

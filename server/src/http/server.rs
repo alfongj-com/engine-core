@@ -235,17 +235,10 @@ async fn mutation_limit(
         return next.run(request).await;
     }
     let Ok(permit) = slots.try_acquire_owned() else {
-        let mut response =
-            super::error::ApiEngineError(engine_core::error::EngineError::Overloaded {
-                message: "Too many concurrent mutation requests; retry the same idempotency key"
-                    .into(),
-            })
-            .into_response();
-        response.headers_mut().insert(
-            axum::http::header::RETRY_AFTER,
-            axum::http::HeaderValue::from_static("1"),
-        );
-        return response;
+        return super::error::ApiEngineError(engine_core::error::EngineError::Overloaded {
+            message: "Too many concurrent mutation requests; retry the same idempotency key".into(),
+        })
+        .into_response();
     };
     let response = next.run(request).await;
     response.map(|body| {

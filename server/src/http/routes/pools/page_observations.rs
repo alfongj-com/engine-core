@@ -26,6 +26,9 @@ pub(super) async fn post(
         .await
         .unwrap();
     let code = response.status();
+    if code == StatusCode::TOO_MANY_REQUESTS {
+        assert_eq!(response.headers()["retry-after"], "1");
+    }
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     (code, serde_json::from_slice(&bytes).unwrap())
 }
