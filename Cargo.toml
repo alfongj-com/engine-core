@@ -22,13 +22,13 @@ alloy-signer-aws = { git = "https://github.com/alfongj-com/alloy", rev = "12003e
 # Solana
 # Import only the host-side types used by Engine. solana-sdk also pulls unused
 # on-chain secp256k1 recovery and its obsolete RustCrypto dependency graph.
-solana-hash = { version = "3.0", features = ["serde"] }
+solana-hash = { version = "3.1", features = ["serde"] }
 solana-instruction = "3.0"
-solana-keypair = "3.0"
+solana-keypair = "4.0.1"
 solana-message = { version = "3.0", features = ["serde"] }
-solana-pubkey = { version = "3.0", features = ["serde", "rand"] }
-solana-signature = { version = "3.0", features = ["serde", "verify"] }
-solana-signer = "3.0"
+solana-pubkey = { version = "4.4", features = ["serde", "rand"] }
+solana-signature = { version = "3.6", features = ["serde", "verify"] }
+solana-signer = "4.0"
 solana-transaction = { version = "3.0", features = ["serde", "verify", "blake3"] }
 solana-rpc-client = { version = "3.0", default-features = false }
 solana-rpc-client-api = "3.0"

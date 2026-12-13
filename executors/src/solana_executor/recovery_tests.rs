@@ -66,7 +66,10 @@ impl Fixture {
         let hash = Hash::new_unique();
         let message =
             VersionedMessage::V0(v0::Message::try_compile(&key.pubkey(), &[], &[], hash).unwrap());
-        let signed = VersionedTransaction::try_new(message, &[&key]).unwrap();
+        let signed = VersionedTransaction {
+            signatures: vec![key.sign_message(&message.serialize())],
+            message,
+        };
         let wire = base64::engine::general_purpose::STANDARD
             .encode(encode_transaction_wire(&signed).unwrap());
         let attempt = SolanaTransactionAttempt::new(signed.signatures[0], hash, Some(100), 1, wire);
@@ -2334,11 +2337,12 @@ async fn restoration_is_insert_only_and_rejects_stale_or_unrelated_owner() {
 fn retained_wire_validation_rejects_changed_identity_crypto_and_encoding() {
     let key = Keypair::new();
     let hash = Hash::new_unique();
-    let signed = VersionedTransaction::try_new(
-        VersionedMessage::V0(v0::Message::try_compile(&key.pubkey(), &[], &[], hash).unwrap()),
-        &[&key],
-    )
-    .unwrap();
+    let message =
+        VersionedMessage::V0(v0::Message::try_compile(&key.pubkey(), &[], &[], hash).unwrap());
+    let signed = VersionedTransaction {
+        signatures: vec![key.sign_message(&message.serialize())],
+        message,
+    };
     let bytes = encode_transaction_wire(&signed).unwrap();
     let wire = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let attempt = SolanaTransactionAttempt::new(signed.signatures[0], hash, Some(100), 1, wire);

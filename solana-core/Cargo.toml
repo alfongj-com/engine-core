@@ -6,11 +6,9 @@ edition = "2024"
 [dependencies]
 solana-hash = { workspace = true }
 solana-instruction = { workspace = true }
-solana-keypair = { workspace = true }
 solana-message = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-signature = { workspace = true }
-solana-signer = { workspace = true }
 solana-transaction = { workspace = true }
 solana-compute-budget-interface = { workspace = true }
 serde = { workspace = true }
@@ -28,4 +26,7 @@ utoipa = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+sha2 = { workspace = true }
+solana-keypair = { workspace = true }
+solana-signer = { workspace = true }
 bincode_legacy = { package = "bincode", version = "1.3.3" }

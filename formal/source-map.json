@@ -432,7 +432,7 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "6ab5789c0274fc1d8c4c068a9e80ca970b92fab377cbd875c0ce07821b8228e1",
+      "sha256": "9dddcec318102b2861f5b01c451d4c6b91f41772ae44f04c758be5717ca661a4",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
