@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 prometheus = { workspace = true }
 redis = { workspace = true }
-utoipa = { workspace = true }
 nanoid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
