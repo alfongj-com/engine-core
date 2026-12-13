@@ -3,6 +3,16 @@ use std::time::Duration;
 
 const MAX_GROUP: usize = 32;
 
+/// Cap new reservations conservatively if the delegation lookup failed.
+/// Neither a chain override nor the delegated cap can widen the operator limit.
+pub(super) fn window(configured: u64, chain: u64, delegated: Option<bool>) -> u64 {
+    match delegated {
+        Some(false) if chain == 1628 => configured.min(20),
+        Some(false) => configured,
+        Some(true) | None => configured.min(1),
+    }
+}
+
 pub(super) fn layout(concurrency: usize) -> Option<(usize, usize)> {
     if !(1..=128).contains(&concurrency) {
         return None;

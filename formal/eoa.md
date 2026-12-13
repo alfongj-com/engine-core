@@ -159,6 +159,13 @@ lease after each bounded cycle. Every continuation goes to the tail.
 The [dispatch policy](../executors/src/eoa/worker/dispatch.rs) checks for a
 filled nonce window before it takes the usual progress path.
 
+For new reservations the window never exceeds the operator setting.
+Chain 1628 caps it at 20. A positive or unavailable EIP-7702 delegation
+lookup caps it at one. Kani checks that the largest window respecting
+all three limits is chosen for every input. This uses the observed
+delegation state. It cannot prove cache freshness (up to five minutes)
+or revoke outstanding transactions when the cap falls.
+
 | Completed cycle, in priority order | Scheduling decision |
 | --- | --- |
 | No pending, submitted, borrowed or recycled work | Finish, with the atomic admission [wakeup check](group-commit.md#eoawake) |

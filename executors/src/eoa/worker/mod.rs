@@ -113,23 +113,11 @@ impl EoaExecutorWorkerResult {
     }
 }
 
-// ========== MAIN WORKER ==========
-/// EOA Executor Worker
+/// One queue turn for an address and chain.
 ///
-/// ## Core Workflow:
-/// 1. **Acquire Lock Aggressively** - Takes over stalled workers using force acquisition. This is a lock over EOA:CHAIN
-/// 2. **Crash Recovery** - Rebroadcasts borrowed transactions, handles deterministic failures
-/// 3. **Confirmation Flow** - Fetches receipts, confirms transactions, handles nonce sync, requeues replaced transactions
-/// 4. **Send Flow** - Processes recycled nonces first, then new transactions with in-flight budget control
-/// 5. **Lock Release** - Explicit release in finally pattern as per spec
-///
-/// ## Key Features:
-/// - **Atomic operations**: Redis scripts and watched commits protect the projection
-/// - **Borrowed State**: Mid-send crash recovery with atomic pending->borrowed->submitted transitions
-/// - **Nonce Management**: Optimistic nonce tracking with recycled nonce priority
-/// - **Error Classification**: Spec-compliant deterministic vs. possibly-sent error handling
-/// - **Circuit Breakers**: Automatic recycled nonce nuking when threshold exceeded
-/// - **Health Monitoring**: Balance checking with configurable thresholds
+/// Recover signed attempts and check receipts before assigning fresh nonces.
+/// Recycled nonces take priority. Redis writes check the current lock owner
+/// so a worker that lost its lease cannot commit over its successor.
 pub struct EoaExecutorJobHandler<CS>
 where
     CS: ChainService + Send + Sync + 'static,
@@ -143,9 +131,10 @@ where
     pub namespace: Option<String>,
 
     pub eoa_signer: Arc<EoaSigner>,
-    pub max_inflight: u64, // Note: Spec uses MAX_INFLIGHT_PER_EOA constant
+    pub max_inflight: u64,
     pub broadcast_concurrency: usize,
-    pub max_recycled_nonces: u64, // Note: Spec uses MAX_RECYCLED_THRESHOLD constant
+    /// Retained for source compatibility. Gaps are never discarded by count.
+    pub max_recycled_nonces: u64,
 
     // EOA metrics abstraction with encapsulated configuration
     pub eoa_metrics: EoaMetrics,
@@ -222,16 +211,14 @@ where
 
             let delegated_account = DelegatedAccount::new(data.eoa_address, chain.clone());
 
-            // if there's an error checking 7702 delegation here, we'll just assume it's not a minimal account for the purposes of max in flight
             let delegation = self
                 .authorization_cache
                 .is_minimal_account(&delegated_account, None)
                 .await
                 .inspect_err(|e| {
-                    tracing::error!(error = ?e, "Error checking 7702 delegation");
+                    tracing::warn!(error = ?e, "Unknown delegation, limiting the nonce window to one");
                 })
                 .ok();
-            let is_minimal_account = delegation.unwrap_or(false);
 
             let chain_id = chain.chain_id();
 
@@ -248,13 +235,7 @@ where
                 chain_id: data.chain_id,
                 noop_signing_credential,
 
-                max_inflight: if is_minimal_account {
-                    1
-                } else if chain_id == 1628 {
-                    20
-                } else {
-                    self.max_inflight
-                },
+                max_inflight: dispatch::window(self.max_inflight, chain_id, delegation),
                 broadcast_concurrency: self.broadcast_concurrency,
                 max_recycled_nonces: self.max_recycled_nonces,
                 webhook_queue: self.webhook_queue.clone(),
@@ -327,6 +308,7 @@ pub struct EoaExecutorWorker<C: Chain> {
 
     pub max_inflight: u64,
     pub broadcast_concurrency: usize,
+    /// Retained for source compatibility. Gaps are never discarded by count.
     pub max_recycled_nonces: u64,
 
     pub webhook_queue: Arc<Queue<WebhookJobHandler>>,

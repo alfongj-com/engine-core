@@ -297,6 +297,24 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn effective_window_obeys_every_upper_bound() {
+        let configured: u64 = kani::any();
+        let chain: u64 = kani::any();
+        let delegated: Option<bool> = kani::any();
+        let window = dispatch::window(configured, chain, delegated);
+        assert!(window <= configured, "operator window");
+        let known_plain = delegated == Some(false);
+        assert!(known_plain || window <= 1, "delegation limit");
+        assert!(chain != 1628 || window <= 20, "chain limit");
+        assert!(
+            window == configured
+                || (!known_plain && window == 1)
+                || (chain == 1628 && window == 20),
+            "largest permitted window"
+        );
+    }
+
+    #[kani::proof]
     fn queue_cadence_distinguishes_full_windows_from_recovery() {
         use std::time::Duration;
         let cycle = dispatch::Cycle {
@@ -600,6 +618,19 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chain_and_delegation_caps_never_widen_the_window() {
+        for limit in [0, 1, 2, 19, 20, 21, 50, 4096, u64::MAX] {
+            assert_eq!(dispatch::window(limit, 1, Some(false)), limit);
+            assert_eq!(dispatch::window(limit, 1628, Some(false)), limit.min(20));
+            for chain in [1, 1628] {
+                for delegation in [None, Some(true)] {
+                    assert_eq!(dispatch::window(limit, chain, delegation), limit.min(1));
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_full_window_only_accelerates_polling_with_unsigned_work() {
