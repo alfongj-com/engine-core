@@ -30,16 +30,20 @@ solana-pubkey = { version = "3.0", features = ["serde", "rand"] }
 solana-signature = { version = "3.0", features = ["serde", "verify"] }
 solana-signer = "3.0"
 solana-transaction = { version = "3.0", features = ["serde", "verify", "blake3"] }
-solana-rpc-client = "3.0"
+solana-rpc-client = { version = "3.0", default-features = false }
 solana-rpc-client-api = "3.0"
-solana-transaction-status = "3.0"
+# RPC responses already use these types. Transaction parsing for validators
+# pulls in the account decoder and SPL program interfaces we never call.
+solana-transaction-status-client-types = "3.0"
 solana-commitment-config = "3.0"
 solana-compute-budget-interface = "3.0"
 solana-system-interface = { version = "2.0", features = ["bincode"] }
 spl-memo-interface = "2.0"
 
 # AWS
-aws-config = "1.8.2"
+# KMS receives an explicit region and credential provider. Keep the default
+# HTTPS transport and Tokio runtime without SSO or external credential helpers.
+aws-config = { version = "1.8.2", default-features = false, features = ["rt-tokio", "default-https-client"] }
 aws-sdk-kms = { version = "1.79.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 aws-credential-types = "1.2.4"
 # aws-config 1.12 uses smithy-json 0.63, which is incompatible with Document in types 1.7.

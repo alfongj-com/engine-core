@@ -13,7 +13,7 @@ use solana_rpc_client_api::{
     request::{RpcError, RpcRequest, RpcResponseErrorData},
     response::{Response, RpcBlockhash},
 };
-use solana_transaction_status::TransactionStatus;
+use solana_transaction_status_client_types::TransactionStatus;
 use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},

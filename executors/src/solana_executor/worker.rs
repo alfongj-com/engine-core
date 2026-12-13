@@ -27,7 +27,9 @@ use solana_rpc_client_api::{
     config::{RpcSendTransactionConfig, RpcTransactionConfig},
     request::RpcRequest,
 };
-use solana_transaction_status::{EncodedTransactionWithStatusMeta, UiTransactionEncoding};
+use solana_transaction_status_client_types::{
+    EncodedTransactionWithStatusMeta, UiTransactionEncoding,
+};
 use std::{sync::Arc, time::Duration};
 use tracing::{error, info, warn};
 use twmq::{
@@ -1119,7 +1121,7 @@ impl SolanaExecutorJobHandler {
             return Ok(None);
         };
         use super::finality::{Status, receipt_matches, status as classify};
-        use solana_transaction_status::TransactionConfirmationStatus;
+        use solana_transaction_status_client_types::TransactionConfirmationStatus;
         let commitment = CommitmentConfig::finalized();
         match classify(
             status.slot,
@@ -1172,7 +1174,7 @@ impl SolanaExecutorJobHandler {
         let expected_signature = attempt.signature.to_string();
         let signature_matches = matches!(
             &details.transaction.transaction,
-            solana_transaction_status::EncodedTransaction::Json(transaction)
+            solana_transaction_status_client_types::EncodedTransaction::Json(transaction)
                 if transaction.signatures.first() == Some(&expected_signature)
         );
         if !receipt_matches(
