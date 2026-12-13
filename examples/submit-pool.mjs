@@ -1,6 +1,9 @@
 // Node.js 22, server side only. Read a bounded page from your durable outbox.
 // Persist the exact request and ID before sending. A reply is not finality.
 import { setTimeout as sleep } from "node:timers/promises"
+import { isDeepStrictEqual } from "node:util"
+
+const solanaChains = ["solana:mainnet", "solana:devnet", "solana:local"]
 
 function validateId(id) {
   if (typeof id !== "string" || id === "noop" || !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(id)) {
@@ -21,7 +24,7 @@ function prepare(request) {
   if (Number.isSafeInteger(chainId) && chainId > 0) {
     return { id, body, family: "evm", network: `evm:${chainId}` }
   }
-  if (["solana:mainnet", "solana:devnet", "solana:local"].includes(chainId)) {
+  if (solanaChains.includes(chainId)) {
     return { id, body, family: "solana", network: chainId }
   }
   throw new Error("Unknown chain ID")
@@ -47,6 +50,41 @@ function connection(origin, token, pool) {
   return { endpoint: `${url.origin}/v1/pools/${pool}`, headers }
 }
 
+function senderShape(address, evm) {
+  return typeof address === "string" && (evm
+    ? /^0x[0-9a-f]{40}$/i.test(address)
+    : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address))
+}
+
+// Check the public shape. Compare the chain and sender with your saved
+// assignment before applying a terminal result to an outbox row.
+function consistent(row, id, pool) {
+  if (row === null) return true
+  if (row.transactionId !== id || row.pool !== pool) return false
+  const { chainId, state, outcome, nonce, signature, transactionHash, slot, blockNumber, depth } = row
+  const evm = typeof chainId === "string" && /^evm:[1-9]\d*$/.test(chainId)
+  if (!senderShape(row.signerAddress, evm) || (!evm && !solanaChains.includes(chainId))) return false
+
+  const settled = outcome === "success" || outcome === "reverted"
+  if (state === "terminal") {
+    if (!settled && outcome !== "preparationFailed") return false
+  } else if (outcome !== undefined || !["admitted", "attempted", "quarantined"].includes(state)) {
+    return false
+  }
+  const signed = settled || state === "attempted" || state === "quarantined"
+  const number = value => Number.isSafeInteger(value) && value >= 0
+  if (depth !== undefined && !(evm && settled && number(depth))) return false
+  if (evm) {
+    return signature === undefined && slot === undefined &&
+      (settled ? number(blockNumber) : blockNumber === undefined) &&
+      (signed ? number(nonce) && typeof transactionHash === "string" && /^0x[0-9a-f]{64}$/i.test(transactionHash)
+              : nonce === undefined && transactionHash === undefined)
+  }
+  return nonce === undefined && transactionHash === undefined && blockNumber === undefined &&
+    (settled ? number(slot) : slot === undefined) &&
+    (signed ? typeof signature === "string" && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature) : signature === undefined)
+}
+
 /** One read-only snapshot. A null entry means unknown or outside this pool.
  * Split 413 pages or use GET on one ID. Discard the whole page on failure.
  */
@@ -70,12 +108,8 @@ export async function readPoolPage({ origin, token, pool }, transactionIds) {
     return value
   })
   if (!Array.isArray(result) || result.length !== ids.length ||
-      result.some((row, i) => row !== null &&
-        (row.transactionId !== ids[i] || row.pool !== pool || !row.signerAddress ||
-         !["admitted", "attempted", "quarantined", "terminal"].includes(row.state) ||
-         (row.state === "terminal"
-           ? !["success", "reverted", "preparationFailed"].includes(row.outcome)
-           : row.outcome !== undefined)))) {
+      result.some((row, i) => !consistent(row, ids[i], pool) ||
+        !isDeepStrictEqual(row, result[ids.indexOf(ids[i])]))) {
     throw new Error("Inconsistent status page")
   }
   return result
@@ -105,10 +139,10 @@ export async function submitPool({ origin, token, pool, concurrency = 16 }, requ
       const status = response?.status
       const result = payload?.result
       if (status === 202 && result?.transactionId === id && result.pool === pool &&
-          result.chainId === network && typeof result.signerAddress === "string" && result.signerAddress) {
+          result.chainId === network && senderShape(result.signerAddress, family === "evm")) {
         return { id, assignment: result }
       }
-      const type = payload?.error?.details?.type
+      const type = payload?.error === "RECOVERY_REQUIRED" ? payload.error : payload?.error?.details?.type
       const retryAfter = response?.headers.get("retry-after") ?? null
       // Keep callers spread out even when they see the same Retry-After.
       const delay = Math.max(0, retryDelay(retryAfter)) + (1 + Math.random()) * 100 * 2 ** attempt
