@@ -178,7 +178,7 @@ def trial(fixture, args, rate):
     def drop(offer, reason):
         dropped[offer.chain][reason] += 1
 
-    pool = BoundedPool(64)
+    pool = BoundedPool(args.clients)
     start = time.monotonic()
     samples.append(sample(fixture, start, "load", observer))
     thread = threading.Thread(target=observe)
@@ -258,7 +258,7 @@ def arguments():
     rates = parser.add_mutually_exclusive_group(required=True)
     rates.add_argument("--rate", type=int, help="constant transfers/s per chain")
     rates.add_argument("--rate-per-member", type=int, help="transfers/s per chain multiplied by the member count")
-    rates.add_argument("--batch", type=int, help="fixed transfers per chain, up to 64 clients, no TPS target")
+    rates.add_argument("--batch", type=int, help="fixed transfers per chain, no TPS target")
     parser.add_argument("--seconds", type=int, default=90, help="load duration, or issue deadline for --batch")
     parser.add_argument("--drain-seconds", type=int, default=300)
     parser.add_argument("--window", type=int, default=50, help="EVM in-flight window per signer")
@@ -268,6 +268,8 @@ def arguments():
                         help="EVM broadcasts per worker (1–128, default 32)")
     parser.add_argument("--queue-poll-ms", type=int, default=100,
                         help="idle queue polling interval (1–1000 ms, default 100)")
+    parser.add_argument("--clients", type=int, default=64,
+                        help="maximum in-flight HTTP requests shared by both chains (1–256, default 64)")
     parser.add_argument("--workers", type=int, default=100)
     parser.add_argument("--poll-seconds", type=int, default=1, help="Solana ordinary status interval")
     parser.add_argument("--solana-recipients", type=int, default=1,
@@ -280,6 +282,8 @@ def arguments():
     args = parser.parse_args()
     if not 1 <= args.solana_recipients <= 64 or (args.chain == "evm" and args.solana_recipients != 1):
         parser.error("Use 1–64 Solana recipients with --chain solana or both")
+    if not 1 <= args.clients <= 256:
+        parser.error("Use 1–256 concurrent client requests")
     if not 1 <= args.queue_poll_ms <= 1000:
         parser.error("Use a queue poll interval of 1–1000 ms")
     if not 1 <= args.broadcast_concurrency <= 128 or (args.chain == "solana" and args.broadcast_concurrency != 32):
@@ -306,7 +310,7 @@ def main():
     report = {"scope": "Disposable loopback validator and real signed transfers. No public capacity claim.",
               "created": datetime.now(timezone.utc).isoformat(), "engine_sha256": version,
               "durability": "SQLite FULL, fullfsync on, Redis AOF always", "workers": args.workers,
-              "queue_poll_ms": args.queue_poll_ms, "drain_seconds": args.drain_seconds,
+              "clients": args.clients, "queue_poll_ms": args.queue_poll_ms, "drain_seconds": args.drain_seconds,
               "issue_deadline_seconds": args.seconds,
               "chains": families, "chain_settings": {}, "trials": []}
     if "evm" in families:

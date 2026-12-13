@@ -66,7 +66,7 @@ class PoolBenchmark(unittest.TestCase):
                     name: (3, 3, 3) for name in fixture.families}), \
                 mock.patch("pool_benchmark.verify_transfers", return_value={
                     name: [1, 2] for name in fixture.families}) as verify:
-            rows = trial(fixture, mock.Mock(seconds=5, batch=3, drain_seconds=5), None)
+            rows = trial(fixture, mock.Mock(seconds=5, batch=3, drain_seconds=5, clients=1), None)
         expected = {f"{name}-{i}": name + "-key" for name in fixture.families for i in range(3)}
         verify.assert_called_once_with(fixture, expected)
         self.assertEqual(fixture.submit.call_count, len(expected))
@@ -76,6 +76,7 @@ class PoolBenchmark(unittest.TestCase):
             self.assertTrue(row["verified"])
             self.assertFalse(row["sustainable"])
             self.assertEqual(row["client_drops"], {})
+            self.assertEqual(row["client_peak"], 1)
 
     def test_batch_cannot_be_a_sustained_rate(self):
         result = report()
@@ -93,8 +94,10 @@ class PoolBenchmark(unittest.TestCase):
         argv = ["benchmark", "--chain", "evm", "--rate", "20", "--report", "unused.json"]
         with mock.patch("sys.argv", argv):
             options = arguments()
+            self.assertEqual(options.clients, 64)
             self.assertEqual((options.queue_poll_ms, options.broadcast_concurrency), (100, 32))
-        for option, value in [("--queue-poll-ms", "0"), ("--queue-poll-ms", "1001"),
+        for option, value in [("--clients", "0"), ("--clients", "257"),
+                              ("--queue-poll-ms", "0"), ("--queue-poll-ms", "1001"),
                               ("--broadcast-concurrency", "0"), ("--broadcast-concurrency", "129")]:
             with self.subTest(option=option, value=value), mock.patch("sys.argv", argv + [option, value]), \
                     mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
@@ -109,7 +112,7 @@ class PoolBenchmark(unittest.TestCase):
             (bins / "thirdweb-engine").write_bytes(b"test")
             report_file = bins / "report.json"
             argv = ["benchmark", "--chain", "both", "--rate", "20", "--report", str(report_file),
-                    "--members", "1", "--queue-poll-ms", "20", "--broadcast-concurrency", "48"]
+                    "--members", "1", "--clients", "256", "--queue-poll-ms", "20", "--broadcast-concurrency", "48"]
             trials = [dict(chain=chain, scheduled=20, accepted=20, verified=True, qualification_failures=[],
                            final={"terminal": 20}, end_to_end_seconds=1, admission_ms={"p99": 1})
                       for chain in ("evm", "solana")]
@@ -121,6 +124,7 @@ class PoolBenchmark(unittest.TestCase):
             result = json.loads(report_file.read_text())
             self.assertEqual(fixture.call_args.kwargs["queue_poll_ms"], 20)
             self.assertEqual(fixture.call_args.kwargs["broadcast_concurrency"], 48)
+            self.assertEqual(result["clients"], 256)
             self.assertEqual(result["queue_poll_ms"], 20)
             self.assertEqual(result["chain_settings"]["broadcast_concurrency"], 48)
 
@@ -356,7 +360,7 @@ class PoolBenchmark(unittest.TestCase):
         fixture = mock.Mock(families=("evm", "solana"), members=1, version={})
         fixture.submit.side_effect = lambda family, _: family + "-key"
         fixture.settled.return_value = True
-        args = mock.Mock(seconds=1, drain_seconds=5)
+        args = mock.Mock(seconds=1, drain_seconds=5, clients=64)
 
         def offer(rates, duration, start, lag, dispatch, dropped):
             self.assertEqual(rates, {"evm": 1, "solana": 1})

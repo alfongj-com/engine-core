@@ -46,10 +46,19 @@ Keep all other arguments fixed while changing one setting at a time.
 | --- | --- |
 | `--window` | Limit new EVM transactions awaiting nonce progress per sender. |
 | `--broadcast-concurrency` | Limit EVM broadcast concurrency per worker. |
+| `--clients` | Bound total concurrent HTTP submissions across all chains. The default is 64, with a range of 1–256. |
 | `--workers` | Change the worker count for each active family. |
 | `--queue-poll-ms` | Change the queue polling interval. Workers can also wake when a slot opens. |
 | `--poll-seconds` | Set the ordinary Solana confirmation interval. |
 | `--solana-recipients` | Spread transfers over multiple writable destinations independently of payer selection. |
+
+When `client_drops.client_capacity` is positive, the client exhausted
+its slots. Compare `client_peak` with `clients` in the report. Rerun at
+the same rate with more clients to distinguish client pressure from a
+growing queue inside Engine. Engine limits both concurrent HTTP mutations
+and outstanding journal admissions to 64 each. A burst above that can
+produce HTTP 429 responses. The benchmark never silently retries them.
+A dropped arrival or rejected request disqualifies that run.
 
 The [driver](../pool_benchmark.py) records the settings, release binary
 digest, validator version, counts, latencies and per-signer totals.
