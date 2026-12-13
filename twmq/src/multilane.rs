@@ -239,7 +239,9 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             local lane_pending_list = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':pending'
             local lane_active_hash = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':active'
 
-            local job_id = redis.call('RPOP', lane_pending_list)
+            -- New jobs and 'last' retries join on the right. Borrow from
+            -- the left, where timeout recovery and 'first' retries enter.
+            local job_id = redis.call('LPOP', lane_pending_list)
             if not job_id then
                 return nil
             end

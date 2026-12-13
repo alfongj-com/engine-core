@@ -682,3 +682,52 @@ async fn multilane_zero_second_lease_rejects_pop_without_removing_pending_jobs()
     );
     cleanup(&mut conn, &format!("twmq_multilane:{}", queue.queue_id())).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn repeated_first_and_last_retries_keep_their_position_with_competing_jobs() {
+    for (first, delay) in [(false, false), (true, false), (false, true), (true, true)] {
+        let q = queue().await;
+        let mut conn = q.redis.clone();
+        q.push_to_lane("lane", JobOptions::new(0).with_id("retry"))
+            .await
+            .unwrap();
+        let (_, mut job) = q.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        for n in 1..=8 {
+            q.push_to_lane("lane", JobOptions::new(n)).await.unwrap();
+            q.complete_job(
+                &job,
+                Err(JobError::Nack {
+                    error: crate::lease_tests::TestError,
+                    delay: delay.then(|| Duration::from_secs(600)),
+                    position: if first {
+                        RequeuePosition::First
+                    } else {
+                        RequeuePosition::Last
+                    },
+                }),
+            )
+            .await
+            .unwrap();
+            if delay {
+                // Make the delayed retry eligible on this poll.
+                let _: usize = conn
+                    .zadd(q.lane_delayed_zset_name("lane"), "retry", 0)
+                    .await
+                    .unwrap();
+                let _: usize = conn.zadd(q.lanes_zset_name(), "lane", 0).await.unwrap();
+            }
+            let mut pair = q.pop_batch_jobs(2).await.unwrap();
+            assert_eq!(pair.len(), 2);
+            let (_, next) = pair.remove(usize::from(!first));
+            let (_, other) = pair.pop().unwrap();
+            assert_eq!(next.id(), "retry");
+            assert_eq!(*other.data(), n);
+            q.complete_job(&other, Ok(n)).await.unwrap();
+            job = next;
+        }
+        q.complete_job(&job, Ok(0)).await.unwrap();
+        assert_eq!(q.count(JobStatus::Success, None).await.unwrap(), 9);
+        cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
+    }
+}

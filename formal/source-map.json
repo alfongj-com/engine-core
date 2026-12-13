@@ -714,7 +714,7 @@
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "87e6bfd59d56efb2218241994dc7710d4439a877e4355b7d56c4f06932c1631e",
+      "sha256": "7c927a492da98b644ea66af57d62178d7095b79b00399ec4dfdba501d4f2e369",
       "models": [
         "QueueLease",
         "SolanaProcessingLease"
@@ -722,14 +722,14 @@
     },
     {
       "path": "twmq/src/multilane_diagnostic_tests.rs",
-      "sha256": "fa1a36455db6c9b899a7a0bf96d7c567882aa38843615a86348361460c3a04b8",
+      "sha256": "45af6e318ef61060998bc51c887c20f715e534e89aa22708d028b498a2341a06",
       "models": [
         "QueueLease"
       ]
     },
     {
       "path": "twmq/src/multilane_lease_tests.rs",
-      "sha256": "3119a75e2af91fc1ee37d429e598ffe45b6d0e03152bdd1e9f098e37b6bd4af7",
+      "sha256": "5df0c17fa09ce903b4afd7652a1d48bbac1a7cb2e1c959e2b2082b6695363ed3",
       "models": [
         "QueueLease"
       ]
@@ -1659,6 +1659,20 @@
       "models": [
         "WorkerGeneration",
         "DisasterRecoveryProjection"
+      ]
+    },
+    {
+      "path": "twmq/tests/redis/prune.rs",
+      "sha256": "70b9b3cc8e038ca4f8371cb06581e030d125a62d907ad719dab791d83155e8f7",
+      "models": [
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "twmq/tests/redis/multilane_batch_pop.rs",
+      "sha256": "085001a38507e9a7b074e6f165785b2b2029907faff2725b341004614431fa94",
+      "models": [
+        "QueueLease"
       ]
     }
   ],

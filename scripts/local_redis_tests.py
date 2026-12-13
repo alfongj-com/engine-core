@@ -64,19 +64,22 @@ def main():
                         help="run ordinary tests, ignored Redis regressions, or both (default)")
     args = parser.parse_args()
     binary = shutil.which(os.environ.get("REDIS_SERVER_BIN", "redis-server"))
-    if not binary:
+    if args.suite != "workspace" and not binary:
         raise SystemExit("Install redis-server on PATH or set REDIS_SERVER_BIN")
     suites = [
         ("engine-core", "--lib", "recovery"),
         ("engine-executors", "--lib"),
-        ("twmq", "--lib"),
+        ("twmq", "--tests"),
         ("thirdweb-engine", "--lib"),
         ("thirdweb-engine", "--test", "api_safety"),
         ("thirdweb-engine", "--bin", "thirdweb-engine", "queue_rebuild::tests"),
     ]
 
     if args.suite in {"workspace", "all"}:
-        run(binary, [["cargo", "test", "--locked", "--workspace", "--", "--test-threads=1"]])
+        env = os.environ.copy()
+        env.pop("TEST_REDIS_URL", None)
+        subprocess.run(["cargo", "test", "--locked", "--workspace", "--", "--test-threads=1"],
+                       cwd=ROOT, env=env, check=True)
     if args.suite in {"redis", "all"}:
         commands = []
         for package, *options in suites:

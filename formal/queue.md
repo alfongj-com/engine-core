@@ -322,11 +322,23 @@ Existing regressions check [stale completion](../twmq/src/lease_tests.rs#L321),
 
 ```sh
 TEST_REDIS_URL=redis://127.0.0.1:6385/ \
-  cargo test --locked -p twmq --lib -- --include-ignored
+  cargo test --locked -p twmq --tests -- --include-ignored --test-threads=1
 ```
 
-On 2026-09-26, all 26 queue library tests passed against disposable Redis 7.4.2.
-The tests contact no public RPC and perform no blockchain transactions.
+[Batch-pop checks](../twmq/tests/redis/multilane_batch_pop.rs) verify
+FIFO within each lane, including ten consecutive rounds, and exact delivery
+across 100,000 lanes. A normal push appends on the right and a borrow
+removes from the left. This also makes the first and last retry positions
+consistent with a single queue. QueueLease omits order within an index.
+
+The [two-worker pruning tests](../twmq/tests/redis/prune.rs) coordinate
+an exact overlap. A worker holds a reused ID while a second worker
+finishes a different job, trimming the old success. Assertions cover
+the lease, retry counter, data and committed effects. Another run submits
+100 random IDs and checks the exact retained records, including errors,
+against the three remaining successes. Both cases run against Redis in CI.
+Use `python3 scripts/local_redis_tests.py --suite redis` for a private
+Redis child that is stopped automatically.
 
 ## Pruning cost
 

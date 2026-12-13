@@ -97,8 +97,8 @@ jobs:
         run: cargo test --locked -p thirdweb-engine --test api_safety -- --ignored
       - name: Offline queue reconstruction ownership and conflict regressions
         run: cargo test --locked -p thirdweb-engine --bin thirdweb-engine queue_rebuild::tests -- --ignored --test-threads=1
-      - name: Queue lease and acknowledgement race regressions
-        run: cargo test --locked -p twmq --lib -- --ignored
+      - name: Redis queue unit and integration tests
+        run: cargo test --locked -p twmq --tests -- --ignored --test-threads=1
       - name: Install pinned local EVM
         run: |
           python3 formal/download.py https://github.com/foundry-rs/foundry/releases/download/v1.8.1/foundry_v1.8.1_linux_amd64.tar.gz 37b45855232e57624d90113b049ca54f0c92055bb5c1997fcbdc3076c7b89c10 /tmp/foundry.tar.gz
