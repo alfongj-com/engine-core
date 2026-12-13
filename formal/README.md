@@ -19,6 +19,7 @@ HTTP and local chains.
 | Pool assignment | One ID retains its request and signer across races, growth, crashes and retirement | [PoolAssignment and Rust routing](pools.md#poolassignment) |
 | Pool network | Explicit EVM endpoints, chain-ID checks, policy retention, startup, signed recovery and archived retries | [PoolNetwork](pools.md#poolnetwork) |
 | Execution authority | Full journal decision matrix, replay ownership across signers, unsigned rejection, exact dispatch, terminal attribution and conflict halt | [PooledExecution and production Rust](pools.md) |
+| Chain scheduling | One contender per chain, safe overflow and slot reuse, conditional progress through the global queue | [JournalLanes](group-commit.md#journallanes) |
 | Database scheduling | Submitted closures retain capacity and file ownership until completion. Shutdown drains registered work. | [SqlDispatch](group-commit.md#sqldispatch) |
 | Journal groups | Serial staging, atomic range rollback, no early success, fresh health snapshots, durable contradictory terminal halt | [Model and crash cuts](group-commit.md) |
 | EVM dispatch | Bounded concurrent groups, ordered grants, owner changes and retention on failure | [EoaDispatch and layout proof](group-commit.md#eoadispatch) |

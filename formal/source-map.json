@@ -60,7 +60,8 @@
         "JournalPacking",
         "SqlDispatch",
         "CheckpointRace",
-        "PoolNetwork"
+        "PoolNetwork",
+        "JournalLanes"
       ]
     },
     {
@@ -730,7 +731,8 @@
       "models": [
         "DisasterRecovery",
         "JournalGroup",
-        "HealthSnapshot"
+        "HealthSnapshot",
+        "JournalLanes"
       ],
       "sha256": "0051715728a0e0dcc93b26ddeb5cad010188b7334c606e9144eea11a2837ec12"
     },
@@ -963,7 +965,8 @@
       "models": [
         "JournalGroup",
         "DisasterRecoveryProjection",
-        "JournalPacking"
+        "JournalPacking",
+        "JournalLanes"
       ]
     },
     {

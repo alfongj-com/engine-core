@@ -148,3 +148,32 @@ detached work, a reader outside the barrier and an owned operation finishing
 after caller loss. The model abstracts a single closure per operation. Thread
 scheduling, non-returning I/O, file-lock semantics and the production permit
 count are outside its bounds.
+
+## JournalLanes
+
+The [scheduler](../core/src/recovery/fairness.rs) lets a chain hold at most
+one place at the journal mutex, including the current owner. A flooded chain
+can accumulate local waiters. Once a peer reaches the global queue, a new
+turn from that chain must wait behind the peer. A turn can serve multiple
+callers. This limits turns, with no guarantee of equal transaction rates.
+
+[JournalLanes](tla/JournalLanes.tla) runs four reusable callers. Two share
+one EVM chain. A second EVM chain competes for one dedicated slot, scaled
+down from 32. The fourth caller uses an independent Solana lane. A live lane
+reference includes pending acquires. An overflow chain keeps sharing the
+fallback until all overflow references leave, even if a dedicated slot
+becomes idle in the meantime.
+
+The model checks that every caller stays accounted for, live slots cannot
+be evicted, one chain cannot split across lanes or have two contenders,
+and no EVM chain starts two turns while Solana waits in the global queue.
+A non-owner may withdraw, for example after a peer services its request.
+Completion of each call assumes FIFO primitives, weakly fair progress for
+each caller and eventual release by each owner. The witnesses reach a full
+backlog, idle-slot reuse, overflow waiters pinned despite a free slot, and
+two distinct EVM turns before Solana.
+
+The model abstracts scheduling between lookup and enqueue, reference
+counting, the unscoped health lane, the number of operations per turn and
+wall-clock time. Rust tests also exercise actual Tokio cancellation, task-local
+scope transfer, the 32-slot limit and separate unscoped health capacity.

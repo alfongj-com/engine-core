@@ -1630,5 +1630,77 @@
     "config": "StatusFanout_provider.cfg",
     "expected": "invariant:Position",
     "kind": "boundary"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_evict.cfg",
+    "expected": "invariant:Stable",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_promote.cfg",
+    "expected": "invariant:OneLane",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_parallel.cfg",
+    "expected": "invariant:OneTurn",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_early.cfg",
+    "expected": "invariant:OneTurn",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_jump.cfg",
+    "expected": "invariant:NoRepeat",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_leak.cfg",
+    "expected": "invariant:Accounted",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_stuck.cfg",
+    "expected": "liveness",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_backlog.cfg",
+    "expected": "invariant:NoBacklog",
+    "kind": "witness"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_pinned.cfg",
+    "expected": "invariant:NoPinnedWait",
+    "kind": "witness"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_reuse.cfg",
+    "expected": "invariant:NoReuse",
+    "kind": "witness"
+  },
+  {
+    "module": "JournalLanes",
+    "config": "JournalLanes_peers.cfg",
+    "expected": "invariant:NoPeers",
+    "kind": "witness"
   }
 ]
