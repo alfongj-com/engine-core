@@ -68,20 +68,27 @@ impl RecoveryJournal {
                 } else {
                     validate_attempt_identity_in_db(conn, &record, &evidence)?;
                 }
-                if record.state == AdmissionState::Terminal {
+                let phase = record.state.phase(record.replay_key.is_some());
+                let agrees = if phase == Phase::Settled {
                     let previous: String = conn
                         .prepare_cached("SELECT evidence FROM terminal_evidence WHERE id=? ORDER BY sequence LIMIT 1")?
                         .query_row([&id], |row| row.get(0))?;
                     let previous: Value = serde_json::from_str(&previous).map_err(|_| RecoveryError::Storage)?;
-                    if terminal_identity(&previous)? == normalized {
-                        return Ok(Change::Unchanged(true));
-                    }
-                    conn.prepare_cached("INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)")?
-                        .execute(params![id, encoded])?;
-                    return Ok(Change::Halt);
+                    terminal_identity(&previous)? == normalized
+                } else {
+                    false
+                };
+                let decision = phase.decide(Action::Settle { agrees });
+                match decision {
+                    Decision::Reuse => return Ok(Change::Unchanged(true)),
+                    Decision::Write(Phase::Settled) | Decision::Halt => {}
+                    _ => return Err(RecoveryError::RecoveryRequired("unauthorized terminal witness")),
                 }
                 conn.prepare_cached("INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)")?
                     .execute(params![id, encoded])?;
+                if decision == Decision::Halt {
+                    return Ok(Change::Halt);
+                }
                 conn.prepare_cached("UPDATE admissions SET state='terminal' WHERE id=?")?
                     .execute([id])?;
                 Ok(Change::Changed(true))

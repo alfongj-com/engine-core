@@ -87,42 +87,52 @@ where
     }
 
     let fields = FeeFields::deserialize(deserializer)?;
-    let dynamic_fees =
-        fields.max_fee_per_gas.is_some() || fields.max_priority_fee_per_gas.is_some();
-    if fields.gas_price.is_some() && (dynamic_fees || fields.authorization_list.is_some()) {
-        return Err(D::Error::custom(
-            "gasPrice cannot be combined with EIP-1559 fees or authorizationList",
-        ));
-    }
-    if let (Some(max_fee), Some(priority_fee)) =
-        (fields.max_fee_per_gas, fields.max_priority_fee_per_gas)
-    {
-        if priority_fee > max_fee {
-            return Err(D::Error::custom(
-                "maxPriorityFeePerGas must not exceed maxFeePerGas",
-            ));
+    TransactionTypeData::from_fields(
+        fields.gas_price,
+        fields.max_fee_per_gas,
+        fields.max_priority_fee_per_gas,
+        fields.authorization_list,
+    )
+    .map_err(D::Error::custom)
+}
+
+impl TransactionTypeData {
+    /// Keep the ordinary and pooled routes on the same fee semantics. Only
+    /// the former accepts a caller-provided authorization list.
+    pub fn from_fields(
+        gas_price: Option<u128>,
+        max_fee_per_gas: Option<u128>,
+        max_priority_fee_per_gas: Option<u128>,
+        authorization_list: Option<Vec<SignedAuthorization>>,
+    ) -> Result<Option<Self>, &'static str> {
+        let dynamic = max_fee_per_gas.is_some() || max_priority_fee_per_gas.is_some();
+        if gas_price.is_some() && (dynamic || authorization_list.is_some()) {
+            return Err("gasPrice cannot be combined with EIP-1559 fees or authorizationList");
         }
-    }
-    if let Some(authorizations) = fields.authorization_list {
-        if authorizations.is_empty() {
-            return Err(D::Error::custom("authorizationList must not be empty"));
+        if let (Some(max), Some(priority)) = (max_fee_per_gas, max_priority_fee_per_gas)
+            && priority > max
+        {
+            return Err("maxPriorityFeePerGas must not exceed maxFeePerGas");
         }
-        Ok(Some(TransactionTypeData::Eip7702(Transaction7702Data {
-            authorization_list: Some(authorizations),
-            max_fee_per_gas: fields.max_fee_per_gas,
-            max_priority_fee_per_gas: fields.max_priority_fee_per_gas,
-        })))
-    } else if let Some(gas_price) = fields.gas_price {
-        Ok(Some(TransactionTypeData::Legacy(TransactionLegacyData {
-            gas_price: Some(gas_price),
-        })))
-    } else if dynamic_fees {
-        Ok(Some(TransactionTypeData::Eip1559(Transaction1559Data {
-            max_fee_per_gas: fields.max_fee_per_gas,
-            max_priority_fee_per_gas: fields.max_priority_fee_per_gas,
-        })))
-    } else {
-        Ok(None)
+        if let Some(authorizations) = authorization_list {
+            if authorizations.is_empty() {
+                return Err("authorizationList must not be empty");
+            }
+            Ok(Some(Self::Eip7702(Transaction7702Data {
+                authorization_list: Some(authorizations),
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            })))
+        } else if gas_price.is_some() {
+            Ok(Some(Self::Legacy(TransactionLegacyData { gas_price })))
+        } else if dynamic {
+            Ok(Some(Self::Eip1559(Transaction1559Data {
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            })))
+        } else {
+            Ok(None)
+        }
     }
 }
 

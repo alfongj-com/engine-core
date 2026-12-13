@@ -1089,3 +1089,46 @@ async fn publish_checks_the_actual_primary_run_before_writing_or_accepting_a_ret
     drop(j);
     f.cleanup(&[]).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn pending_probes_share_the_same_full_fence_as_a_mutation_owner() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let slots = j
+        .health_slots
+        .clone()
+        .acquire_many_owned(MAX_CONCURRENT_HEALTH_CHECKS as u32)
+        .await
+        .unwrap();
+    let mut probe = Box::pin(j.ensure_healthy());
+    poll_pending_once(probe.as_mut()).await;
+    // The probe cannot register a health owner. A mutation must make the
+    // observation for it. A subscriber arriving later gets its own check.
+    admit(&j, "eoa", "earlier", request("earlier")).await;
+    tokio::time::timeout(Duration::from_secs(1), probe)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut late = Box::pin(j.ensure_healthy());
+    poll_pending_once(late.as_mut()).await;
+    let current = j.db(|db| control(db)).await.unwrap();
+    let _: () = j.redis.clone().del(current.key()).await.unwrap();
+    let payload = request("later");
+    let fingerprint = admission_fingerprint("eoa", &payload).unwrap();
+    let failed = j
+        .reserve_admission("eoa", "later", &fingerprint, payload)
+        .await;
+    assert!(matches!(failed, Err(RecoveryError::RecoveryRequired(_))));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), late)
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(j.admission("eoa", "later").await.unwrap().is_none());
+    drop(slots);
+    drop(j);
+    f.cleanup(&[]).await;
+}

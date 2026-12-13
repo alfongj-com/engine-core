@@ -22,6 +22,8 @@ pub mod fairness;
 pub use broadcast::Broadcast;
 mod group;
 mod health;
+mod policy;
+use policy::{Action, Decision, Phase};
 mod terminal;
 use group::{Change, Group};
 pub mod metrics;
@@ -40,22 +42,23 @@ mod maintenance;
 pub use maintenance::CompactionResult;
 #[path = "recovery/inventory.rs"]
 mod inventory;
-pub use inventory::RebuildRecord;
+pub use inventory::{ExecutionSnapshot, RebuildRecord};
 #[path = "recovery/operations.rs"]
 mod operations;
 #[path = "recovery/preparation_failure.rs"]
 mod preparation_failure;
+pub use preparation_failure::is_preparation_failure;
 #[path = "recovery/projection.rs"]
 mod projection;
 #[path = "recovery/solana_projection.rs"]
 mod solana_projection;
-pub use solana_projection::{
-    MAX_SOLANA_RECOVERY_BROADCASTS, RetainedSolanaAttempt, SolanaRecoveryBroadcast,
-};
+pub use policy::{MAX_SOLANA_RECOVERY_BROADCASTS, SolanaRecoveryBroadcast};
+pub use solana_projection::RetainedSolanaAttempt;
 // Additive physical indexes: no journal-schema/token or evidence changes.
 const HISTORY_INDEX_SQL: &str = "
     CREATE INDEX IF NOT EXISTS terminal_evidence_id_sequence ON terminal_evidence(id,sequence);
     CREATE INDEX IF NOT EXISTS attempts_id_sequence ON attempts(id,sequence);
+    CREATE INDEX IF NOT EXISTS live_admission_ids ON admissions(id) WHERE state='admitted';
 ";
 const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 // Admission waits are bounded; reconciliation and existing broadcasts do not
@@ -114,6 +117,17 @@ pub enum AdmissionState {
     Quarantined,
 }
 impl AdmissionState {
+    fn phase(self, bound: bool) -> Phase {
+        match (self, bound) {
+            (Self::Admitted, false) => Phase::Ready,
+            (Self::Admitted, true) => Phase::Bound,
+            (Self::Terminal, false) => Phase::Rejected,
+            (Self::Terminal, true) => Phase::Settled,
+            (Self::Quarantined, false) => Phase::Cancelled,
+            (Self::Quarantined, true) => Phase::Quarantined,
+        }
+    }
+
     fn parse(s: &str) -> Result<Self> {
         match s {
             "admitted" => Ok(Self::Admitted),
@@ -225,6 +239,7 @@ pub struct RecoveryJournal {
     admissions: Group<AdmissionReservation>,
     broadcasts: Group<()>,
     terminals: Group<bool>,
+    failures: Group<Option<Value>>,
     preflights: Group<()>,
     admission_slots: Arc<Semaphore>,
     health_slots: Arc<Semaphore>,
@@ -616,7 +631,7 @@ fn connection(path: &Path, readonly: bool) -> Result<Connection> {
     }
     Ok(conn)
 }
-/// One crash-atomic DDL transaction; an error rolls back both indexes.
+/// One crash-atomic DDL transaction; an error rolls back all indexes.
 /// Only explicit initialization and healthy owned startup may invoke this.
 fn ensure_history_indexes(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -892,6 +907,7 @@ impl RecoveryJournal {
             admissions: Group::new("admission"),
             broadcasts: Group::new("broadcast"),
             terminals: Group::new("terminal"),
+            failures: Group::new("preparation_failure"),
             preflights: Group::new("replay_validation"),
             admission_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_ADMISSIONS)),
             health_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_HEALTH_CHECKS)),
@@ -1046,7 +1062,7 @@ impl RecoveryJournal {
             .await;
         RecoveryError::RecoveryRequired(reason)
     }
-    async fn healthy_locked(&self) -> Result<Control> {
+    async fn read_health(&self) -> Result<Control> {
         if self.failed.load(Ordering::SeqCst) {
             return Err(RecoveryError::RecoveryRequired(
                 "process safety gate is latched",
@@ -1204,17 +1220,20 @@ impl RecoveryJournal {
         self.run_owned(move |journal| async move {
             let _permit = _permit;
             journal.admissions.submit(&journal, 1, encoded.len(), move |conn| {
-                if let Some(old) = lookup(conn, &id)? {
-                    if old.kind != kind || old.fingerprint != fingerprint {
-                        return Err(RecoveryError::Conflict);
+                let old = lookup(conn, &id)?;
+                if old.as_ref().is_some_and(|r| r.kind != kind || r.fingerprint != fingerprint) {
+                    return Err(RecoveryError::Conflict);
+                }
+                let phase = old.as_ref().map_or(Phase::Missing, |r| r.state.phase(r.replay_key.is_some()));
+                match (phase.decide(Action::Reserve), old) {
+                    (Decision::Write(Phase::Ready), None) => {}
+                    (Decision::Reuse, Some(record)) => {
+                        return Ok(Change::Unchanged(AdmissionReservation {
+                            payload: record.payload,
+                            terminal: record.state == AdmissionState::Terminal,
+                        }));
                     }
-                    if old.state == AdmissionState::Quarantined {
-                        return Err(RecoveryError::RecoveryRequired("transaction is quarantined"));
-                    }
-                    return Ok(Change::Unchanged(AdmissionReservation {
-                        payload: old.payload,
-                        terminal: old.state == AdmissionState::Terminal,
-                    }));
+                    _ => return Err(RecoveryError::RecoveryRequired("transaction is quarantined")),
                 }
                 conn.prepare_cached(
                     "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES(?,?,?,?,'admitted')",
@@ -1361,15 +1380,13 @@ impl RecoveryJournal {
                     {
                         return Err(RecoveryError::Conflict);
                     }
-                    if record.state != AdmissionState::Quarantined || record.replay_key.is_some() {
-                        return Ok(false);
-                    }
+                    let phase = record.state.phase(record.replay_key.is_some());
                     let attempted: bool = conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?)",
                         [id],
                         |row| row.get(0),
                     )?;
-                    Ok(!attempted)
+                    Ok(phase.decide(Action::Cancel { attempted }) == Decision::Reuse)
                 })
                 .await
         })
@@ -1399,14 +1416,11 @@ impl RecoveryJournal {
                     let attempted: bool = tx
                         .prepare_cached("SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?)")?
                         .query_row([&id], |row| row.get(0))?;
-                    if record.state == AdmissionState::Terminal
-                        || record.replay_key.is_some()
-                        || attempted
-                    {
-                        return Ok((false, None));
-                    }
-                    if record.state == AdmissionState::Quarantined {
-                        return Ok((true, None));
+                    let phase = record.state.phase(record.replay_key.is_some());
+                    match phase.decide(Action::Cancel { attempted }) {
+                        Decision::Reuse => return Ok((true, None)),
+                        Decision::Write(Phase::Cancelled) => {}
+                        _ => return Ok((false, None)),
                     }
                     tx.prepare_cached("UPDATE admissions SET state='quarantined' WHERE id=?")?
                         .execute([&id])?;

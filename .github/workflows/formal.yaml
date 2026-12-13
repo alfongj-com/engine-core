@@ -30,7 +30,7 @@ jobs:
           name: protocol-model-results
           path: formal/results/
           if-no-files-found: error
-  rust-fees:
+  rust-proofs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -39,13 +39,13 @@ jobs:
         run: |
           cargo install --locked kani-verifier --version 0.68.0
           cargo kani setup
-      - name: Independent arithmetic reference examples
-        run: cargo test --locked --manifest-path formal/fees/Cargo.toml
-      - name: Prove production arithmetic and reject source mutations
-        run: python3 formal/fees/check.py --timeout 600 --jobs 2
+      - name: Independent reference examples and state table
+        run: cargo test --locked --manifest-path formal/rust/Cargo.toml
+      - name: Prove production policy and arithmetic and reject mutations
+        run: python3 formal/rust/check.py --timeout 600 --jobs 2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: rust-fee-proof-results
-          path: formal/fees/results/
+          name: rust-proof-results
+          path: formal/rust/results/
           if-no-files-found: error

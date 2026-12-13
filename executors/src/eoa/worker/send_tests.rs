@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     eoa::{EoaTransactionRequest, store::EoaHealth},
-    metrics::EoaMetrics,
+    metrics::{EoaMetrics, current_timestamp_ms},
     webhook::{WebhookDestinationPolicy, WebhookJobHandler, WebhookRetryConfig},
 };
 use alloy::{

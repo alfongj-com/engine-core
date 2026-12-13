@@ -239,7 +239,7 @@ async fn mixed_refusals_publish_only_eligible_failures_and_keep_global_halts_fat
     assert!(
         fixture
             .worker
-            .clean_prepration_results(vec![(&unknown, Err(failure()))], true)
+            .clean_preparation_results(vec![(&unknown, Err(failure()))], true)
             .await
             .is_err(),
         "preparation cleanup must propagate global authority errors"

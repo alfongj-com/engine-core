@@ -35,6 +35,7 @@ solana-message = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-signature = { workspace = true }
 solana-signer = { workspace = true }
+solana-system-interface = { workspace = true }
 solana-transaction = { workspace = true }
 aide = { workspace = true, features = [
     "axum",

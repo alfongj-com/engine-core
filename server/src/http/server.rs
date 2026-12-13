@@ -74,6 +74,10 @@ impl EngineServer {
             .allow_credentials(false);
 
         let v1_router = OpenApiRouter::new()
+            .routes(routes!(crate::http::routes::pools::list_pools))
+            .routes(routes!(crate::http::routes::pools::submit_evm))
+            .routes(routes!(crate::http::routes::pools::submit_solana))
+            .routes(routes!(crate::http::routes::pools::pool_status))
             .routes(routes!(crate::http::routes::contract_write::write_contract,))
             .routes(routes!(
                 crate::http::routes::contract_encode::encode_contract

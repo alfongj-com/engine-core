@@ -181,6 +181,53 @@ impl FromRequestParts<EngineServerState> for SigningCredentialsExtractor {
     }
 }
 
+/// Pool routes accept only the operator token. Do not consult a default
+/// signing key or allow a client-supplied backend, signer or RPC credential.
+pub struct PoolAuth;
+
+impl<S: Send + Sync> FromRequestParts<S> for PoolAuth {
+    type Rejection = ApiEngineError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Self::verify(
+            parts,
+            &std::env::var("ENGINE_SIGNING_TOKEN").unwrap_or_default(),
+        )
+    }
+}
+
+impl PoolAuth {
+    fn verify(parts: &Parts, configured: &str) -> Result<Self, ApiEngineError> {
+        reject_ambiguous_signer_headers(parts)?;
+        let mut tokens = parts.headers.get_all("x-engine-signing-token").iter();
+        let token = tokens
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        verify_environment_token(configured, token)?;
+        if tokens.next().is_some()
+            || [
+                HEADER_THIRDWEB_SECRET_KEY,
+                HEADER_THIRDWEB_CLIENT_ID,
+                HEADER_THIRDWEB_SERVICE_KEY,
+                HEADER_ENGINE_ACCESS_TOKEN,
+                HEADER_ECOSYSTEM_ID,
+                HEADER_ECOSYSTEM_PARTNER_ID,
+            ]
+            .iter()
+            .any(|header| parts.headers.contains_key(*header))
+        {
+            return Err(EngineError::ValidationError {
+                message:
+                    "Pool requests require exactly one signing token and no provider credentials"
+                        .into(),
+            }
+            .into());
+        }
+        Ok(Self)
+    }
+}
+
 /// The Solana API intentionally does not reuse EVM key selection.
 #[derive(OperationIo)]
 pub struct SolanaSigningCredentialsExtractor(pub SigningCredential);
@@ -485,6 +532,36 @@ fn verify_operator_token(
 
 #[cfg(test)]
 mod environment_auth_tests {
+    #[test]
+    fn pool_auth_requires_one_real_token_and_rejects_mixed_backends() {
+        let token = "local-test-token-with-at-least-32-bytes";
+        let header = "x-engine-signing-token";
+        for extra in [
+            None,
+            Some(header),
+            Some("x-engine-access-token"),
+            Some("x-thirdweb-secret-key"),
+            Some("x-wallet-access-token"),
+            Some("x-aws-kms-arn"),
+            Some("x-thirdweb-service-key"),
+        ] {
+            let mut request = axum::http::Request::builder().header(header, token);
+            if let Some(name) = extra {
+                request = request.header(name, token);
+            }
+            let (parts, _) = request.body(()).unwrap().into_parts();
+            assert_eq!(
+                super::PoolAuth::verify(&parts, token).is_ok(),
+                extra.is_none()
+            );
+            assert!(super::PoolAuth::verify(&parts, "").is_err());
+            assert!(
+                super::PoolAuth::verify(&parts, "a-different-token-with-at-least-32-bytes")
+                    .is_err()
+            );
+        }
+    }
+
     use super::verify_environment_token;
     #[test]
     fn environment_signing_requires_a_configured_matching_token() {

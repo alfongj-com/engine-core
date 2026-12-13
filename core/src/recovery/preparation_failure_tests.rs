@@ -89,11 +89,16 @@ async fn unsigned_preparation_failure_survives_restart_and_excludes_rebuild_and_
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn preparation_failure_and_broadcast_have_one_durable_winner() {
-    for failure_first in [true, false] {
+    for (kind, failure_first) in [
+        ("eoa", true),
+        ("eoa", false),
+        ("solana", true),
+        ("solana", false),
+    ] {
         let fixture = Fixture::fresh();
         fixture.initialize().await;
         let journal = fixture.open().await;
-        admit(&journal, "eoa", "race", request("race")).await;
+        admit(&journal, kind, "race", request("race")).await;
         let checkpoint = RecoveryJournal::status(&fixture.path).unwrap().checkpoint;
         let (entered, entering) = tokio::sync::oneshot::channel();
         let (resume, resuming) = tokio::sync::oneshot::channel();
@@ -101,12 +106,17 @@ async fn preparation_failure_and_broadcast_have_one_durable_winner() {
         let operation = |journal: Arc<RecoveryJournal>, reject| async move {
             if reject {
                 journal
-                    .record_eoa_preparation_failure("race", &request("race"), failure())
+                    .preparation_failure(kind, "race", &request("race"), Some(failure()))
                     .await
                     .map(|proof| proof.is_some())
             } else {
+                let key = if kind == "eoa" {
+                    REPLAY
+                } else {
+                    "solana:devnet:original"
+                };
                 journal
-                    .before_broadcast("eoa", "race", REPLAY, json!({"wire":"authorized original"}))
+                    .before_broadcast(kind, "race", key, json!({"wire":"authorized original"}))
                     .await
                     .map(|()| false)
             }
@@ -136,7 +146,7 @@ async fn preparation_failure_and_broadcast_have_one_durable_winner() {
         }
         drop(journal);
         let journal = fixture.open().await;
-        let record = journal.admission("eoa", "race").await.unwrap().unwrap();
+        let record = journal.admission(kind, "race").await.unwrap().unwrap();
         assert_eq!(
             record.state,
             if failure_first {
@@ -148,12 +158,57 @@ async fn preparation_failure_and_broadcast_have_one_durable_winner() {
         assert_eq!(record.replay_key.is_some(), !failure_first);
         assert_eq!(
             journal
-                .eoa_preparation_failure("race", &request("race"))
+                .preparation_failure(kind, "race", &request("race"), None)
                 .await
                 .unwrap()
                 .is_some(),
             failure_first
         );
+        if kind == "solana" && failure_first {
+            assert!(journal.rebuild_page(None).await.unwrap().is_empty());
+            assert!(
+                journal
+                    .prepare_solana_restore("race", &request("race"))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                journal
+                    .record_solana_preparation_failure(
+                        "race",
+                        &request("race"),
+                        json!({"new":true})
+                    )
+                    .await
+                    .unwrap(),
+                Some(failure()),
+            );
+            assert!(matches!(
+                journal
+                    .eoa_preparation_failure("race", &request("race"))
+                    .await,
+                Err(RecoveryError::Conflict)
+            ));
+            assert!(matches!(
+                journal
+                    .solana_preparation_failure("race", &request("changed"))
+                    .await,
+                Err(RecoveryError::Conflict)
+            ));
+            assert!(
+                admit(&journal, kind, "race", request("race"))
+                    .await
+                    .terminal
+            );
+            let proof = journal
+                .terminal_evidence(kind, "race")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(is_preparation_failure(kind, &proof));
+            assert!(!is_preparation_failure("eoa", &proof));
+        }
         let status = RecoveryJournal::status(&fixture.path).unwrap();
         assert_eq!(status.checkpoint, checkpoint + 1);
         assert_eq!(status.attempts, u64::from(!failure_first));

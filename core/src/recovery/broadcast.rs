@@ -60,7 +60,12 @@ fn check_binding(
     if record.kind != kind || record.replay_key.as_ref().is_some_and(|old| old != key) {
         return Err(RecoveryError::Conflict);
     }
-    if record.state != AdmissionState::Admitted {
+    if record
+        .state
+        .phase(record.replay_key.is_some())
+        .decide(Action::Prepare)
+        != Decision::Reuse
+    {
         return Err(RecoveryError::RecoveryRequired(
             "transaction is terminal or quarantined",
         ));
@@ -136,19 +141,20 @@ impl Broadcast {
             .prepare_cached("SELECT replay_key,payload FROM attempts WHERE id=? AND digest=?")?
             .query_row(params![id, digest], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
-        if let Some((stored_key, stored_payload)) = existing {
-            if stored_key != key
-                || stored_payload != encoded
-                || record.replay_key.as_deref() != Some(key.as_str())
-            {
-                return Err(RecoveryError::Storage);
-            }
-            return Ok(false);
+        if let Some((stored_key, stored_payload)) = &existing
+            && (stored_key != &key || stored_payload != &encoded || record.replay_key.is_none())
+        {
+            return Err(RecoveryError::Storage);
         }
-        // A Solana replay binding is one immutable signature AND one wire.
-        // Only EVM families may retain distinct replacements under a binding.
-        if kind == "solana" && record.replay_key.is_some() {
-            return Err(RecoveryError::Conflict);
+        let phase = record.state.phase(record.replay_key.is_some());
+        match phase.decide(Action::Authorize {
+            known: existing.is_some(),
+            // Only EVM families may replace a wire within one replay key.
+            replaceable: kind != "solana",
+        }) {
+            Decision::Reuse => return Ok(false),
+            Decision::Write(Phase::Bound) => {}
+            _ => return Err(RecoveryError::Conflict),
         }
         conn.prepare_cached("UPDATE admissions SET replay_key=? WHERE id=?")?
             .execute(params![key, id])?;

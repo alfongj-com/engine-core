@@ -21,13 +21,12 @@ mod shutdown;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config = config::get_config();
-    let subscriber = tracing_subscriber::registry()
-        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            // Default to info level if RUST_LOG environment variable is not set
-            // Note: engine_executors::webhook=warn overrides the general engine_executors=debug
-            "thirdweb_engine=debug,tower_http=debug,axum=debug,twmq=info,engine_executors=debug,engine_executors::webhook=warn,thirdweb_core=debug"
-                .into()
-        }));
+    let subscriber = tracing_subscriber::registry().with(
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+            // Keep startup and shutdown visible. Per-request diagnostics are opt-in.
+            "warn,thirdweb_engine=info,thirdweb_engine::http=warn".into()
+        }),
+    );
 
     match config.server.log_format {
         config::LogFormat::Json => subscriber
@@ -108,6 +107,18 @@ async fn main() -> anyhow::Result<()> {
         config.queue.execution_namespace.clone(),
     )
     .await?;
+    let pools = match std::env::var_os("ENGINE_SIGNER_POOLS_FILE") {
+        Some(path) => {
+            anyhow::ensure!(
+                std::env::var("ENGINE_SIGNING_TOKEN").is_ok_and(|token| token.len() >= 32),
+                "ENGINE_SIGNING_TOKEN must contain at least 32 bytes when pools are configured"
+            );
+            engine_core::pools::SignerPools::read(std::path::Path::new(&path))?
+        }
+        None => engine_core::pools::SignerPools::default(),
+    };
+    recovery.check_pool_assignments(&pools).await?;
+    engine_core::pools::install(pools)?;
     engine_core::recovery::install(recovery.clone())?;
     if std::env::var_os("ENGINE_PRIVATE_KEY").is_some() {
         anyhow::ensure!(

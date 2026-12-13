@@ -50,6 +50,7 @@ impl SigningCredential {
                 .map_err(|_| EngineError::ValidationError {
                     message: "Invalid local EVM signing key".into(),
                 }),
+            Self::EvmPool { pool, address } => crate::pools::configured()?.evm(pool, address),
             Self::Environment { address } => {
                 let signer = environment_signer()?;
                 validate_signer_address(signer.address(), *address)?;
@@ -71,6 +72,9 @@ impl SigningCredential {
 
     pub fn solana_keypair(&self) -> Result<solana_keypair::Keypair, EngineError> {
         use solana_signer::Signer;
+        if let Self::SolanaPool { pool, public_key } = self {
+            return crate::pools::configured()?.solana(pool, public_key);
+        }
         let Self::SolanaEnvironment { public_key } = self else {
             return Err(EngineError::ValidationError {
                 message: "A configured Solana signer is required".into(),
@@ -96,6 +100,15 @@ impl SigningCredential {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum SigningCredential {
+    /// Pool references are public. They never carry a key, token, index or path.
+    EvmPool {
+        pool: String,
+        address: Address,
+    },
+    SolanaPool {
+        pool: String,
+        public_key: solana_pubkey::Pubkey,
+    },
     /// Public identity of ENGINE_SOLANA_KEYPAIR_FILE, resolved by each worker.
     SolanaEnvironment {
         public_key: solana_pubkey::Pubkey,
@@ -258,6 +271,16 @@ pub fn validate_signer_address(actual: Address, requested: Address) -> Result<()
 impl std::fmt::Debug for SigningCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::EvmPool { pool, address } => f
+                .debug_struct("EvmPool")
+                .field("pool", pool)
+                .field("address", address)
+                .finish(),
+            Self::SolanaPool { pool, public_key } => f
+                .debug_struct("SolanaPool")
+                .field("pool", pool)
+                .field("public_key", public_key)
+                .finish(),
             Self::SolanaEnvironment { public_key } => f
                 .debug_struct("SolanaEnvironment")
                 .field("public_key", public_key)

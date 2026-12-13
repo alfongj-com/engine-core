@@ -243,9 +243,11 @@ impl AccountSigner for EoaSigner {
         credentials: &SigningCredential,
     ) -> Result<String, EngineError> {
         match credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign EVM payloads".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign EVM payloads".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -295,6 +297,9 @@ impl AccountSigner for EoaSigner {
                 })?;
                 Ok(signature.to_string())
             }
+            SigningCredential::EvmPool { .. } => Err(EngineError::ValidationError {
+                message: "Pool signers are restricted to EOA transactions".into(),
+            }),
             SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
                 let signer = credentials.local_signer()?;
                 crate::credentials::validate_signer_address(
@@ -328,9 +333,11 @@ impl AccountSigner for EoaSigner {
         credentials: &SigningCredential,
     ) -> Result<String, EngineError> {
         match &credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign EVM payloads".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign EVM payloads".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -363,6 +370,9 @@ impl AccountSigner for EoaSigner {
                     })?;
                 Ok(signature.to_string())
             }
+            SigningCredential::EvmPool { .. } => Err(EngineError::ValidationError {
+                message: "Pool signers are restricted to EOA transactions".into(),
+            }),
             SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
                 let signer = credentials.local_signer()?;
                 crate::credentials::validate_signer_address(
@@ -390,9 +400,11 @@ impl AccountSigner for EoaSigner {
         credentials: &SigningCredential,
     ) -> Result<String, EngineError> {
         match credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign EVM payloads".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign EVM payloads".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -425,7 +437,9 @@ impl AccountSigner for EoaSigner {
                     })?;
                 Ok(signature.to_string())
             }
-            SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
+            SigningCredential::EvmPool { .. }
+            | SigningCredential::PrivateKey(_)
+            | SigningCredential::Environment { .. } => {
                 let signer = credentials.local_signer()?;
                 crate::credentials::validate_signer_address(
                     Signer::address(&signer),
@@ -461,9 +475,11 @@ impl AccountSigner for EoaSigner {
             nonce,
         };
         match credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign EVM payloads".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign EVM payloads".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -495,6 +511,9 @@ impl AccountSigner for EoaSigner {
 
                 Ok(authorization.into_signed(signature))
             }
+            SigningCredential::EvmPool { .. } => Err(EngineError::ValidationError {
+                message: "Pool signers are restricted to EOA transactions".into(),
+            }),
             SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
                 let signer = credentials.local_signer()?;
                 crate::credentials::validate_signer_address(

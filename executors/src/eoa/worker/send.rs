@@ -1,3 +1,4 @@
+use super::fee_reads::FeeReads;
 use alloy::providers::Provider;
 use engine_core::{chain::Chain, error::AlloyRpcErrorToEngineError};
 use futures::StreamExt;
@@ -14,7 +15,7 @@ use crate::{
             },
         },
     },
-    metrics::{ExecutorOperation, calculate_duration_seconds, current_timestamp_ms, measure_eoa},
+    metrics::{ExecutorOperation, measure_eoa},
 };
 
 // Bound a worker cycle independently from the larger mempool window. A slow
@@ -155,22 +156,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
     // ========== SEND FLOW ==========
     #[tracing::instrument(skip_all, fields(worker_id = self.store.worker_id))]
     pub async fn send_flow(&self) -> Result<u32, EoaExecutorWorkerError> {
-        let start_time = current_timestamp_ms();
-
         // 1. Get EOA health (initializes if needed) and check if we should update balance
         let mut health = self.get_eoa_health().await?;
         let now = EoaExecutorStore::now();
 
-        tracing::info!(
-            duration_seconds = calculate_duration_seconds(start_time, current_timestamp_ms()),
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = %self.store.worker_id,
-            "JOB_LIFECYCLE - send_flow: Got EOA health"
-        );
-
         // Update balance if it's stale
-        // TODO: refactor this, very ugly
         if health.balance <= health.balance_threshold {
             if should_refresh_low_balance(now, health.balance_fetched_at) {
                 let balance = self
@@ -203,77 +193,20 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
         }
 
-        tracing::info!(
-            duration_seconds = calculate_duration_seconds(start_time, current_timestamp_ms()),
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = %self.store.worker_id,
-            "JOB_LIFECYCLE - send_flow: Completed balance check"
-        );
-
-        let mut total_sent = 0;
-
-        // 2. Process recycled nonces first
-        let recycled_start = current_timestamp_ms();
-        let (recycled_sent, recycled_empty) = self.process_recycled_nonces_with_status().await?;
-        total_sent += recycled_sent;
-
-        tracing::info!(
-            duration_seconds = calculate_duration_seconds(recycled_start, current_timestamp_ms()),
-            total_duration_seconds = calculate_duration_seconds(start_time, current_timestamp_ms()),
-            transactions_sent = total_sent,
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = %self.store.worker_id,
-            "JOB_LIFECYCLE - send_flow: Completed processing recycled nonces"
-        );
+        let (mut total_sent, recycled_empty) = self.process_recycled_nonces_with_status().await?;
 
         // 3. Only proceed to new nonces if we successfully used all recycled nonces
-        let clean_start = current_timestamp_ms();
         let remaining_recycled = if recycled_empty {
             0
         } else {
             self.store.clean_and_get_recycled_nonces().await?.len()
         };
 
-        tracing::info!(
-            duration_seconds = calculate_duration_seconds(clean_start, current_timestamp_ms()),
-            remaining_recycled = remaining_recycled,
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = %self.store.worker_id,
-            "JOB_LIFECYCLE - send_flow: Cleaned and got recycled nonces"
-        );
-
         if remaining_recycled == 0 {
-            let budget_start = current_timestamp_ms();
             let inflight_budget = self.store.get_inflight_budget(self.max_inflight).await?;
 
-            tracing::info!(
-                duration_seconds = calculate_duration_seconds(budget_start, current_timestamp_ms()),
-                total_duration_seconds = calculate_duration_seconds(start_time, current_timestamp_ms()),
-                inflight_budget = inflight_budget,
-                eoa = ?self.eoa,
-                chain_id = self.chain_id,
-                worker_id = %self.store.worker_id,
-                "JOB_LIFECYCLE - send_flow: Got inflight budget"
-            );
-
             if inflight_budget > 0 {
-                let new_tx_start = current_timestamp_ms();
                 total_sent += self.process_new_transactions(inflight_budget).await?;
-
-                tracing::info!(
-                    duration_seconds = calculate_duration_seconds(new_tx_start, current_timestamp_ms()),
-                    total_duration_seconds = calculate_duration_seconds(start_time, current_timestamp_ms()),
-                    transactions_sent = total_sent,
-                    eoa = ?self.eoa,
-                    chain_id = self.chain_id,
-                    worker_id = %self.store.worker_id,
-                    "JOB_LIFECYCLE - send_flow: Completed processing new transactions"
-                );
-            } else {
-                tracing::warn!("No inflight budget, not sending new transactions");
             }
         } else {
             tracing::warn!(
@@ -281,15 +214,6 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 remaining_recycled
             );
         }
-
-        tracing::info!(
-            total_sent = total_sent,
-            total_duration_seconds = calculate_duration_seconds(start_time, current_timestamp_ms()),
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = %self.store.worker_id,
-            "JOB_LIFECYCLE - send_flow: Completed send flow"
-        );
 
         Ok(total_sent)
     }
@@ -321,43 +245,12 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 .peek_pending_transactions(recycled_nonces.len() as u64)
                 .await?;
 
-            // Pair recycled nonces with pending transactions
-            let mut build_tasks = Vec::new();
-
-            for (i, nonce) in recycled_nonces.iter().enumerate() {
-                if let Some(p_tx) = pending_txs.get(i) {
-                    build_tasks
-                        .push(self.build_and_sign_single_transaction_with_retries(p_tx, *nonce));
-                } else {
-                    // No more pending transactions for this recycled nonce
-                    is_pending_empty = true;
-                    break;
-                }
-            }
-
-            if build_tasks.is_empty() {
+            is_pending_empty = pending_txs.len() < recycled_nonces.len();
+            if pending_txs.is_empty() {
                 break;
             }
-
-            // Build and sign all transactions in parallel
-            let prepared_results = futures::stream::iter(build_tasks)
-                .buffered(PREPARATION_CONCURRENCY)
-                .collect::<Vec<_>>()
-                .await;
-            let retryable_failure = prepared_results.iter().any(|result| {
-                result
-                    .as_ref()
-                    .err()
-                    .is_some_and(is_retryable_preparation_error)
-            });
-            let prepared_results_with_pending = pending_txs
-                .iter()
-                .take(prepared_results.len())
-                .zip(prepared_results.into_iter())
-                .collect::<Vec<_>>();
-
-            let cleaned_results = self
-                .clean_prepration_results(prepared_results_with_pending, false)
+            let (cleaned_results, retryable_failure) = self
+                .prepare_batch(&pending_txs, recycled_nonces.iter().copied(), false)
                 .await?;
 
             if cleaned_results.is_empty() {
@@ -431,17 +324,40 @@ impl<C: Chain> EoaExecutorWorker<C> {
         Ok((total_sent as u32, false))
     }
 
-    /// Clean preparation results to only contain successful transactions.
-    ///
-    /// If `should_break_on_failure` is true, the function will break on the first failure.
-    ///
-    /// Otherwise, it will continue to process all transactions.
-    ///
-    /// `should_break_on_failure` is used to handle incremented nonce processing
-    /// where we want to break on the first failure to maintain nonce continuity.
-    ///
-    /// Regardless of break condition, all errors are still processed for non-retryable errors, and cleaned up
-    async fn clean_prepration_results(
+    /// Quote requests may overlap. Nonces, gas checks, retry budgets and
+    /// error decisions still belong to the original pending entries.
+    async fn prepare_batch(
+        &self,
+        transactions: &[PendingTransaction],
+        nonces: impl Iterator<Item = u64> + Send,
+        sequential: bool,
+    ) -> Result<(Vec<BorrowedTransaction>, bool), EoaExecutorWorkerError> {
+        let fees = FeeReads::default();
+        let builds = transactions
+            .iter()
+            .zip(nonces)
+            .map(|(tx, nonce)| self.prepare(tx, nonce, &fees))
+            .collect::<Vec<_>>();
+        let prepared = futures::stream::iter(builds)
+            .buffered(PREPARATION_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+        let retryable = prepared.iter().any(|result| {
+            result
+                .as_ref()
+                .err()
+                .is_some_and(is_retryable_preparation_error)
+        });
+        let results = transactions.iter().zip(prepared).collect();
+        Ok((
+            self.clean_preparation_results(results, sequential).await?,
+            retryable,
+        ))
+    }
+
+    /// Sequential allocation can use only the valid prefix. Recycled slots
+    /// are independent. Both paths handle every permanent failure.
+    async fn clean_preparation_results(
         &self,
         results: Vec<(
             &PendingTransaction,
@@ -460,23 +376,17 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     cleaned_results.push(borrowed_data);
                 }
                 (_, Err(e)) => {
-                    // Track balance threshold issues
-
                     if should_break_on_failure {
                         failure_occurred = true;
                     }
 
                     if let EoaExecutorWorkerError::TransactionSimulationFailed {
                         inner_error, ..
-                    } = &e
+                    }
+                    | EoaExecutorWorkerError::RpcError { inner_error, .. } = &e
                     {
-                        if should_update_balance_threshold(inner_error) {
-                            balance_threshold_update_needed = true;
-                        }
-                    } else if let EoaExecutorWorkerError::RpcError { inner_error, .. } = &e
-                        && should_update_balance_threshold(inner_error)
-                    {
-                        balance_threshold_update_needed = true;
+                        balance_threshold_update_needed |=
+                            should_update_balance_threshold(inner_error);
                     }
 
                     // For deterministic build failures, collect for batch processing
@@ -486,7 +396,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                             transaction_id = pending.transaction_id,
                             "Permanent preparation error observed; attempting durable failure decision",
                         );
-                        non_retryable_failures.push((pending, e.clone()));
+                        non_retryable_failures.push((pending, e));
                     }
                 }
                 (true, Ok(_)) => continue,
@@ -518,12 +428,6 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
     /// Process new transactions with fixed iterations and simple sequential nonces
     async fn process_new_transactions(&self, budget: u64) -> Result<u32, EoaExecutorWorkerError> {
-        if budget == 0 {
-            tracing::warn!("No budget to process new transactions");
-            return Ok(0);
-        }
-
-        let function_start = current_timestamp_ms();
         let mut total_sent: usize = 0;
         let mut remaining_budget = budget.min(MAX_NEW_TRANSACTIONS_PER_CYCLE);
 
@@ -533,28 +437,13 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 break;
             }
 
-            let iteration_start = current_timestamp_ms();
-
             // Get pending transactions and optimistic nonce in one operation
-            let fetch_start = current_timestamp_ms();
             let (pending_txs, optimistic_nonce) = self
                 .store
                 .peek_pending_transactions_with_optimistic_nonce(remaining_budget)
                 .await?;
 
             let batch_size = pending_txs.len().min(remaining_budget as usize);
-
-            tracing::info!(
-                duration_seconds = calculate_duration_seconds(fetch_start, current_timestamp_ms()),
-                iteration = iteration,
-                pending_count = pending_txs.len(),
-                optimistic_nonce = optimistic_nonce,
-                batch_size = batch_size,
-                eoa = ?self.eoa,
-                chain_id = self.chain_id,
-                worker_id = %self.store.worker_id,
-                "JOB_LIFECYCLE - process_new_transactions: Got pending transactions and optimistic nonce"
-            );
 
             if pending_txs.is_empty() {
                 break;
@@ -568,61 +457,14 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 "Processing new transaction batch"
             );
 
-            // Build and sign all transactions in parallel with sequential nonces
-            let build_start = current_timestamp_ms();
-            let build_tasks: Vec<_> = pending_txs
-                .iter()
-                .take(batch_size)
-                .enumerate()
-                .map(|(i, tx)| {
-                    let expected_nonce = optimistic_nonce + i as u64;
-                    self.build_and_sign_single_transaction_with_retries(tx, expected_nonce)
-                })
-                .collect();
-
-            let prepared_results = futures::stream::iter(build_tasks)
-                .buffered(PREPARATION_CONCURRENCY)
-                .collect::<Vec<_>>()
-                .await;
-
-            let retryable_failure = prepared_results.iter().any(|result| {
-                result
-                    .as_ref()
-                    .err()
-                    .is_some_and(is_retryable_preparation_error)
-            });
-
-            tracing::info!(
-                duration_seconds = calculate_duration_seconds(build_start, current_timestamp_ms()),
-                iteration = iteration,
-                batch_size = batch_size,
-                eoa = ?self.eoa,
-                chain_id = self.chain_id,
-                worker_id = %self.store.worker_id,
-                "JOB_LIFECYCLE - process_new_transactions: Built and signed transactions"
-            );
-
-            let prepared_results_with_pending = pending_txs
-                .iter()
-                .take(batch_size)
-                .zip(prepared_results.into_iter())
-                .collect::<Vec<_>>();
-
-            // Clean preparation results (handles failures and removes bad transactions)
-            let clean_start = current_timestamp_ms();
-            let cleaned_results = self
-                .clean_prepration_results(prepared_results_with_pending, true)
+            // Validate the exclusive end before any RPC or signature. A
+            // wrapped nonce would refer to a different replay identity.
+            let end = optimistic_nonce
+                .checked_add(batch_size as u64)
+                .ok_or_else(|| crate::recovery::eoa_required("Nonce range overflow"))?;
+            let (cleaned_results, retryable_failure) = self
+                .prepare_batch(&pending_txs[..batch_size], optimistic_nonce..end, true)
                 .await?;
-
-            tracing::info!(
-                duration_seconds = calculate_duration_seconds(clean_start, current_timestamp_ms()),
-                iteration = iteration,
-                cleaned_count = cleaned_results.len(),
-                eoa = ?self.eoa,
-                chain_id = self.chain_id,
-                worker_id = %self.store.worker_id,
-                "JOB_LIFECYCLE - process_new_transactions: Cleaned preparation results"
-            );
 
             if cleaned_results.is_empty() {
                 // Refill only after deterministic failures removed work. A
@@ -635,9 +477,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
 
             // Move prepared transactions to borrowed state with incremented nonces
-            let move_start = current_timestamp_ms();
-            let moved_count = self
-                .store
+            self.store
                 .atomic_move_pending_to_borrowed_with_incremented_nonces(
                     &cleaned_results
                         .iter()
@@ -646,53 +486,17 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 )
                 .await?;
 
-            tracing::info!(
-                duration_seconds = calculate_duration_seconds(move_start, current_timestamp_ms()),
-                iteration = iteration,
-                moved_count = moved_count,
-                total_prepared = cleaned_results.len(),
-                eoa = ?self.eoa,
-                chain_id = self.chain_id,
-                worker_id = %self.store.worker_id,
-                "JOB_LIFECYCLE - process_new_transactions: Moved transactions to borrowed state"
-            );
-
             // Authorization and RPC dispatch overlap; all durable/owner fences
             // still precede the corresponding wire and all results stay ordered.
-            let send_start = current_timestamp_ms();
             let submission_results = self
                 .dispatch_reserved_transactions(&cleaned_results)
                 .await?;
 
-            tracing::info!(
-                duration_seconds = calculate_duration_seconds(send_start, current_timestamp_ms()),
-                iteration = iteration,
-                transactions_sent = cleaned_results.len(),
-                eoa = ?self.eoa,
-                chain_id = self.chain_id,
-                worker_id = %self.store.worker_id(),
-                "JOB_LIFECYCLE - process_new_transactions: Authorized and sent reserved transactions"
-            );
-
             // Use batch processing to handle all submission results
-            let process_start = current_timestamp_ms();
             let processing_report = self
                 .store
                 .process_borrowed_transactions(submission_results, self.webhook_queue.clone())
                 .await?;
-
-            tracing::info!(
-                duration_seconds = calculate_duration_seconds(process_start, current_timestamp_ms()),
-                iteration = iteration,
-                total_processed = processing_report.total_processed,
-                moved_to_submitted = processing_report.moved_to_submitted,
-                moved_to_pending = processing_report.moved_to_pending,
-                failed_transactions = processing_report.failed_transactions,
-                eoa = ?self.eoa,
-                chain_id = self.chain_id,
-                worker_id = %self.store.worker_id,
-                "JOB_LIFECYCLE - process_new_transactions: Processed submission results"
-            );
 
             total_sent += processing_report.moved_to_submitted;
 
@@ -702,30 +506,10 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     as u64,
             );
 
-            tracing::info!(
-                iteration_duration_seconds = calculate_duration_seconds(iteration_start, current_timestamp_ms()),
-                total_duration_seconds = calculate_duration_seconds(function_start, current_timestamp_ms()),
-                iteration = iteration,
-                eoa = ?self.eoa,
-                chain_id = self.chain_id,
-                worker_id = %self.store.worker_id,
-                "JOB_LIFECYCLE - process_new_transactions: Completed iteration"
-            );
             if retryable_failure {
                 break; // The valid prefix was sent; retain/yield its unsigned suffix.
             }
         }
-
-        tracing::info!(
-            total_sent = total_sent,
-            initial_budget = budget,
-            remaining_budget = remaining_budget,
-            total_duration_seconds = calculate_duration_seconds(function_start, current_timestamp_ms()),
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = %self.store.worker_id,
-            "JOB_LIFECYCLE - process_new_transactions: Completed processing new transactions"
-        );
 
         Ok(total_sent as u32)
     }

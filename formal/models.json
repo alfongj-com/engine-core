@@ -898,5 +898,179 @@
     "config": "HealthSnapshot_split.cfg",
     "expected": "invariant:NoLateFailure",
     "kind": "witness"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_duplicate.cfg",
+    "expected": "invariant:Owner",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_rebind.cfg",
+    "expected": "invariant:StableKey",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_resign.cfg",
+    "expected": "invariant:SolanaWire",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_substitute.cfg",
+    "expected": "invariant:ExactSend",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_resurrect.cfg",
+    "expected": "invariant:NoRevival",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_closed.cfg",
+    "expected": "invariant:NoNewAuthorization",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_lateReject.cfg",
+    "expected": "invariant:Unsigned",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_redisOnly.cfg",
+    "expected": "invariant:NoFalseFailure",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_premature.cfg",
+    "expected": "invariant:Receipts",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_wrongWire.cfg",
+    "expected": "invariant:Receipts",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_ignore.cfg",
+    "expected": "invariant:Halt",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_rewrite.cfg",
+    "expected": "invariant:Receipts",
+    "kind": "fault"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_lanes.cfg",
+    "expected": "invariant:NoIndependentSettlement",
+    "kind": "witness"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_solana.cfg",
+    "expected": "invariant:NoSolanaSettlement",
+    "kind": "witness"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_late.cfg",
+    "expected": "invariant:NoLateLanding",
+    "kind": "witness"
+  },
+  {
+    "module": "PooledExecution",
+    "config": "PooledExecution_replacement.cfg",
+    "expected": "invariant:NoReplacementWin",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_overwrite.cfg",
+    "expected": "invariant:Pinned",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_rehash.cfg",
+    "expected": "invariant:Responses",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_skipCompare.cfg",
+    "expected": "invariant:Responses",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_missing.cfg",
+    "expected": "invariant:Available",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_early.cfg",
+    "expected": "invariant:Durable",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_expire.cfg",
+    "expected": "invariant:Pinned",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_growth.cfg",
+    "expected": "invariant:NoGrowthRetry",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_recovery.cfg",
+    "expected": "invariant:NoRecovery",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_collision.cfg",
+    "expected": "invariant:NoCollision",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_retire.cfg",
+    "expected": "invariant:NoRetirement",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolAssignment",
+    "config": "PoolAssignment_archive.cfg",
+    "expected": "invariant:NoArchivedRetry",
+    "kind": "witness"
   }
 ]

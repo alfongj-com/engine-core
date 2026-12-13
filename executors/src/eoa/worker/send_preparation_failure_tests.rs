@@ -322,7 +322,7 @@ async fn uncertain_kms_failure_keeps_unsigned_work_for_successful_retry() {
         assert!(
             fixture
                 .worker
-                .clean_prepration_results(vec![(&pending, Err(error.clone()))], true)
+                .clean_preparation_results(vec![(&pending, Err(error.clone()))], true)
                 .await
                 .unwrap()
                 .is_empty()

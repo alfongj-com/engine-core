@@ -40,19 +40,31 @@ impl RecoveryJournal {
             if observer.has_changed().is_err() {
                 return Err(RecoveryError::Storage);
             }
-            // Close membership BEFORE reading SQLite or observing Redis.
-            // Every subscriber on this sender therefore predates both reads.
-            let current = std::mem::replace(
-                &mut *journal.probes.lock().expect("health probes poisoned"),
-                watch::Sender::new(None),
-            );
-            metrics::group("health", current.receiver_count());
-            // Only this registered owner may repair pending state. The lock
-            // and both permits survive disconnection until repair finishes.
-            let result = journal.healthy_locked().await.map(|_| ());
-            current.send_replace(Some(result.clone()));
-            result
+            journal.healthy_locked().await.map(|_| ())
         })
         .await
+    }
+
+    /// A mutation owner already performs the same fresh continuity check as
+    /// a health-only owner. It can answer pending probes without making them
+    /// compete for another turn. No probe can authorize the mutation itself.
+    pub(super) async fn healthy_locked(&self) -> Result<Control> {
+        let observers = {
+            // Close membership BEFORE reading SQLite or observing Redis.
+            // Every subscriber on this sender therefore predates both reads.
+            let mut probes = self.probes.lock().expect("health probes poisoned");
+            let count = probes.receiver_count();
+            if count == 0 {
+                None
+            } else {
+                metrics::group("health", count);
+                Some(std::mem::replace(&mut *probes, watch::Sender::new(None)))
+            }
+        };
+        let result = self.read_health().await;
+        if let Some(observers) = observers {
+            observers.send_replace(Some(result.as_ref().map(|_| ()).map_err(Clone::clone)));
+        }
+        result
     }
 }

@@ -13,3 +13,5 @@ data/
 server/data/
 **/*.sqlite*
 **/recovery-export*.json
+*.pool.json
+**/*.pool.json

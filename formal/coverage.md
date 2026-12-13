@@ -7,6 +7,9 @@ Model composition and Rust-to-TLA+ refinement are not machine-checked.
 
 | Invariant / failure | Current coverage | Remaining work |
 |---|---|---|
+| One ID stays with its original request and signer | [PoolAssignment and routing proofs](pools.md), restart, growth, retirement and conflicting request tests | Hash and key derivation, configuration authenticity and deployments with independent journals |
+| Journal phases accept exactly the permitted actions | [Rust matrix and PooledExecution](pools.md), SQLite and real Redis races between unsigned rejection and broadcast on both families | SQL-to-phase derivation, cryptography, arbitrary populations and proof of composition |
+| A Solana recovery cannot create more or faster broadcast credits | [Production policy proofs](pools.md), [retained-attempt model](retained-solana.md) and restart regressions | Clock source, persistent counters, RPC delivery |
 | Only a live queue lease commits completion and hooks | Queue model + Redis races | Arbitrary worker populations; Redis failover |
 | WATCH state belongs to one completion transaction | Queue model + shared-session regression | Redis/client implementation is trusted |
 | EXEC conflict is retried; command error is not replayed | Model for conflicts; real Redis partial-error test | Model per-command partial execution and outbox repair |

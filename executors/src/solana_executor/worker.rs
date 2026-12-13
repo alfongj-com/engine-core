@@ -6,6 +6,7 @@ use engine_core::{
         WebhookOptions,
         solana::{SolanaPriorityFee, SolanaTransactionOptions},
     },
+    recovery::{AdmissionState, RecoveryJournal},
     signer::SolanaSigner,
 };
 use engine_solana_core::{
@@ -25,7 +26,6 @@ use solana_rpc_client_api::{
     request::RpcRequest,
 };
 use solana_transaction_status::{EncodedTransactionWithStatusMeta, UiTransactionEncoding};
-use spl_memo_interface::instruction::build_memo;
 use std::{sync::Arc, time::Duration};
 use tracing::{error, info, warn};
 use twmq::{
@@ -65,6 +65,29 @@ pub struct SolanaExecutorJobData {
     pub signing_credential: SigningCredential,
     #[serde(default)]
     pub webhook_options: Vec<WebhookOptions>,
+}
+
+/// Pool preflight must include the same memo and budget as the actual send.
+/// The ID distinguishes otherwise identical instructions under one blockhash.
+pub fn instruction_transaction(
+    instructions: &[SolanaInstructionData],
+    id: &str,
+    compute_unit_limit: Option<u32>,
+    compute_unit_price: Option<u64>,
+) -> SolanaTransaction {
+    let mut resolved = Vec::with_capacity(instructions.len() + 1);
+    resolved.extend_from_slice(instructions);
+    resolved.push(SolanaInstructionData {
+        program_id: spl_memo_interface::v3::id(),
+        accounts: vec![],
+        data: base64::engine::general_purpose::STANDARD.encode(format!("thirdweb-engine:{id}")),
+        encoding: InstructionDataEncoding::Base64,
+    });
+    SolanaTransaction {
+        input: SolanaTransactionInput::new_with_instructions(resolved),
+        compute_unit_limit,
+        compute_unit_price,
+    }
 }
 
 impl HasWebhookOptions for SolanaExecutorJobData {
@@ -193,6 +216,15 @@ impl UserCancellable for SolanaExecutorError {
 }
 
 impl SolanaExecutorError {
+    fn is_preparation_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::TransactionBuildFailed { .. }
+                | Self::SigningFailed { .. }
+                | Self::MaxRetriesExceeded { .. }
+        )
+    }
+
     /// Check if this is actually a successful send (not an error)
     pub fn is_send_success(&self) -> bool {
         matches!(self, SolanaExecutorError::TransactionSent { .. })
@@ -419,9 +451,7 @@ impl DurableExecution for SolanaExecutorJobHandler {
                         false,
                     )
                 }
-                SolanaExecutorError::TransactionBuildFailed { .. }
-                | SolanaExecutorError::SigningFailed { .. }
-                | SolanaExecutorError::MaxRetriesExceeded { .. } => {
+                error if error.is_preparation_failure() => {
                     self.storage.add_terminal_admission_command(
                         tx.pipeline(),
                         transaction_id,
@@ -664,34 +694,49 @@ impl SolanaExecutorJobHandler {
                 .await
                 .map_err(crate::recovery::from_journal_error)
                 .map_err(Self::recovery_nack)?;
-            if let Some(admission) = admission {
-                journal_terminal =
-                    admission.state == engine_core::recovery::AdmissionState::Terminal;
-                if admission.replay_key.is_none() && stored_attempt.is_some() {
+            let Some(admission) = admission else {
+                return Err(Self::recovery_nack(crate::recovery::error(
+                    "Missing durable admission",
+                )));
+            };
+            if admission.state == AdmissionState::Quarantined {
+                return Err(Self::recovery_nack(crate::recovery::error(
+                    "Transaction quarantined",
+                )));
+            }
+            journal_terminal = admission.state == AdmissionState::Terminal;
+            if admission.replay_key.is_none() {
+                if stored_attempt.is_some() {
                     return Err(SolanaExecutorError::InternalError {
                         message: "Redis contains an attempt without a durable signature reservation; reconcile it before signing or broadcasting".into(),
                     }.nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last));
                 }
-                if let Some(binding) = admission.replay_key {
-                    if stored_attempt.is_none() {
-                        stored_attempt = Some(
-                            self.restore_retained_attempt(&journal, job_data, &binding, lock)
-                                .await?,
-                        );
-                    }
-                    let matches = stored_attempt.as_ref().is_some_and(|attempt| {
-                        binding == format!("solana:{}:{}", chain_id_str.as_str(), attempt.signature)
-                    });
-                    if !matches {
-                        return Err(SolanaExecutorError::InternalError {
+                if journal_terminal {
+                    // Crash after the durable refusal and before Redis cleanup.
+                    // Never construct or sign a new wire, even after queue loss.
+                    return self
+                        .preparation_result(&journal, job_data, lock, None)
+                        .await;
+                }
+            } else if let Some(binding) = admission.replay_key {
+                if stored_attempt.is_none() {
+                    stored_attempt = Some(
+                        self.restore_retained_attempt(&journal, job_data, &binding, lock)
+                            .await?,
+                    );
+                }
+                let matches = stored_attempt.as_ref().is_some_and(|attempt| {
+                    binding == format!("solana:{}:{}", chain_id_str.as_str(), attempt.signature)
+                });
+                if !matches {
+                    return Err(SolanaExecutorError::InternalError {
                             message: "Durable signature binding exists but Redis attempt is missing or changed; restore and reconcile before signing".into(),
                         }.nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last));
-                    }
                 }
             }
         }
 
-        if let Some(attempt) = stored_attempt.clone() {
+        if let Some(attempt) = stored_attempt {
             return self
                 .reconcile_existing_attempt(
                     rpc_client,
@@ -703,14 +748,63 @@ impl SolanaExecutorJobHandler {
                 )
                 .await;
         }
-        if job_attempt_number > MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION {
-            return Err(SolanaExecutorError::MaxRetriesExceeded {
+        let result = if job_attempt_number > MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION {
+            Err(SolanaExecutorError::MaxRetriesExceeded {
                 max_retries: MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION,
             }
-            .fail());
+            .fail())
+        } else {
+            self.build_and_submit_first_attempt(rpc_client, job_data, lock, submission_commitment)
+                .await
+        };
+        match result {
+            Err(JobError::Fail(error)) if error.is_preparation_failure() => {
+                let Some(journal) = engine_core::recovery::global() else {
+                    return Err(error.fail());
+                };
+                self.preparation_result(&journal, job_data, lock, Some(error))
+                    .await
+            }
+            other => other,
         }
-        self.build_and_submit_first_attempt(rpc_client, job_data, lock, submission_commitment)
-            .await
+    }
+
+    /// Redis failure status and webhooks are projections of the first durable
+    /// unsigned decision. An authorization racing it must keep reconciling.
+    async fn preparation_result(
+        &self,
+        journal: &Arc<RecoveryJournal>,
+        job_data: &SolanaExecutorJobData,
+        lock: &TransactionLock,
+        failure: Option<SolanaExecutorError>,
+    ) -> JobResult<SolanaExecutorResult, SolanaExecutorError> {
+        let id = &job_data.transaction_id;
+        let uncertain = || {
+            Self::recovery_nack(crate::recovery::error(
+                "Cannot prove an unsigned Solana failure; retain for reconciliation",
+            ))
+        };
+        let payload = serde_json::to_value(job_data).map_err(|_| uncertain())?;
+        self.verify_lock(lock, id).await?;
+        let evidence = match failure {
+            Some(error) => {
+                let proof = serde_json::to_value(error).map_err(|_| uncertain())?;
+                journal
+                    .record_solana_preparation_failure(id, &payload, proof)
+                    .await
+            }
+            None => journal.solana_preparation_failure(id, &payload).await,
+        }
+        .map_err(crate::recovery::from_journal_error)
+        .map_err(Self::recovery_nack)?
+        .ok_or_else(uncertain)?;
+        let error: SolanaExecutorError =
+            serde_json::from_value(evidence).map_err(|_| uncertain())?;
+        if !error.is_preparation_failure() {
+            return Err(uncertain());
+        }
+        self.verify_lock(lock, id).await?;
+        Err(error.fail())
     }
 
     /// Existing identities can reconcile or retransmit their exact bytes. They
@@ -862,40 +956,24 @@ impl SolanaExecutorJobHandler {
                     None
                 };
 
-                // Add memo instruction with transaction_id for unique signatures
-                // This ensures that even with the same blockhash, each resubmission has a unique signature
-                let memo_data = format!("thirdweb-engine:{}", transaction_id);
-                let memo_ix = build_memo(&spl_memo_interface::v3::id(), memo_data.as_bytes(), &[]);
-
-                let mut instructions_with_memo = i.instructions.clone();
-                let memo_data_base64 =
-                    base64::engine::general_purpose::STANDARD.encode(memo_data.as_bytes());
-                instructions_with_memo.push(SolanaInstructionData {
-                    program_id: memo_ix.program_id,
-                    accounts: vec![],
-                    data: memo_data_base64,
-                    encoding: InstructionDataEncoding::Base64,
-                });
-
-                let solana_tx = SolanaTransaction {
-                    input: engine_solana_core::transaction::SolanaTransactionInput::new_with_instructions(instructions_with_memo),
-                    compute_unit_limit: job_data.transaction.execution_options.compute_unit_limit,
+                instruction_transaction(
+                    &i.instructions,
+                    transaction_id,
+                    job_data.transaction.execution_options.compute_unit_limit,
                     compute_unit_price,
-                };
-
-                solana_tx
-                    .to_versioned_transaction(signer_address, recent_blockhash)
-                    .map_err(|e| {
-                        error!(
-                            transaction_id = %transaction_id,
-                            error = %e,
-                            "Failed to build transaction from instructions"
-                        );
-                        SolanaExecutorError::TransactionBuildFailed {
-                            inner_error: e.to_string(),
-                        }
-                        .fail()
-                    })?
+                )
+                .to_versioned_transaction(signer_address, recent_blockhash)
+                .map_err(|e| {
+                    error!(
+                        transaction_id = %transaction_id,
+                        error = %e,
+                        "Failed to build transaction from instructions"
+                    );
+                    SolanaExecutorError::TransactionBuildFailed {
+                        inner_error: e.to_string(),
+                    }
+                    .fail()
+                })?
             }
             engine_solana_core::transaction::SolanaTransactionInput::Serialized { .. } => {
                 // For serialized transactions: ignore execution options to avoid invalidating signatures
@@ -980,6 +1058,7 @@ impl SolanaExecutorJobHandler {
         );
         // The external reservation precedes Redis. If this projection is lost,
         // restore only these retained bytes through the separate recovery budget.
+        self.verify_lock(lock, transaction_id).await?;
         self.authorize_attempt(job_data, &attempt).await?;
         if !self
             .storage

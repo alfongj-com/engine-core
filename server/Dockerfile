@@ -36,6 +36,7 @@ WORKDIR /app
 # Copy the binary
 COPY --from=builder /app/target/release/thirdweb-engine /app/thirdweb-engine
 COPY --from=builder /app/target/release/engine-recovery /app/engine-recovery
+COPY --from=builder /app/target/release/engine-pool /app/engine-pool
 
 # Copy configuration files
 COPY --from=builder /app/server/configuration /app/configuration

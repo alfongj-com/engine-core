@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify production fee arithmetic and require specific mutation counterexamples."""
+"""Verify production Rust policy and arithmetic and require specific mutation counterexamples."""
 import argparse
 import hashlib
 import json
@@ -14,9 +14,19 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.68.0"
-SOURCE = Path("executors/src/eoa/worker/fee_math.rs")
-PROOFS = Path("formal/fees/src/lib.rs")
+FEES = Path("executors/src/eoa/worker/fee_math.rs")
+PROOFS = Path("formal/rust/src/lib.rs")
+POLICY = Path("core/src/recovery/policy.rs")
+ROUTING = Path("core/src/pools/routing.rs")
+INPUTS = [FEES, POLICY, ROUTING, PROOFS, Path("formal/rust/src/state_table.rs"),
+          Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
+    "journal_decisions_match_exhaustive_table",
+    "prior_unsigned_decisions_always_exclude_send",
+    "journal_groups_never_overflow_their_limits",
+    "recovery_broadcast_never_replenishes_or_accelerates",
+    "fresh_pool_assignment_is_in_the_unique_hash_bucket",
+    "pool_retries_preserve_identity_or_fail_closed",
     "all_multipliers_respect_caps_and_priority",
     "all_increases_are_nondecreasing_when_cap_permits",
     "actual_parts_match_mathematical_saturation_threshold",
@@ -32,7 +42,7 @@ def require(condition, message):
 
 def fingerprints():
     return {str(path): hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
-            for path in [SOURCE, PROOFS, Path("formal/fees/check.py")]}
+            for path in [*INPUTS, Path("formal/rust/check.py")]}
 
 
 def verify(manifest, output, label, timeout, jobs, harness=None, expected_failure=None):
@@ -92,7 +102,7 @@ def verify(manifest, output, label, timeout, jobs, harness=None, expected_failur
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "formal/fees/results")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "formal/rust/results")
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()
@@ -105,27 +115,42 @@ def main():
     hashes = fingerprints()
     outcome = {"status": "incomplete", "kani_version": VERSION, "source_sha256": hashes, "runs": []}
     try:
-        outcome["runs"].append(verify(ROOT / "formal/fees/Cargo.toml", output, "production",
+        outcome["runs"].append(verify(ROOT / "formal/rust/Cargo.toml", output, "production",
                                       args.timeout, args.jobs))
         mutations = [
-            ("removed_cap", "bumped.min(cap.unwrap_or(u128::MAX))", "bumped",
+            ("removed_cap", FEES, "bumped.min(cap.unwrap_or(u128::MAX))", "bumped",
              "all_multipliers_respect_caps_and_priority", "new_fee <= fee_cap.unwrap_or(u128::MAX)"),
-            ("wrapping_multiply", ".saturating_mul(multiplier)", ".wrapping_mul(multiplier)",
+            ("wrapping_multiply", FEES, ".saturating_mul(multiplier)", ".wrapping_mul(multiplier)",
              "all_increases_are_nondecreasing_when_cap_permits",
              "fee_math::capped_increase(value, multiplier, Some(cap)) >= value"),
+            ("replace_immutable_wire", POLICY, "replaceable: true, ..", "..",
+             "journal_decisions_match_exhaustive_table", "journal state table"),
+            ("reject_after_attempt", POLICY, "(Ready, Reject { attempted: false })",
+             "(Ready | Bound, Reject { attempted: false })",
+             "journal_decisions_match_exhaustive_table", "journal state table"),
+            ("ignore_group_bytes", POLICY, "bytes.saturating_add(next_bytes) <= MAX_BYTES", "true",
+             "journal_groups_never_overflow_their_limits", "bounded group"),
+            ("short_recovery_interval", POLICY, "elapsed < RECOVERY_BROADCAST_INTERVAL_MS",
+             "elapsed < RECOVERY_BROADCAST_INTERVAL_MS - 1",
+             "recovery_broadcast_never_replenishes_or_accelerates", "recovery interval and budget"),
+            ("reassign_missing_signer", ROUTING, "Assignment::Pinned(_) => None",
+             "Assignment::Pinned(_) => Some(0)", "pool_retries_preserve_identity_or_fail_closed",
+             "never reassign a missing pin"),
+            ("out_of_range_bucket", ROUTING, ">> 64", ">> 63",
+             "fresh_pool_assignment_is_in_the_unique_hash_bucket", "pool boundary"),
         ]
-        for label, old, new, harness, assertion in mutations:
-            with tempfile.TemporaryDirectory(prefix="engine-fee-mutation-") as directory:
+        for label, source, old, new, harness, assertion in mutations:
+            with tempfile.TemporaryDirectory(prefix="engine-rust-mutation-") as directory:
                 mirror = Path(directory)
-                for path in [SOURCE, PROOFS, Path("formal/fees/Cargo.toml"), Path("formal/fees/Cargo.lock")]:
+                for path in INPUTS:
                     target = mirror / path
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(ROOT / path, target)
-                target = mirror / SOURCE
+                target = mirror / source
                 text = target.read_text()
                 require(text.count(old) == 1, f"{label}: production mutation anchor changed")
                 target.write_text(text.replace(old, new))
-                outcome["runs"].append(verify(mirror / "formal/fees/Cargo.toml", output, label,
+                outcome["runs"].append(verify(mirror / "formal/rust/Cargo.toml", output, label,
                                               args.timeout, 1, harness, assertion))
         require(fingerprints() == hashes, "Source changed during verification")
         outcome["status"] = "pass"

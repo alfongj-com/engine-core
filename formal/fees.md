@@ -2,7 +2,7 @@
 
 ## Scope and code connection
 
-`executors/src/eoa/worker/transaction.rs` calls the dependency-free [fee_math.rs](../executors/src/eoa/worker/fee_math.rs). The [Kani harness](fees/src/lib.rs) imports that exact production file with `#[path]`; it does not maintain a second implementation as its verification target. The extraction preserves the existing arithmetic and transaction behavior.
+`executors/src/eoa/worker/transaction.rs` calls the dependency-free [fee_math.rs](../executors/src/eoa/worker/fee_math.rs). The [Kani harness](rust/src/lib.rs) imports that exact production file with `#[path]`; it does not maintain a second implementation as its verification target. The extraction preserves the existing arithmetic and transaction behavior.
 
 The specification is `min(cap, 2^128−1, floor(value × multiplier / 100))`, with multiplication over natural numbers and absent caps interpreted as `2^128−1`. Dynamic priority fees are additionally limited to the resulting total fee. The current stalled-recovery caller uses multiplier **120**.
 
@@ -31,16 +31,12 @@ Euclidean division gives `floor(120 × value / 100) = 120q + f`; the verified pi
 ```sh
 cargo install --locked kani-verifier --version 0.68.0
 cargo kani setup
-python3 formal/fees/check.py --output-dir formal/fees/results
+python3 formal/rust/check.py --output-dir formal/rust/results
 ```
 
-The runner pins the verifier version, checks the exact five-harness inventory, and records source hashes, commands, checks and timings. Defaults: three parallel harnesses and a 300-second timeout per harness. Generated logs/results and build products are ignored.
+The runner pins the verifier version, checks the full inventory of eleven harnesses (five for fees and six for [execution policy](pools.md)), and records source hashes, commands, checks and timings. Defaults: three parallel harnesses and a 300-second timeout per harness. Generated logs/results and build products are ignored.
 
 Two negative controls mutate temporary copies of the **production** module: remove the cap, and replace saturating multiplication with wrapping multiplication. They must produce the specific cap and nondecrease assertion failures. Installation errors, compilation errors, timeouts, missing JSON and unrelated failures are rejected. The working production file is never mutated by the runner.
-
-## Recorded verification
-
-On September 26, 2026, the complete runner passed on Apple Silicon macOS with Kani 0.68.0 / CBMC 6.11.0: **five positive harnesses, 116 checks, zero failures; both mutation counterexamples detected**. Total wall time was approximately 108 seconds, including negative controls. The generated summary records exact source hashes; future source revisions must rerun the gate. The existing three signed-wire/fee unit tests and the separate wide-reference boundary test also passed; the Redis integration test was not rerun for this arithmetic-only extraction.
 
 ## Limits and tool choice
 

@@ -485,6 +485,7 @@ impl ExecutionRouter {
             QueuedSolanaTransactionResponse, SolanaTransactionOptions,
         };
 
+        validate_external_id(&request.idempotency_key)?;
         self.validate_webhooks(&request.webhook_options)?;
         if request.execution_options.max_blockhash_retries != 0 {
             return Err(EngineError::ValidationError { message: "Automatic Solana resubmission with a new blockhash is unsupported: maxBlockhashRetries must be 0; ambiguous expired transactions require operator reconciliation".into() });
@@ -502,6 +503,7 @@ impl ExecutionRouter {
         let signer_address = request.execution_options.signer_address;
         match &signing_credential {
             SigningCredential::SolanaEnvironment { public_key }
+            | SigningCredential::SolanaPool { public_key, .. }
                 if *public_key == signer_address => {}
             _ => {
                 return Err(EngineError::ValidationError {
@@ -573,8 +575,23 @@ impl ExecutionRouter {
     }
 }
 
+/// Prevent external transactions from occupying worker-internal identities.
+fn validate_external_id(id: &str) -> Result<(), EngineError> {
+    if id.is_empty()
+        || id.len() > 1024
+        || id == engine_executors::eoa::store::NO_OP_TRANSACTION_ID
+        || id.starts_with("__engine_noop:")
+    {
+        return Err(EngineError::ValidationError {
+            message: "Invalid or reserved idempotency key".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Validate before any provider calls or durable queue writes.
 fn validate_execution_request(request: &SendTransactionRequest) -> Result<(), EngineError> {
+    validate_external_id(&request.execution_options.base.idempotency_key)?;
     crate::batch::validate_size(request.params.len())?;
     if request.params.is_empty() {
         return Err(EngineError::ValidationError {

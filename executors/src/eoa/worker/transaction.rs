@@ -1,3 +1,4 @@
+use super::fee_reads::{FeeReads, join_read};
 use std::time::Duration;
 
 /// Fixed overhead added to gas estimates to account for estimation inaccuracies
@@ -124,6 +125,16 @@ impl<C: Chain> EoaExecutorWorker<C> {
         pending_transaction: &PendingTransaction,
         nonce: u64,
     ) -> Result<BorrowedTransaction, EoaExecutorWorkerError> {
+        self.prepare(pending_transaction, nonce, &FeeReads::default())
+            .await
+    }
+
+    pub(super) async fn prepare<'a>(
+        &'a self,
+        pending_transaction: &PendingTransaction,
+        nonce: u64,
+        fees: &FeeReads<'a>,
+    ) -> Result<BorrowedTransaction, EoaExecutorWorkerError> {
         let mut last_error = None;
 
         // Internal retry loop for retryable errors
@@ -140,10 +151,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 );
             }
 
-            match self
-                .build_and_sign_single_transaction(pending_transaction, nonce)
-                .await
-            {
+            match self.prepare_once(pending_transaction, nonce, fees).await {
                 Ok(result) => return Ok(result),
                 Err(error) => {
                     if matches!(error, EoaExecutorWorkerError::RecoveryRequired { .. })
@@ -221,9 +229,23 @@ impl<C: Chain> EoaExecutorWorker<C> {
         pending_transaction: &PendingTransaction,
         nonce: u64,
     ) -> Result<BorrowedTransaction, EoaExecutorWorkerError> {
-        // Build and sign transaction
+        self.prepare_once(pending_transaction, nonce, &FeeReads::default())
+            .await
+    }
+
+    async fn prepare_once<'a>(
+        &'a self,
+        pending_transaction: &PendingTransaction,
+        nonce: u64,
+        fees: &FeeReads<'a>,
+    ) -> Result<BorrowedTransaction, EoaExecutorWorkerError> {
+        let request = &pending_transaction.user_request;
+        // The first operation checks the complete payload, replay key and
+        // existing owner in the same SQL snapshot, before any external RPC.
+        let typed = self.build_with_fees(request, nonce, fees).await?;
+        self.validate_supplied_gas(request, &typed).await?;
         let signed_tx = self
-            .build_and_sign_transaction(&pending_transaction.user_request, nonce)
+            .sign_transaction(typed, &request.signing_credential)
             .await?;
 
         Ok(BorrowedTransaction {
@@ -270,7 +292,9 @@ impl<C: Chain> EoaExecutorWorker<C> {
             })?;
         tx_request = tx_request.with_gas_limit(gas_limit);
 
-        let tx_request = self.estimate_gas_fees(tx_request).await?;
+        let tx_request = self
+            .estimate_gas_fees(tx_request, &FeeReads::default())
+            .await?;
         let built_tx = tx_request.build_typed_tx().map_err(|e| {
             EoaExecutorWorkerError::TransactionBuildFailed {
                 message: format!("Failed to build typed transaction for no-op: {e:?}"),
@@ -319,91 +343,81 @@ impl<C: Chain> EoaExecutorWorker<C> {
         Ok(submitted)
     }
 
-    async fn estimate_gas_fees(
-        &self,
+    async fn gas_price<'a>(&'a self, fees: &FeeReads<'a>) -> Result<u128, EoaExecutorWorkerError> {
+        join_read(&fees.legacy, async {
+            self.chain.provider().get_gas_price().await.map_err(|e| {
+                EoaExecutorWorkerError::RpcError {
+                    message: format!(
+                        "Failed to get legacy gas price: {}",
+                        engine_core::error::rpc_error_diagnostic(&e)
+                    ),
+                    inner_error: e.to_engine_error(&self.chain),
+                }
+            })
+        })
+        .await
+    }
+
+    async fn estimate_gas_fees<'a>(
+        &'a self,
         tx: AlloyTransactionRequest,
+        fees: &FeeReads<'a>,
     ) -> Result<AlloyTransactionRequest, EoaExecutorWorkerError> {
-        // Check what fees are missing and need to be estimated
-
-        // If we have gas_price set, we're doing legacy - don't estimate EIP-1559
-        if tx.gas_price.is_some() {
+        if tx.gas_price.is_some()
+            || (tx.max_fee_per_gas.is_some() && tx.max_priority_fee_per_gas.is_some())
+        {
             return Ok(tx);
         }
-
-        // If we have both EIP-1559 fees set, don't estimate
-        if tx.max_fee_per_gas.is_some() && tx.max_priority_fee_per_gas.is_some() {
-            return Ok(tx);
-        }
-
-        // Try EIP-1559 fees first, fall back to legacy if unsupported
-        match self.chain.provider().estimate_eip1559_fees().await {
-            Ok(eip1559_fees) => {
-                tracing::trace!(
-                    "Using EIP-1559 fees: max_fee={}, max_priority_fee={}",
-                    eip1559_fees.max_fee_per_gas,
-                    eip1559_fees.max_priority_fee_per_gas
-                );
-
-                let mut result = tx;
-                // Only set fees that are missing
-                if result.max_fee_per_gas.is_none() {
-                    result = result.with_max_fee_per_gas(eip1559_fees.max_fee_per_gas);
-                }
-                if result.max_priority_fee_per_gas.is_none() {
-                    result =
-                        result.with_max_priority_fee_per_gas(eip1559_fees.max_priority_fee_per_gas);
-                }
-
-                Ok(result)
+        let quote = join_read(&fees.dynamic, async {
+            match self.chain.provider().estimate_eip1559_fees().await {
+                Ok(estimate) => Ok(Some((
+                    estimate.max_fee_per_gas,
+                    estimate.max_priority_fee_per_gas,
+                ))),
+                Err(e) if is_unsupported_eip1559_error(&e) => Ok(None),
+                Err(e) => Err(EoaExecutorWorkerError::RpcError {
+                    message: format!(
+                        "Failed to estimate EIP-1559 fees: {}",
+                        engine_core::error::rpc_error_diagnostic(&e)
+                    ),
+                    inner_error: e.to_engine_error(&self.chain),
+                }),
             }
-            Err(eip1559_error) => {
-                // Check if this is an "unsupported feature" error
-                if is_unsupported_eip1559_error(&eip1559_error) {
-                    if tx.max_fee_per_gas.is_some() || tx.max_priority_fee_per_gas.is_some() {
-                        return Err(EoaExecutorWorkerError::TransactionBuildFailed {
-                            message: "Cannot estimate explicit EIP-1559 fees on this chain; refusing legacy fallback that would discard caller fee limits".to_string(),
-                        });
-                    }
-                    tracing::debug!("EIP-1559 not supported, falling back to legacy gas price");
-
-                    // Fall back to legacy gas price only if no gas price is set
-                    if tx.authorization_list().is_none() {
-                        match self.chain.provider().get_gas_price().await {
-                            Ok(gas_price) => {
-                                tracing::debug!("Using legacy gas price: {}", gas_price);
-                                Ok(tx.with_gas_price(gas_price))
-                            }
-                            Err(legacy_error) => Err(EoaExecutorWorkerError::RpcError {
-                                message: format!(
-                                    "Failed to get legacy gas price: {}",
-                                    engine_core::error::rpc_error_diagnostic(&legacy_error)
-                                ),
-                                inner_error: legacy_error.to_engine_error(&self.chain),
-                            }),
-                        }
-                    } else {
-                        Err(EoaExecutorWorkerError::TransactionBuildFailed {
-                            message: "EIP7702 transactions not supported on chain".to_string(),
-                        })
-                    }
-                } else {
-                    // Other EIP-1559 error
-                    Err(EoaExecutorWorkerError::RpcError {
-                        message: format!(
-                            "Failed to estimate EIP-1559 fees: {}",
-                            engine_core::error::rpc_error_diagnostic(&eip1559_error)
-                        ),
-                        inner_error: eip1559_error.to_engine_error(&self.chain),
-                    })
-                }
-            }
+        })
+        .await?;
+        if let Some((max, priority)) = quote {
+            let mut result = tx;
+            result.max_fee_per_gas.get_or_insert(max);
+            result.max_priority_fee_per_gas.get_or_insert(priority);
+            return Ok(result);
         }
+        if tx.max_fee_per_gas.is_some() || tx.max_priority_fee_per_gas.is_some() {
+            return Err(EoaExecutorWorkerError::TransactionBuildFailed {
+                message: "Cannot estimate explicit EIP-1559 fees on this chain; refusing legacy fallback that would discard caller fee limits".into(),
+            });
+        }
+        if tx.authorization_list().is_some() {
+            return Err(EoaExecutorWorkerError::TransactionBuildFailed {
+                message: "EIP7702 transactions not supported on chain".into(),
+            });
+        }
+        Ok(tx.with_gas_price(self.gas_price(fees).await?))
     }
 
     pub async fn build_typed_transaction(
         &self,
         request: &EoaTransactionRequest,
         nonce: u64,
+    ) -> Result<TypedTransaction, EoaExecutorWorkerError> {
+        self.build_with_fees(request, nonce, &FeeReads::default())
+            .await
+    }
+
+    async fn build_with_fees<'a>(
+        &'a self,
+        request: &EoaTransactionRequest,
+        nonce: u64,
+        fees: &FeeReads<'a>,
     ) -> Result<TypedTransaction, EoaExecutorWorkerError> {
         crate::recovery::validate_eoa_nonce(request, nonce).await?;
         // Build transaction request from stored data
@@ -419,72 +433,31 @@ impl<C: Chain> EoaExecutorWorker<C> {
             tx_request = tx_request.with_gas_limit(gas_limit);
         }
 
-        // Handle gas fees - either from user settings or estimation
-        tx_request = if let Some(type_data) = &request.transaction_type_data {
-            // User provided gas settings - respect them first
-            match type_data {
-                TransactionTypeData::Eip1559(data) => {
-                    let mut req = tx_request;
-                    if let Some(max_fee) = data.max_fee_per_gas {
-                        req = req.with_max_fee_per_gas(max_fee);
-                    }
-                    if let Some(max_priority) = data.max_priority_fee_per_gas {
-                        req = req.with_max_priority_fee_per_gas(max_priority);
-                    }
-
-                    // if either not set, estimate the other one
-                    if req.max_fee_per_gas.is_none() || req.max_priority_fee_per_gas.is_none() {
-                        req = self.estimate_gas_fees(req).await?;
-                    }
-
-                    req
-                }
-                TransactionTypeData::Legacy(data) => {
-                    if let Some(gas_price) = data.gas_price {
-                        tx_request.with_gas_price(gas_price)
-                    } else {
-                        let gas_price =
-                            self.chain.provider().get_gas_price().await.map_err(|e| {
-                                EoaExecutorWorkerError::RpcError {
-                                    message: format!(
-                                        "Failed to get legacy gas price: {}",
-                                        engine_core::error::rpc_error_diagnostic(&e)
-                                    ),
-                                    inner_error: e.to_engine_error(&self.chain),
-                                }
-                            })?;
-                        tx_request.with_gas_price(gas_price)
-                    }
-                }
-                TransactionTypeData::Eip7702(data) => {
-                    let mut req = tx_request;
-                    if let Some(authorization_list) = &data.authorization_list {
-                        // Authorization signatures are admitted intent. Recipient
-                        // code cannot justify deleting entries, including entries
-                        // signed by other authorities in the same transaction.
-                        if !authorization_list.is_empty() {
-                            req = req.with_authorization_list(authorization_list.clone());
-                        }
-                    }
-                    if let Some(max_fee) = data.max_fee_per_gas {
-                        req = req.with_max_fee_per_gas(max_fee);
-                    }
-                    if let Some(max_priority) = data.max_priority_fee_per_gas {
-                        req = req.with_max_priority_fee_per_gas(max_priority);
-                    }
-
-                    // if either not set, estimate the other one
-                    if req.max_fee_per_gas.is_none() || req.max_priority_fee_per_gas.is_none() {
-                        req = self.estimate_gas_fees(req).await?;
-                    }
-
-                    req
-                }
+        match &request.transaction_type_data {
+            Some(TransactionTypeData::Legacy(data)) => {
+                let price = match data.gas_price {
+                    Some(explicit) => explicit,
+                    None => self.gas_price(fees).await?,
+                };
+                tx_request = tx_request.with_gas_price(price);
             }
-        } else {
-            // No user settings - estimate appropriate fees
-            self.estimate_gas_fees(tx_request).await?
-        };
+            Some(TransactionTypeData::Eip1559(data)) => {
+                tx_request.max_fee_per_gas = data.max_fee_per_gas;
+                tx_request.max_priority_fee_per_gas = data.max_priority_fee_per_gas;
+            }
+            Some(TransactionTypeData::Eip7702(data)) => {
+                // Recipient code cannot justify deleting admitted authorizations.
+                if let Some(list) = &data.authorization_list
+                    && !list.is_empty()
+                {
+                    tx_request = tx_request.with_authorization_list(list.clone());
+                }
+                tx_request.max_fee_per_gas = data.max_fee_per_gas;
+                tx_request.max_priority_fee_per_gas = data.max_priority_fee_per_gas;
+            }
+            None => {}
+        }
+        tx_request = self.estimate_gas_fees(tx_request, fees).await?;
 
         // Estimate gas if needed
         if tx_request.gas.is_none() {
@@ -631,21 +604,6 @@ impl<C: Chain> EoaExecutorWorker<C> {
         })?;
 
         Ok(typed_tx.into_signed(signature))
-    }
-
-    async fn build_and_sign_transaction(
-        &self,
-        request: &EoaTransactionRequest,
-        nonce: u64,
-    ) -> Result<Signed<TypedTransaction>, EoaExecutorWorkerError> {
-        crate::recovery::validate("eoa", &request.transaction_id, request)
-            .await
-            .map_err(crate::recovery::eoa_error)?;
-        let typed_tx = self.build_typed_transaction(request, nonce).await?;
-        self.validate_supplied_gas(request, &typed_tx).await?;
-
-        self.sign_transaction(typed_tx, &request.signing_credential)
-            .await
     }
 
     /// Supplied gas used to bypass all node validation, allowing a permanently

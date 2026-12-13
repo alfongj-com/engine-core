@@ -1,25 +1,17 @@
 # Formal verification
 
-## Decision
-
-Use **TLA+/TLC for distributed state transitions** and **Kani for the actual Rust
-fee arithmetic**. The models explore scheduling and failure combinations that
-are difficult to exercise reliably in tests. Kani imports the same dependency-free
-fee module used by the executor and checks machine-integer assertions.
-
-[TLC](https://docs.tlapl.us/using:tlc:start) explores finite state spaces.
-[Kani](https://model-checking.github.io/kani/) checks Rust assertions, arithmetic
-and memory safety, but [does not model concurrent programs](https://model-checking.github.io/kani/limitations.html).
-[Lean](https://lean-lang.org/doc/reference/latest/Introduction/) is a good fit for
-inductive mathematical proofs. For this repository, proving a second handwritten
-implementation in Lean would still leave the Rust/Redis correspondence to prove.
-We chose direct Rust checks and explicit protocol models first. This is a project
-decision, not a claim that Lean cannot verify systems code.
+[TLA+ and TLC](https://docs.tlapl.us/using:tlc:start) explore finite protocol
+models under different schedules and failures. [Kani](https://model-checking.github.io/kani/)
+checks the actual Rust rules for journal decisions, group limits, signer routing,
+recovery credits and fee arithmetic. Tests cross the boundaries into SQL, Redis,
+signed transactions, HTTP and local chains.
 
 ## What is checked
 
 | Area | Properties | Evidence and limits |
 |---|---|---|
+| Pool assignment | One ID retains its request and signer across races, growth, crashes and retirement | [PoolAssignment and Rust routing](pools.md#poolassignment) |
+| Execution authority | Full journal decision matrix, replay ownership across signers, unsigned rejection, exact dispatch, terminal attribution and conflict halt | [PooledExecution and production Rust](pools.md) |
 | Journal groups | Serial staging, atomic range rollback, no early success, fresh health snapshots, durable contradictory terminal halt | [Model and crash cuts](group-commit.md) |
 | Wallet scheduling | Concurrent arrival cannot lose a wakeup, stale completion cannot duplicate a live wallet job | [EoaWake model and Redis tests](group-commit.md#eoawake) |
 | Queue ownership | Stale leases cannot commit; aborted EXEC is not success; physical WATCH sessions cannot interfere; ID reuse preserves live data and cancellation | [Queue model and Redis regressions](queue.md) |
@@ -51,10 +43,8 @@ records its exact case count. Each positive configuration exhausts its declared
 finite bounds; each fault or reachability case must produce its named counterexample.
 The [unsigned EOA failure model](eoa-preparation-failure.md) includes crash/rebuild
 recovery, competing broadcast authority and negative resurrection witnesses.
-[Historical evidence](https://github.com/alfongj-com/engine-core/blob/load-tests/formal/evidence/README.md)
-retains earlier source scopes. The [PR handoff](../WORK_IN_PROGRESS.md) identifies
-the current validation and measured results. No model proves a TPS target or
-composes automatically into a whole-service proof.
+The [coverage inventory](coverage.md) describes remaining gaps. No model proves
+a TPS target or composes automatically into a whole-service proof.
 
 ## Run locally
 
@@ -69,7 +59,7 @@ only verified bytes replace the destination after successful completion.
 ```sh
 python3 -m unittest discover -s formal -p 'test_*.py' -v
 python3 formal/check.py
-python3 formal/fees/check.py
+python3 formal/rust/check.py
 ```
 
 Use `python3 formal/check.py --only EoaRecovery` for one model family. Results and
@@ -83,8 +73,8 @@ is not checked. CI runs both formal suites and the real Redis regressions. It ne
 2. [`source-map.json`](source-map.json) fingerprints the mapped code. Changing it
    fails the model gate until a reviewer updates the model/assumptions/tests and
    records the new hashes. Hashes are a **review tripwire, not a refinement proof**.
-3. Fee harnesses compile the production module directly; no copied fee algorithm
-   stands in for it. Independent mathematical assertions provide the oracle.
+3. Rust harnesses compile the production modules directly. Separate assertions
+   and the journal decision matrix specify the expected behavior.
 4. Counterexamples that expose current bugs become real Redis/Rust regressions.
 
 When changing a mapped file, explain the affected transition in the PR, update
@@ -112,6 +102,5 @@ separates atomic SQLite commit from atomic Redis CAS; it deliberately permits a
 crash between them. Successful durable filesystem writes and exclusive local
 file locking are trusted components, not proved by TLC.
 
-The [coverage map](coverage.md) lists the remaining work. Existing integration,
-fault-injection and public-chain evidence in [verification](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/verification.md)
-remains necessary; these models cannot replace it.
+Run the [local restart and settlement exercise](../scripts/local_pool.py) to
+check implementation behavior alongside the formal suites.

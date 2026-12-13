@@ -21,12 +21,12 @@ fn proof(outcome: &str, checkpoint: u64) -> Value {
 fn remove_indexes(f: &Fixture) {
     let _owner = owner_lock(&f.path, false).unwrap();
     connection(&f.path, false).unwrap().execute_batch(
-        "DROP INDEX IF EXISTS terminal_evidence_id_sequence; DROP INDEX IF EXISTS attempts_id_sequence;"
+        "DROP INDEX IF EXISTS terminal_evidence_id_sequence; DROP INDEX IF EXISTS attempts_id_sequence; DROP INDEX IF EXISTS live_admission_ids;"
     ).unwrap();
 }
 fn indexes(f: &Fixture) -> Vec<String> {
     let conn = connection(&f.path, true).unwrap();
-    let mut statement = conn.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name IN ('terminal_evidence_id_sequence','attempts_id_sequence') ORDER BY name").unwrap();
+    let mut statement = conn.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name IN ('terminal_evidence_id_sequence','attempts_id_sequence','live_admission_ids') ORDER BY name").unwrap();
     let rows = statement
         .query_map([], |r| r.get(0))
         .unwrap()
@@ -60,8 +60,8 @@ async fn legacy_restart_indexes_preserve_wire_history_first_proof_and_conflict_h
     f.initialize().await;
     assert_eq!(
         indexes(&f).len(),
-        2,
-        "fresh initialization needs both indexes"
+        3,
+        "fresh initialization needs all query indexes"
     );
     let j = f.open().await;
     admit(&j, "eoa", "pending", request("pending")).await;
@@ -90,8 +90,12 @@ async fn legacy_restart_indexes_preserve_wire_history_first_proof_and_conflict_h
     let j = f.open().await; // Production migration, not a direct helper test.
     assert_eq!(snapshot(&f, "after.json"), before);
     assert_eq!(redis.get::<_, String>(&key).await.unwrap(), marker_before);
-    assert_eq!(indexes(&f).len(), 2);
+    assert_eq!(indexes(&f).len(), 3);
     for (sql, index) in [
+        (
+            "SELECT id FROM admissions WHERE state='admitted' AND id>? ORDER BY id LIMIT 16",
+            "live_admission_ids",
+        ),
         (
             "SELECT replay_key,payload FROM attempts WHERE id=? ORDER BY sequence DESC LIMIT 1",
             "attempts_id_sequence",
@@ -254,7 +258,7 @@ async fn legacy_second_index_failure_rolls_back_first_and_refuses_startup() {
             .unwrap();
     }
     let j = f.open().await;
-    assert_eq!(indexes(&f).len(), 2);
+    assert_eq!(indexes(&f).len(), 3);
     assert_eq!(snapshot(&f, "ddl-retry.json"), before);
     drop(j);
     f.cleanup(&[]).await;
@@ -270,7 +274,7 @@ async fn cancelled_startup_retains_owner_until_blocking_ddl_finishes() {
     // helper below is the same owned startup operation that open() awaits.
     j.db(|conn| {
         conn.execute_batch(
-            "DROP INDEX terminal_evidence_id_sequence; DROP INDEX attempts_id_sequence;",
+            "DROP INDEX terminal_evidence_id_sequence; DROP INDEX attempts_id_sequence; DROP INDEX live_admission_ids;",
         )?;
         Ok(())
     })
@@ -331,7 +335,7 @@ async fn cancelled_startup_retains_owner_until_blocking_ddl_finishes() {
     })
     .await
     .unwrap();
-    assert_eq!(indexes(&f).len(), 2);
+    assert_eq!(indexes(&f).len(), 3);
     drop(owner);
     let j = f.open().await;
     j.ensure_healthy().await.unwrap();

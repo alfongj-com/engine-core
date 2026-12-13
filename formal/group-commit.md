@@ -38,7 +38,8 @@ reservation. No assumption is made that every authorized wire reached a node.
 [HealthSnapshot.tla](tla/HealthSnapshot.tla) covers three probes, overlapping
 arrivals, loss of Redis, disconnection, and shutdown. A positive reply belongs
 to a successful check that **started after the probe arrived**. [The owner](../core/src/recovery/health.rs)
-swaps out the subscription channel before reading either store. Callers that
+swaps out the subscription channel before reading either store. A standalone
+probe, reader or writer can own that fresh observation. Callers that
 arrive during repair cannot subscribe to the old result. There is no TTL. Lane,
 capacity and owned-operation guards retain their original ordering. A waiter
 can leave before registration. The owner must finish repair even if its client

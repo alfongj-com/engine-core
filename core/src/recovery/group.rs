@@ -7,8 +7,9 @@ use super::*;
 use std::collections::{HashMap, VecDeque};
 use tokio::sync::oneshot;
 
-const MAX_ROWS: usize = 64;
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(test)]
+use policy::MAX_BYTES;
+use policy::MAX_ROWS;
 
 pub(super) enum Change<T> {
     Unchanged(T),
@@ -51,11 +52,7 @@ impl<T: Send + 'static> Group<T> {
         let (mut rows, mut bytes) = (0usize, 0usize);
         let mut entries = Vec::new();
         while let Some(next) = queue.front() {
-            // A single legal record can exceed the packing target. It then
-            // runs alone, subject to the independent record size limit.
-            if !entries.is_empty()
-                && (rows + next.rows > MAX_ROWS || bytes.saturating_add(next.bytes) > MAX_BYTES)
-            {
+            if !policy::fits(rows, bytes, next.rows, next.bytes) {
                 break;
             }
             rows += next.rows;

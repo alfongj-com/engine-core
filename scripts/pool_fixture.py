@@ -1,0 +1,364 @@
+"""Loopback-only, disposable processes shared by the pool demo and benchmarks."""
+import concurrent.futures
+import contextlib
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+
+from local_eoa_throughput import redis_ready
+from local_solana_recovery import ROOT, port, stop
+
+EVM_RECIPIENT = "0x1111111111111111111111111111111111111111"
+EVM_FUNDS = 10**24
+SOL_FUNDS = 100_000_000_000
+SOL_AMOUNT = 1_000
+PREFIX = "/v1/pools/payments"
+TOKEN_HEADER = "x-engine-signing-token"
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def build_binaries(directory):
+    if directory:
+        path = directory.resolve()
+    else:
+        subprocess.run(["cargo", "build", "--release", "--locked", "-p", "thirdweb-engine", "--bins"],
+                       cwd=ROOT, check=True)
+        path = ROOT / "target" / "release"
+    for binary in ("thirdweb-engine", "engine-pool"):
+        require(os.access(path / binary, os.X_OK), f"Missing executable {path / binary}")
+    return path
+
+
+def tool(name, override=None):
+    binary = shutil.which(str(override or name))
+    if not binary:
+        raise SystemExit(f"Install {name} or add it to PATH.")
+    return str(Path(binary).resolve())
+
+
+class Client:
+    """Reuse loopback sockets per thread. No redirects, implicit retries or HTTP proxies."""
+    def __init__(self, number):
+        self.number = number
+        self.local = threading.local()
+
+    def request(self, path, body=None, headers=None):
+        if not hasattr(self.local, "socket"):
+            self.local.socket = http.client.HTTPConnection("127.0.0.1", self.number, timeout=20)
+        conn = self.local.socket
+        try:
+            conn.request("GET" if body is None else "POST", path,
+                         None if body is None else json.dumps(body).encode(),
+                         {"Content-Type": "application/json", **(headers or {})})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        except Exception:
+            conn.close()
+            raise
+
+    def rpc(self, method, params):
+        code, result = self.request("/", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        require(code == 200 and "result" in result, f"Local RPC {method} failed: {result.get('error')}")
+        return result["result"]
+
+    def close(self):
+        if hasattr(self.local, "socket"):
+            self.local.socket.close()
+
+
+class Fixture:
+    def __init__(self, directory, binaries, families, members, *, solana_bin_dir=None,
+                 window=50, workers=100, block_seconds=1, depth=2, poll_seconds=1, lease_seconds=600):
+        self.dir = Path(directory).resolve()
+        self.bins = binaries
+        self.families = tuple(families)
+        self.members = members
+        self.window, self.workers = window, workers
+        self.block_seconds, self.depth = block_seconds, depth
+        self.poll_seconds, self.lease_seconds = poll_seconds, lease_seconds
+        self.solana_bin_dir = solana_bin_dir
+        self.redis_port = port()
+        self.http = Client(port())
+        self.evm = Client(port())
+        self.sol = Client(port(True))
+        self.journal = self.dir / "recovery.sqlite"
+        self.keys = self.dir / "payments.pool.json"
+        self.token = uuid.uuid4().hex + uuid.uuid4().hex
+        self.auth = {TOKEN_HEADER: self.token}
+        self.children = []
+        self.logs = []
+        # Do not inherit credentials, application overrides, proxies or real CLI profiles.
+        self.clean = {k: os.environ[k] for k in ("PATH", "LANG", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
+                      if k in os.environ}
+        self.clean.update(HOME=str(self.dir), TMPDIR=str(self.dir), RUST_LOG="warn")
+        self.version = {}
+
+    def spawn(self, name, command, env=None):
+        stream = (self.dir / (name + ".log")).open("ab")
+        self.logs.append(stream)
+        child = subprocess.Popen(list(map(str, command)), cwd=ROOT / "server" if env else self.dir,
+                                 env=env or self.clean, stdout=stream, stderr=subprocess.STDOUT)
+        self.children.append((name, child))
+        return child
+
+    def wait(self, check, label, timeout=60):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for name, child in self.children:
+                if child.poll() is not None:
+                    raise RuntimeError(f"{name} exited unexpectedly with code {child.returncode}")
+            try:
+                result = check()
+                if result:
+                    return result
+            except (OSError, http.client.HTTPException):
+                pass
+            time.sleep(0.1)
+        raise TimeoutError(f"Timeout waiting for {label}")
+
+    def pool_command(self, *args):
+        output = subprocess.check_output([self.bins / "engine-pool", *args], cwd=self.dir, env=self.clean)
+        return json.loads(output)[0]
+
+    def start(self):
+        self.public = self.pool_command("generate", "--name", "payments", "--out", self.keys,
+                                       "--evm", str(self.members if "evm" in self.families else 0),
+                                       "--solana", str(self.members if "solana" in self.families else 0))
+        require(self.public == self.pool_command("inspect", "--file", self.keys), "Pool readback failed")
+        self.funded = self.public
+        database = self.dir / "redis"
+        database.mkdir(mode=0o700)
+        self.spawn("redis", [tool("redis-server", os.environ.get("REDIS_SERVER_BIN")),
+                             "--bind", "127.0.0.1", "--port", self.redis_port, "--dir", database,
+                             "--save", "", "--appendonly", "yes", "--appendfsync", "always"])
+        self.wait(lambda: redis_ready(self.redis_port), "disposable Redis")
+        if "evm" in self.families:
+            self.start_evm()
+        if "solana" in self.families:
+            self.start_solana()
+
+        self.env = dict(self.clean, APP_ENVIRONMENT="production", ENGINE_SIGNER_POOLS_FILE=str(self.keys),
+                        ENGINE_SIGNING_TOKEN=self.token, APP__REDIS__URL=f"redis://127.0.0.1:{self.redis_port}/",
+                        APP__SERVER__HOST="127.0.0.1", APP__SERVER__PORT=str(self.http.number),
+                        APP__RECOVERY__JOURNAL_PATH=str(self.journal), APP__QUEUE__EXECUTION_NAMESPACE=uuid.uuid4().hex,
+                        APP__QUEUE__LOCAL_CONCURRENCY=str(self.workers), APP__QUEUE__POLLING_INTERVAL_MS="20",
+                        APP__QUEUE__LEASE_DURATION_SECONDS=str(self.lease_seconds), APP__QUEUE__EOA_MAX_INFLIGHT=str(self.window),
+                        APP__QUEUE__SOLANA_CONFIRMATION_POLL_INTERVAL_SECONDS=str(self.poll_seconds))
+        if "evm" in self.families:
+            self.env.update(APP__EVM_RPC__ENDPOINTS__31337__URL=f"http://127.0.0.1:{self.evm.number}",
+                            APP__EVM_RPC__ENDPOINTS__31337__FINALITY__MODE="depth",
+                            APP__EVM_RPC__ENDPOINTS__31337__FINALITY__CONFIRMATIONS=str(self.depth))
+        for network in ("LOCAL", "DEVNET", "MAINNET"):
+            self.env[f"APP__SOLANA__{network}__HTTP_URL"] = f"http://127.0.0.1:{self.sol.number}"
+            self.env[f"APP__SOLANA__{network}__WS_URL"] = f"ws://127.0.0.1:{self.sol.number + 1}"
+        for queue in ("WEBHOOK", "EXTERNAL_BUNDLER_SEND", "USEROP_CONFIRM", "EOA_EXECUTOR", "SOLANA_EXECUTOR"):
+            concurrency = {"EOA_EXECUTOR": self.workers if "evm" in self.families else 1,
+                           "SOLANA_EXECUTOR": self.workers if "solana" in self.families else 1}.get(queue, 1)
+            self.env[f"APP__QUEUE__{queue}_WORKERS"] = str(concurrency)
+        self.command("--initialize-recovery")
+        self.start_engine()
+
+    def start_evm(self):
+        self.spawn("anvil", [tool("anvil", os.environ.get("ANVIL_BIN")), "--port", self.evm.number,
+                             "--host", "127.0.0.1", "--chain-id", "31337", "--block-time", self.block_seconds,
+                             "--gas-limit", "100000000", "--silent"])
+        self.wait(lambda: self.evm.rpc("eth_chainId", []) == "0x7a69", "disposable Anvil")
+        self.version["anvil"] = self.evm.rpc("web3_clientVersion", [])
+        for address in self.public["evm"]:
+            self.evm.rpc("anvil_setBalance", [address, hex(EVM_FUNDS)])
+
+    def start_solana(self):
+        self.sol_recipient = self.pool_command("generate", "--name", "recipient", "--out",
+                                               self.dir / "recipient.pool.json", "--solana", "1")["solana"][0]
+        accounts = self.dir / "genesis-accounts"
+        accounts.mkdir(mode=0o700)
+        for address in [self.sol_recipient, *self.public["solana"]]:
+            data = {"pubkey": address, "account": {"lamports": SOL_FUNDS, "data": ["", "base64"],
+                    "owner": "11111111111111111111111111111111", "executable": False, "rentEpoch": 0, "space": 0}}
+            (accounts / f"{address}.json").write_text(json.dumps(data))
+        validator = tool("solana-test-validator", self.solana_bin_dir / "solana-test-validator" if self.solana_bin_dir else None)
+        self.spawn("validator", [validator, "--quiet", "--reset", "--ledger", self.dir / "ledger",
+                                 "--rpc-port", self.sol.number, "--faucet-port", port(), "--gossip-port", port(),
+                                 "--dynamic-port-range", "25000-25200", "--bind-address", "127.0.0.1",
+                                 "--account-dir", accounts])
+        self.wait(lambda: self.sol.rpc("getHealth", []) == "ok", "disposable Solana validator", 120)
+        self.version["agave"] = self.sol.rpc("getVersion", [])["solana-core"]
+        # At genesis getHealth can succeed before a finalized bank is available.
+        self.wait(lambda: self.sol.rpc("getSlot", [{"commitment": "finalized"}]) > 0,
+                  "a finalized local slot")
+        require(self.sol_balance(self.sol_recipient) == SOL_FUNDS, "Incorrect genesis balance")
+
+    def sol_balance(self, address):
+        return self.sol.rpc("getBalance", [address, {"commitment": "finalized"}])["value"]
+
+    def command(self, *options, env=None, expect_error=False):
+        result = subprocess.run([self.bins / "thirdweb-engine", *options], cwd=ROOT / "server",
+                                env=env or self.env, timeout=45, capture_output=True)
+        require((result.returncode != 0) == expect_error, f"Unexpected result from engine {' '.join(options)}")
+        return result
+
+    def start_engine(self):
+        self.engine = self.spawn("engine", [self.bins / "thirdweb-engine"], self.env)
+        self.wait(lambda: self.http.request("/health")[0] == 200, "Engine health")
+        code, result = self.http.request("/v1/pools", headers=self.auth)
+        require(code == 200 and result["result"] == [self.public], "Public members differ from verified keys")
+
+    def stop_engine(self, crash=False):
+        self.http.close()
+        stop(self.engine, crash)
+        self.children.remove(("engine", self.engine))
+
+    def body(self, family, identifier):
+        if family == "evm":
+            return {"chainId": 31337, "idempotencyKey": identifier,
+                    "transaction": {"to": EVM_RECIPIENT, "value": "0x1", "gasLimit": 21000}}
+        return {"chainId": "solana:local", "idempotencyKey": identifier,
+                "transfer": {"to": self.sol_recipient, "lamports": SOL_AMOUNT}}
+
+    def submit(self, family, identifier, *, archived_signer=None):
+        code, data = self.http.request(f"{PREFIX}/{family}", self.body(family, identifier), self.auth)
+        require(code == 202, f"{family} admission returned {code}")
+        record = data["result"]
+        expected = [archived_signer] if archived_signer is not None else self.public[family]
+        require(record["transactionId"] == identifier and record["pool"] == "payments"
+                and record["signerAddress"] in expected, "Unrecognized assignment")
+        return record["signerAddress"]
+
+    def status(self, identifier):
+        code, data = self.http.request(f"{PREFIX}/transactions/{identifier}", headers=self.auth)
+        require(code == 200, f"Status returned {code}")
+        return data["result"]
+
+    @contextlib.contextmanager
+    def read(self):
+        with contextlib.closing(sqlite3.connect(f"{self.journal.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+            db.execute("BEGIN")
+            yield db
+
+    def counts(self):
+        with self.read() as db:
+            return db.execute("SELECT COUNT(*),COUNT(replay_key),COUNT(*) FILTER(WHERE state='terminal') FROM admissions").fetchone()
+
+    def close(self):
+        for client in (self.http, self.evm, self.sol):
+            client.close()
+        for _, child in reversed(self.children):
+            stop(child)
+        for stream in self.logs:
+            stream.close()
+
+
+@contextlib.contextmanager
+def local_fixture(*args, **kwargs):
+    with tempfile.TemporaryDirectory(prefix="engine-pools-") as directory:
+        fixture = Fixture(directory, *args, **kwargs)
+        try:
+            fixture.start()
+            yield fixture
+        finally:
+            fixture.close()
+
+
+def verify_transfers(fixture, assignments, *, all_statuses=False):
+    """Independently bind every ID to its replay key, signed attempt, receipt and payer debits.
+
+    Run outside the timed window. No successful result can rely on the HTTP count alone.
+    """
+    from collections import Counter, defaultdict
+
+    count = len(assignments)
+    require(fixture.counts() == (count, count, count), "Unsettled or unexpected journal records")
+    with fixture.read() as db:
+        rows = db.execute("""
+            SELECT a.id,a.kind,a.replay_key,t.evidence
+            FROM admissions AS a JOIN terminal_evidence AS t USING(id)""").fetchall()
+        attempts = defaultdict(set)
+        for identifier, replay, body in db.execute("SELECT id,replay_key,payload FROM attempts"):
+            wire = json.loads(body)
+            attempts[identifier].add((replay, wire.get("transactionHash", wire.get("signature"))))
+        pending = db.execute("SELECT COUNT(*) FROM projection_pending").fetchone()[0]
+        halted = db.execute("SELECT halted FROM control").fetchone()[0]
+    require(not pending and not halted, "Pending or halted authority")
+    require(len(rows) == len({row[2] for row in rows}) == count and
+            set(assignments) == {row[0] for row in rows} == set(attempts),
+            "Inconsistent terminal identities or duplicate replay ownership")
+    checked = set()
+    work = []
+    for identifier, kind, replay, evidence in rows:
+        wallet = assignments[identifier]
+        proof = json.loads(evidence)
+        require(proof["outcome"] == "success", "Unexpected terminal failure")
+        family = "evm" if kind == "eoa" else "solana"
+        identity = proof["transactionHash" if family == "evm" else "signature"]
+        require((replay, identity) in attempts[identifier] and all(key == replay for key, _ in attempts[identifier]),
+                "Winning receipt is not bound to the original replay identity")
+        if family == "solana":
+            require(len(attempts[identifier]) == 1 and replay == f"solana:solana:local:{identity}",
+                    "Solana signature changed")
+        if all_statuses or wallet not in checked:
+            status = fixture.status(identifier)
+            require(status["transactionId"] == identifier and status["signerAddress"] == wallet
+                    and status["state"] == "terminal" and status["outcome"] == "success"
+                    and status.get("transactionHash", status.get("signature")) == identity,
+                    "Status endpoint disagrees with durable settlement")
+            checked.add(wallet)
+        work.append((family, wallet, identity, replay, proof))
+
+    def receipt(item):
+        family, wallet, identity, replay, proof = item
+        if family == "evm":
+            tx = fixture.evm.rpc("eth_getTransactionByHash", [identity])
+            result = fixture.evm.rpc("eth_getTransactionReceipt", [identity])
+            nonce = int(tx["nonce"], 16)
+            require(result["status"] == "0x1" and tx["from"].lower() == wallet.lower()
+                    and tx["to"].lower() == EVM_RECIPIENT and int(tx["value"], 16) == 1
+                    and tx["hash"] == result["transactionHash"] == identity
+                    and replay == f"evm:31337:{wallet.lower()}:{nonce}"
+                    and result["blockHash"] == proof["finality"]["blockHash"]
+                    and int(result["blockNumber"], 16) == proof["finality"]["blockNumber"],
+                    "Invalid EVM receipt, amount, nonce or sender")
+            return family, wallet, nonce, 1 + int(result["gasUsed"], 16) * int(result["effectiveGasPrice"], 16)
+        result = fixture.sol.rpc("getTransaction", [identity, {
+            "commitment": "finalized", "maxSupportedTransactionVersion": 0, "encoding": "json"}])
+        meta, tx = result["meta"], result["transaction"]
+        keys = tx["message"]["accountKeys"]
+        dest = keys.index(fixture.sol_recipient)
+        require(tx["signatures"] == [identity] and result["slot"] == proof["slot"]
+                and meta["err"] is None and keys[0] == wallet
+                and meta["postBalances"][dest] - meta["preBalances"][dest] == SOL_AMOUNT,
+                "Invalid Solana receipt, amount, signature or payer")
+        return family, wallet, None, SOL_AMOUNT + meta["fee"]
+
+    debits, distribution, nonces = Counter(), Counter(), defaultdict(set)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        for family, signer, nonce, cost in pool.map(receipt, work):
+            debits[signer] += cost
+            distribution[signer] += 1
+            if family == "evm":
+                nonces[signer].add(nonce)
+    if "evm" in fixture.families:
+        for wallet in fixture.public["evm"]:
+            require(nonces[wallet] == set(range(distribution[wallet]))
+                    and int(fixture.evm.rpc("eth_getTransactionCount", [wallet, "latest"]), 16) == distribution[wallet]
+                    and int(fixture.evm.rpc("eth_getBalance", [wallet, "latest"]), 16) == (EVM_FUNDS if wallet in fixture.funded["evm"] else 0) - debits[wallet],
+                    "EVM nonce gap, duplicate or incorrect sender debit")
+        require(int(fixture.evm.rpc("eth_getBalance", [EVM_RECIPIENT, "latest"]), 16)
+                == sum(distribution[w] for w in fixture.public["evm"]), "Incorrect EVM settlement total")
+    if "solana" in fixture.families:
+        for wallet in fixture.public["solana"]:
+            require(fixture.sol_balance(wallet) == (SOL_FUNDS if wallet in fixture.funded["solana"] else 0) - debits[wallet], "Incorrect Solana payer debit")
+        require(fixture.sol_balance(fixture.sol_recipient) - SOL_FUNDS
+                == SOL_AMOUNT * sum(distribution[w] for w in fixture.public["solana"]), "Incorrect SOL settlement total")
+    return {family: [distribution[w] for w in fixture.public[family]] for family in fixture.families}

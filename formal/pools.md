@@ -1,0 +1,91 @@
+# Signer pools and execution authority
+
+## What the Rust checks cover
+
+[The proof crate](rust/src/lib.rs) imports three production modules by path.
+It uses symbolic integer, boolean and enum inputs, including invalid indexes,
+empty pools, full counters and clock reversal. Reproduce with
+`python3 formal/rust/check.py`. Its negative controls must fail at specified
+assertions in temporary source trees.
+
+| Decision | Production code | Independent check |
+|---|---|---|
+| Choose a signer | [routing.rs](../core/src/pools/routing.rs) | For 1–256 members, the entire 64-bit hash falls in the selected bucket. A retry gets the looked-up index or fails if the pin is absent or invalid. |
+| Authorize an action | [policy.rs](../core/src/recovery/policy.rs) | [The reference matrix](rust/src/state_table.rs) lists all 7 phases × 13 action variants including flag combinations. Check each result and independently exclude sending after unsigned failure, cancellation or quarantine. |
+| Bound group size | [fits](../core/src/recovery/policy.rs) | No wrapped sum, no group above 64 rows, and no multi-request group above 4 MiB. A single large legal item can run alone. |
+| Spend a Solana recovery grant | [recovery_credit](../core/src/recovery/policy.rs) | Monotone consumption up to 20, no second credit inside two seconds, no replenishment on clock rollback and no grant for malformed counters or times. |
+| Adjust replacement fees | [fee_math.rs](../executors/src/eoa/worker/fee_math.rs) | [Arithmetic specification](fees.md) including caps, priority and overflow. |
+
+SQL derives the phase while holding authority. A positive policy result is
+necessary but insufficient. Matching the original payload, signed bytes,
+replay key, receipt and chain, checking ownership, persisting the change and
+validating continuity remain separate obligations. The matrix checks the
+**decision function**, including invalid combinations. It cannot prove SQL
+always supplies the right inputs, or that no caller bypasses the function.
+
+## PoolAssignment
+
+[PoolAssignment.tla](tla/PoolAssignment.tla) follows one global identifier,
+three competing request fingerprints and two keys. Membership can change on
+restart. One caller can win between another's read and commit. Publication,
+loss of the projection, retries and a terminal decision all interleave.
+
+* [Pool handlers](../server/src/http/routes/pools.rs) load the original
+  assignment before selecting. [Routing](../core/src/pools.rs) orders keys
+  by public address. For fresh work it hashes the framed pool, chain and ID.
+  The journal compares the full canonical job, including the public credential.
+* [Startup inventory](../core/src/recovery/inventory.rs) checks unresolved
+  assignments before workers run. Changing indexes cannot change a pin.
+  After terminal settlement, an exact retry can return the archived public
+  identity without requiring the retired private key.
+* The model's queue bit denotes live work eligible for execution. Stale Redis
+  objects have no independent send authority. [Journal groups](group-commit.md)
+  and the [checkpoint protocol](disaster-recovery.md) cover the storage steps.
+
+Six fault cases exercise overwrites, missing pins, changed assignment, premature
+publication, skipped comparison and amnesia. Five witnesses require a changed
+hash bucket after growth, recovery, collision rejection, retirement and archived
+retry to be reachable.
+
+## PooledExecution
+
+[PooledExecution.tla](tla/PooledExecution.tla) starts after two immutable
+admissions. The payers can be identical or distinct on one EVM or Solana
+network. Each intent has two possible wire labels. On EVM a nonce is scoped
+to its sender. On Solana a signature is scoped to its network. Equal nonce
+numbers on independent EOAs can settle concurrently. An EVM replacement
+retains the same replay key. A Solana retry retains the exact signed wire.
+
+[Broadcast](../core/src/recovery/broadcast.rs), [unsigned failure](../core/src/recovery/preparation_failure.rs)
+and [terminal settlement](../core/src/recovery/terminal.rs) compete for
+journal authority. Either an unsigned failure wins or the attempt is retained.
+Rebuilding queues cannot issue a new authorization for settled, failed or
+quarantined work. Bytes already dispatched can still land. Inclusion can
+change until finality. Settlement requires the winning authorized wire, and
+contradictory proof halts the authority while preserving the first witness.
+
+Twelve faults violate replay ownership, wire identity, negative outcomes,
+finality or the halt. Four witnesses require independent EVM settlement,
+Solana settlement, a replacement win and a late landing after quarantine.
+
+## Check the boundary
+
+```sh
+python3 formal/check.py --only PoolAssignment
+python3 formal/check.py --only PooledExecution
+cargo test --locked --manifest-path formal/rust/Cargo.toml
+python3 scripts/local_pool.py --chain both --check-restart
+```
+
+The [local exercise](../scripts/local_pool.py) uses real Redis, SQLite, Anvil
+and a Solana test validator. It races same-ID requests, tries conflicting
+payloads, kills the server with active assignments, removes keys, doubles
+membership and retires the old keys after finality. It checks receipts,
+balances, responses, retained assignments and fixture secrets.
+
+The models assume collision-resistant identities, exclusive signers, one
+journal owner, trusted chain evidence and retained durable storage. They
+abstract cryptography, RPC parsing, OS file permissions, SQLite, Redis command
+failures, real network scheduling and arbitrary pool populations. They prove
+no load distribution or throughput claim. A client choosing IDs deliberately
+can direct work to a single member. See the [coverage inventory](coverage.md).

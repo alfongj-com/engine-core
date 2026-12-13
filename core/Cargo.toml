@@ -42,6 +42,11 @@ sha2 = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }
 prometheus = { workspace = true }
 
+zeroize = "1.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio = { workspace = true }
 axum = { workspace = true }

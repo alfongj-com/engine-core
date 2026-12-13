@@ -33,15 +33,16 @@
     },
     {
       "path": "core/src/lib.rs",
-      "sha256": "5a036570fc7c8af0e118636955ed625a5dc00fa69da230ae317dc999484189cb",
+      "sha256": "0a92beb41d717cd9276e1abea5d5832cd8e506f32f1f7199af435d5bdee6411c",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "PoolAssignment"
       ]
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "57136def932b3fe708b0531782f060ea3b6f040575ccb13620a1824f1169603f",
+      "sha256": "a26b8a007467c2565393721f4c42f358324ca5c4bccc62997bb5612a2c6567ed",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -51,7 +52,9 @@
         "IntentCancellation",
         "EoaPreparationFailure",
         "JournalGroup",
-        "HealthSnapshot"
+        "HealthSnapshot",
+        "PoolAssignment",
+        "PooledExecution"
       ]
     },
     {
@@ -74,11 +77,12 @@
     },
     {
       "path": "core/src/recovery/history_index_tests.rs",
-      "sha256": "f300a3ae043026c0d95d18483c5622ec8e744ae9c4e04a6fe68bedbd9848ab75",
+      "sha256": "dc4214cae11f4097207e878eb93a7415c61156cf9fa615df9198ef79a95c2c82",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
-        "Finality"
+        "Finality",
+        "PoolAssignment"
       ]
     },
     {
@@ -232,12 +236,13 @@
     },
     {
       "path": "executors/src/eoa/worker/mod.rs",
-      "sha256": "3e47ef7439dd4acce80131822a400a4205c8cfa95aabae71caeeedcf42e551d3",
+      "sha256": "51d1f4880b9880aae2459f4b7dabc5c4c3258fe9cd54144fe1efee4509caf7de",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
-        "EoaWake"
+        "EoaWake",
+        "PooledExecution"
       ]
     },
     {
@@ -258,12 +263,13 @@
     },
     {
       "path": "executors/src/eoa/worker/send.rs",
-      "sha256": "9af1467f37aba1350e4c86d12301c7b79b6f9bee16a656dfb0e81747c36cd49c",
+      "sha256": "3cd571993a0ec11be3bec21ae0dd63492d00b615b35e917fd4ed22f4edc8d450",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "NonceAllocator",
-        "JournalGroup"
+        "JournalGroup",
+        "PooledExecution"
       ]
     },
     {
@@ -281,11 +287,11 @@
         "DisasterRecovery",
         "NonceAllocator"
       ],
-      "sha256": "44ec24cd2cb9be1b9fc38b7a57fad6fa023f4964f2a50a62c765dde9c22279b0"
+      "sha256": "ac81363d04500a73b2612ce0ac88d5cc90b77e8c7533d594288a73f558ed84b2"
     },
     {
       "path": "executors/src/eoa/worker/transaction.rs",
-      "sha256": "91c81d42d63c80a988ddf77e74322238144c191bdf527b50af2edc50beb325e4",
+      "sha256": "ae8866ef32f0077e15cf5d4c650ff7826c550e17fb4093c4f3c9cb04a56f6da1",
       "models": [
         "DisasterRecovery",
         "Fees",
@@ -358,12 +364,13 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "38823ac3b417f8d915a06db564c1d63c9d40ccb8d87159b749e2ce03045276ed",
+      "sha256": "817d81b27a05a5c977e785fc3cf491b4395228d6e7d4c82d9529b99e756b7ed0",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
         "SolanaRetainedAttempt",
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "PooledExecution"
       ]
     },
     {
@@ -392,14 +399,16 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "c73638290545744188a220532cd16e33c95d152a1d0ff45933552701b26e5fad",
+      "sha256": "0c0be060b85523a01432637ae90404075b3f7909d677371820817ae223a03207",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
         "DisasterRecoveryProjection",
         "SolanaRetainedAttempt",
         "SolanaProcessingLease",
-        "JournalGroup"
+        "JournalGroup",
+        "PooledExecution",
+        "PoolAssignment"
       ]
     },
     {
@@ -484,12 +493,13 @@
     },
     {
       "path": "server/src/execution_router/mod.rs",
-      "sha256": "5b931707998c8d0ca1dad68358b498edaebff1807da11db16e6fbcb1ddd9b984",
+      "sha256": "2fc54eda45c746a820bda7d737d293ffc6dac31805c33b5089b414d6f44aa499",
       "models": [
         "Admission",
         "DisasterRecovery",
         "SolanaRecovery",
-        "EoaWake"
+        "EoaWake",
+        "PoolAssignment"
       ]
     },
     {
@@ -508,9 +518,10 @@
     },
     {
       "path": "server/src/http/server.rs",
-      "sha256": "1ede68cd3e6e390a0762820b771a611c227fc0becaf59de5aa97f378daed3240",
+      "sha256": "1c6b984b212bde5c7f88494a9e96f49afcb3a8a611a9acffb21f89f83659c251",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "PoolAssignment"
       ]
     },
     {
@@ -529,10 +540,11 @@
     },
     {
       "path": "server/src/main.rs",
-      "sha256": "1dac7382f3e5a71509b16e5def0895b4a23ddfdd827431a9ced6991c09131458",
+      "sha256": "7af804b0772cf045a5f510006b7cf4793c73fd2aaa2921c12d27c82eef10ba79",
       "models": [
         "DisasterRecovery",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "PoolAssignment"
       ]
     },
     {
@@ -676,7 +688,7 @@
         "JournalGroup",
         "HealthSnapshot"
       ],
-      "sha256": "60ae85b717294783edf0e6487309638b1e8e0a45c133e9e9822140a4b253c160"
+      "sha256": "910629298118099650c8c5ddc05a2f4e5b30c30364d25a7b8770addbec503299"
     },
     {
       "path": "core/src/recovery/projection_transport_tests.rs",
@@ -735,9 +747,10 @@
       "path": "core/src/recovery/solana_projection.rs",
       "models": [
         "SolanaRetainedAttempt",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "PooledExecution"
       ],
-      "sha256": "f936b03daf26971f2dc840262e0e8f4b2f8bd35038d65f39c1bc58f280f65aa8"
+      "sha256": "043ca64fd96d754ae3b7f1a06a15ca06afdcce31f10f2b3d9da933a2faf636e7"
     },
     {
       "path": "core/src/recovery/solana_projection_tests.rs",
@@ -764,10 +777,11 @@
     },
     {
       "path": "core/src/credentials.rs",
-      "sha256": "c4d8f739808830e5f2ca5a83a60070ee7ddd28773eee561b5c842f1219189e0c",
+      "sha256": "0ce82d1bc8170bebe66cfc8b8931eb906588fedfc7dccc00d21fc6fded2893eb",
       "models": [
         "DisasterRecovery",
-        "EoaRecovery"
+        "EoaRecovery",
+        "PoolAssignment"
       ]
     },
     {
@@ -802,10 +816,11 @@
     },
     {
       "path": "core/src/recovery/inventory.rs",
-      "sha256": "0a48c836c968af6e73372dba19c2756b542a2bbaf1921bfa4833e30d71b141e5",
+      "sha256": "8b66c52f5315b6445f88dbee3e54d2cc13d2eed8fdf5eda2354c4048a641f3e0",
       "models": [
         "DisasterRecovery",
-        "QueueRebuild"
+        "QueueRebuild",
+        "PoolAssignment"
       ]
     },
     {
@@ -834,23 +849,25 @@
     {
       "path": "core/src/recovery/preparation_failure.rs",
       "models": [
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "PooledExecution"
       ],
-      "sha256": "d80a288d9f7753a9ea37e38ed9362af5c7a72095838f16fdd354405383e5de38"
+      "sha256": "0cde89fbda1da7349ca1495d1dffaa51dd7426a4ccf8bc82a532346bae0637c9"
     },
     {
       "path": "core/src/recovery/preparation_failure_tests.rs",
       "models": [
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "PooledExecution"
       ],
-      "sha256": "cba89b738e318caa3911511c9566ccbdc07e0465adf324205587f155312deb81"
+      "sha256": "0cea7e0d018bc5d4e58be539224dce4dbc3aea2bf417302b5551c851d6436bae"
     },
     {
       "path": "executors/src/eoa/worker/send_preparation_failure_tests.rs",
       "models": [
         "EoaPreparationFailure"
       ],
-      "sha256": "bb708dd73fe0e1f8268f9ac78fb72f667d1f23f7370968e400af7cc727c0e517"
+      "sha256": "e39d9125d9d8d1a9b4335faadfd56282f2533a93a96f676e7e9dda16b2e6da38"
     },
     {
       "path": "scripts/local_eoa_preparation_failure.py",
@@ -861,10 +878,11 @@
     },
     {
       "path": "core/src/signer.rs",
-      "sha256": "0604e7d6feafc970b19d3817d7ae8aa6688ee326b879fda1d55c6e958dce3581",
+      "sha256": "4ae721944dae8ad5297d860c452e13c1b8f5858c42209d0ccabc29cd20abe834",
       "models": [
         "EoaRecovery",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "PoolAssignment"
       ]
     },
     {
@@ -881,7 +899,7 @@
         "EoaRecovery",
         "EoaPreparationFailure"
       ],
-      "sha256": "1b891224b2e636a7047e37a47fdea257cc695c1f0ad51dfecf1a840ffce79361"
+      "sha256": "f6a7a5cecfc4c98e9354b04e043fe7163eba0deba3468cbb578a2e8008b19df7"
     },
     {
       "path": "executors/src/eoa/worker/send_kms_service_tests.rs",
@@ -889,21 +907,22 @@
         "EoaRecovery",
         "EoaPreparationFailure"
       ],
-      "sha256": "b3afb461683f73193479cb6b25054e5b4ba3946cafe01ea006111a2d0c0960fe"
+      "sha256": "8c3c48773dfa176ecacfe6ad0a958a2b981feea86354f8234a7b178d3adcc060"
     },
     {
       "path": "core/src/recovery/broadcast.rs",
-      "sha256": "112e21a766ca8b3ba0ed3f853954e03783bf206fc08a9d4de1846140d6e00eee",
+      "sha256": "fee641151b31e4d1dd2dae3b463929b5028cb17cce9a325fb0945a29fd019585",
       "models": [
         "JournalGroup",
         "DisasterRecovery",
         "EoaRecovery",
-        "SolanaRetainedAttempt"
+        "SolanaRetainedAttempt",
+        "PooledExecution"
       ]
     },
     {
       "path": "core/src/recovery/group.rs",
-      "sha256": "c9ffa8311aa971557a3ce0f62bdbf0ec3fedef1d88c5ff45232cfbe6a8a1e894",
+      "sha256": "212e715cc3bec16aea36b12c250d129888787799c762e58c435bb151cbc3ca26",
       "models": [
         "JournalGroup",
         "DisasterRecoveryProjection"
@@ -919,7 +938,7 @@
     },
     {
       "path": "core/src/recovery/health.rs",
-      "sha256": "f9a4c594b6cc91adfd2c19475ad2c209951c52a7576aa745d505fad9a463bebf",
+      "sha256": "2c281521f0e8a2dd6f961da470ad057596bd23352fe19f921eec812dfee52a10",
       "models": [
         "HealthSnapshot",
         "DisasterRecoveryProjection"
@@ -927,11 +946,12 @@
     },
     {
       "path": "core/src/recovery/terminal.rs",
-      "sha256": "ab74a1aa2f5324c5c2c419886b96d259df59c8822099e1facbf2683b7def4fd9",
+      "sha256": "7083d9d196731de9b9dd43771e2f70ca8df087ce888d50d1d3ce87218bd58410",
       "models": [
         "JournalGroup",
         "Finality",
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "PooledExecution"
       ]
     },
     {
@@ -941,6 +961,147 @@
         "EoaWake",
         "Admission",
         "QueueLease"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/worker/fee_reads.rs",
+      "sha256": "08917743991ad6e15e9c76c7e92b31683d57a4319b9bd3171c4a51a31ff89bd3",
+      "models": [
+        "EoaPreparationFailure"
+      ]
+    },
+    {
+      "path": "core/src/recovery/policy.rs",
+      "sha256": "69dc9ee7a3afd68db9a6cc95eccd377e2dd13ac13da9496dd234cd55e9053384",
+      "models": [
+        "PooledExecution",
+        "SolanaRetainedAttempt",
+        "IntentCancellation",
+        "JournalGroup"
+      ]
+    },
+    {
+      "path": "core/src/pools.rs",
+      "sha256": "7ef16db344512b3e59b664c00396e1ad16a871d7cd91ba13ea82a51c6d796756",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "core/src/pools/file.rs",
+      "sha256": "e8644feee30c7c69ecd77fc3865f45ef8faecdd7b8d501d032365f5d692358e1",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "core/src/pools/routing.rs",
+      "sha256": "9599fc552c546764c7b8b7d04df659328e6704a52849f7d6ddff9ba2d551b188",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "core/src/pools/tests.rs",
+      "sha256": "2f8654a55aa9be2c691ce2ee8a548b7d12fc2f369bbfc0e021390dca7f00234a",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "core/src/transaction.rs",
+      "sha256": "929f7471b912c3956b8d9a0a0173443d441e8745469f83d12edf20fdf87df1fc",
+      "models": [
+        "PoolAssignment",
+        "EoaRecovery"
+      ]
+    },
+    {
+      "path": "core/src/userop.rs",
+      "sha256": "9e2e252ad2b5e10791f92baee6451e22c72bc54eef6ee4178ac4849617c50a16",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/bin/engine-pool.rs",
+      "sha256": "322db298ab500a9b2744b7a359196f27e0e2b23fb8e28627bcabe5fa5942d0dc",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/http/extractors.rs",
+      "sha256": "83eae72a7f4b86e6e52e4b3f4bd0a3aa0527775437e76c128b31a5aed2252b2d",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/mod.rs",
+      "sha256": "1a3fef5e224761a6c04de78d442a4db0c7f0a31893daf60b3d0ae0dc047fc2d7",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools.rs",
+      "sha256": "e6597d4ae0043a4393115be3da7b6fbe1f0f74a1ae56c659ffd4ba03aaff5234",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/evm.rs",
+      "sha256": "d3bd62622dd854fd9d726de93d01c9804b675bd5e2b1aa531dddfb2138392f70",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/solana.rs",
+      "sha256": "7eba3671d4d852d027b96e0b2870c255ef283007f1a119581063a8c07f4b58f1",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/status.rs",
+      "sha256": "2070551137e3789029022fe4be20633e3c0c0d43db1d8702f2eb67fbb3594832",
+      "models": [
+        "PoolAssignment",
+        "PooledExecution"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/tests.rs",
+      "sha256": "fcb77997e0d0ad93b401272fbb7a834a5ba5281d5bf240a2dc229a1176abf480",
+      "models": [
+        "PoolAssignment",
+        "PooledExecution"
+      ]
+    },
+    {
+      "path": "server/tests/pool_cli.rs",
+      "sha256": "b387fd6883bf7f37a7fc03a6f54fdcb2876bdd01a80b1e365d7d3623571f6aa7",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "scripts/local_pool.py",
+      "sha256": "5c4b566f8f49b61278353fd626a4b5f902d96e3fb5ffefd9c8e9e369cb4f103a",
+      "models": [
+        "PoolAssignment",
+        "PooledExecution"
+      ]
+    },
+    {
+      "path": "scripts/pool_fixture.py",
+      "sha256": "6e5894fdcac2270e39bc1234f83e68ba9aa5bd14948e11497e1eba5cccd97612",
+      "models": [
+        "PoolAssignment",
+        "PooledExecution"
       ]
     }
   ],

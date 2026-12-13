@@ -1,50 +1,52 @@
-//! Negative terminal evidence before any wire has been authorized. This does
-//! not replace the independent receipt/finality checks for broadcast attempts.
+//! Negative terminal evidence before any wire has been authorized. A rejected
+//! intent must never be reconstructed into executable work after Redis loss.
 use super::*;
 
 const WITNESS_KIND: &str = "eoa_preparation_failure";
+const SOLANA_WITNESS_KIND: &str = "solana_preparation_failure";
 
-fn exact_record(conn: &Connection, id: &str, payload: &Value) -> Result<AdmissionRecord> {
-    let record = lookup(conn, id)?.ok_or(RecoveryError::RecoveryRequired("untracked failure"))?;
-    if record.kind != "eoa"
-        || record.fingerprint != admission_fingerprint("eoa", payload)?
-        || canonical(&record.payload)? != canonical(payload)?
-    {
-        return Err(RecoveryError::Conflict);
-    }
-    Ok(record)
+/// Keep the journal encoding and the public status decoder in agreement.
+pub fn is_preparation_failure(kind: &str, evidence: &Value) -> bool {
+    matches!(
+        (kind, evidence["kind"].as_str()),
+        ("eoa", Some(WITNESS_KIND)) | ("solana", Some(SOLANA_WITNESS_KIND))
+    ) && evidence["error"].is_object()
 }
 
 fn attempted(conn: &Connection, id: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?)",
-        [id],
-        |row| row.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?)")?
+        .query_row([id], |row| row.get(0))?)
 }
 
-fn retained_failure(conn: &Connection, record: &AdmissionRecord) -> Result<Option<Value>> {
-    if record.state != AdmissionState::Terminal
-        || record.replay_key.is_some()
-        || attempted(conn, &record.id)?
+pub(super) fn retained_failure(
+    conn: &Connection,
+    record: &AdmissionRecord,
+) -> Result<Option<Value>> {
+    let phase = record.state.phase(record.replay_key.is_some());
+    if phase.decide(Action::Reject {
+        attempted: attempted(conn, &record.id)?,
+    }) != Decision::Reuse
     {
         return Ok(None);
     }
-    let encoded: String = conn.query_row(
-        "SELECT evidence FROM terminal_evidence WHERE id=? ORDER BY sequence LIMIT 1",
-        [&record.id],
-        |row| row.get(0),
-    )?;
-    let evidence: Value = serde_json::from_str(&encoded).map_err(|_| RecoveryError::Storage)?;
-    if evidence["kind"] != WITNESS_KIND {
-        // A different terminal decision still forbids execution. It is not
-        // permission to publish this particular failure or to halt the host.
+    let encoded: String = conn
+        .prepare_cached(
+            "SELECT evidence FROM terminal_evidence WHERE id=? ORDER BY sequence LIMIT 1",
+        )?
+        .query_row([&record.id], |row| row.get(0))?;
+    let mut evidence: Value = serde_json::from_str(&encoded).map_err(|_| RecoveryError::Storage)?;
+    if !matches!(
+        evidence["kind"].as_str(),
+        Some(WITNESS_KIND | SOLANA_WITNESS_KIND)
+    ) {
+        // A different decision still forbids execution but is not this proof.
         return Ok(None);
     }
-    if !evidence["error"].is_object() {
+    if !is_preparation_failure(&record.kind, &evidence) {
         return Err(RecoveryError::Storage);
     }
-    Ok(Some(evidence["error"].clone()))
+    Ok(Some(evidence["error"].take()))
 }
 
 impl RecoveryJournal {
@@ -58,68 +60,96 @@ impl RecoveryJournal {
         payload: &Value,
         error: Value,
     ) -> Result<Option<Value>> {
-        identity("eoa", id)?;
-        if !error.is_object() {
-            return Err(RecoveryError::Invalid(
-                "preparation failure needs structured evidence",
-            ));
-        }
-        let evidence = canonical(&serde_json::json!({"kind":WITNESS_KIND,"error":error}))?;
-        let (id, payload) = (id.to_owned(), payload.clone());
-        self.run_owned(move |journal| async move {
-            let _guard = journal.serial_guard("preparation_failure").await;
-            journal.healthy_locked().await?;
-            let result = journal
-                .db(move |conn| {
-                    let tx = conn.transaction()?;
-                    let record = exact_record(&tx, &id, &payload)?;
-                    if let Some(error) = retained_failure(&tx, &record)? {
-                        return Ok((Some(error), None));
-                    }
-                    if record.state != AdmissionState::Admitted
-                        || record.replay_key.is_some()
-                        || attempted(&tx, &id)?
-                    {
-                        return Ok((None, None));
-                    }
-                    tx.execute(
-                        "INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)",
-                        params![id, evidence],
-                    )?;
-                    tx.execute("UPDATE admissions SET state='terminal' WHERE id=?", [&id])?;
-                    let old = advance(&tx)?;
-                    commit_transaction(tx)?;
-                    Ok((Some(error), Some(old)))
-                })
-                .await;
-            let (error, old) = journal.storage_result(result).await?;
-            if let Some(old) = old {
-                journal.mirror(old).await?;
-            }
-            Ok(error)
-        })
-        .await
+        self.preparation_failure("eoa", id, payload, Some(error))
+            .await
     }
 
-    /// Retry only the matching no-attempt failure projection. A chain receipt,
-    /// quarantined attempt, corrupt witness or unhealthy journal is not this proof.
+    /// Retry only a matching no-attempt failure projection.
     pub async fn eoa_preparation_failure(
         self: &Arc<Self>,
         id: &str,
         payload: &Value,
     ) -> Result<Option<Value>> {
-        identity("eoa", id)?;
-        let (id, payload) = (id.to_owned(), payload.clone());
+        self.preparation_failure("eoa", id, payload, None).await
+    }
+
+    pub async fn record_solana_preparation_failure(
+        self: &Arc<Self>,
+        id: &str,
+        payload: &Value,
+        error: Value,
+    ) -> Result<Option<Value>> {
+        self.preparation_failure("solana", id, payload, Some(error))
+            .await
+    }
+
+    pub async fn solana_preparation_failure(
+        self: &Arc<Self>,
+        id: &str,
+        payload: &Value,
+    ) -> Result<Option<Value>> {
+        self.preparation_failure("solana", id, payload, None).await
+    }
+
+    async fn preparation_failure(
+        self: &Arc<Self>,
+        kind: &'static str,
+        id: &str,
+        payload: &Value,
+        error: Option<Value>,
+    ) -> Result<Option<Value>> {
+        identity(kind, id)?;
+        let witness = match kind {
+            "eoa" => WITNESS_KIND,
+            "solana" => SOLANA_WITNESS_KIND,
+            _ => return Err(RecoveryError::Invalid("unsupported preparation failure")),
+        };
+        let proof = if let Some(error) = error {
+            if !error.is_object() {
+                return Err(RecoveryError::Invalid(
+                    "preparation failure needs structured evidence",
+                ));
+            }
+            let encoded = canonical(&serde_json::json!({"kind":witness,"error":error}))?;
+            Some((encoded, error))
+        } else {
+            None
+        };
+        let fingerprint = admission_fingerprint(kind, payload)?;
+        let (id, payload) = (id.to_owned(), canonical(payload)?);
+        let bytes = payload.len() + proof.as_ref().map_or(0, |p| p.0.len());
         self.run_owned(move |journal| async move {
-            let _guard = journal.serial_guard("preparation_failure_projection").await;
-            journal.healthy_locked().await?;
-            let result = journal
-                .db(move |conn| {
-                    let record = exact_record(conn, &id, &payload)?;
-                    retained_failure(conn, &record)
+            journal
+                .failures
+                .submit(&journal, 1, bytes, move |conn| {
+                    let record = lookup(conn, &id)?
+                        .ok_or(RecoveryError::RecoveryRequired("untracked failure"))?;
+                    if record.kind != kind
+                        || record.fingerprint != fingerprint
+                        || canonical(&record.payload)? != payload
+                    {
+                        return Err(RecoveryError::Conflict);
+                    }
+                    if record.state == AdmissionState::Terminal {
+                        return Ok(Change::Unchanged(retained_failure(conn, &record)?));
+                    }
+                    let Some((encoded, error)) = proof else {
+                        return Ok(Change::Unchanged(None));
+                    };
+                    let phase = record.state.phase(record.replay_key.is_some());
+                    if phase.decide(Action::Reject {
+                        attempted: attempted(conn, &id)?,
+                    }) != Decision::Write(Phase::Rejected)
+                    {
+                        return Ok(Change::Unchanged(None));
+                    }
+                    conn.prepare_cached("INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)")?
+                        .execute(params![id, encoded])?;
+                    conn.prepare_cached("UPDATE admissions SET state='terminal' WHERE id=?")?
+                        .execute([id])?;
+                    Ok(Change::Changed(Some(error)))
                 })
-                .await;
-            journal.storage_result(result).await
+                .await
         })
         .await
     }

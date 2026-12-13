@@ -1,10 +1,10 @@
 [package]
-name = "engine-fee-proofs"
+name = "engine-rust-proofs"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
-# Deliberately independent: proofs compile the production arithmetic without
+# Deliberately independent: proofs compile the production policy and arithmetic without
 # pulling the executor's networking/signing dependencies into the verifier.
 [workspace]
 

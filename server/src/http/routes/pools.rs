@@ -1,0 +1,254 @@
+//! Pool selection precedes ordinary admission. The journal, never Redis
+//! scheduling history or the current member count, owns an existing ID.
+use crate::http::{
+    error::ApiEngineError,
+    extractors::{EngineJson, PoolAuth},
+    server::EngineServerState,
+    types::SuccessResponse,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use engine_core::{
+    chain::RpcCredentials,
+    credentials::SigningCredential,
+    error::EngineError,
+    execution_options::{
+        BaseExecutionOptions, ExecutionOptions, SendTransactionRequest, SpecificExecutionOptions,
+        eoa::EoaExecutionOptions,
+    },
+    pools::{self, PoolAddresses},
+    recovery::{self, AdmissionState, RecoveryJournal},
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+mod evm;
+mod solana;
+mod status;
+#[cfg(test)]
+mod tests;
+use evm::EvmPoolRequest;
+use solana::SolanaPoolRequest;
+use status::PoolStatus;
+
+fn invalid(message: &str) -> EngineError {
+    EngineError::ValidationError {
+        message: message.into(),
+    }
+}
+
+fn validate_id(id: &str) -> Result<(), EngineError> {
+    if !(1..=128).contains(&id.len())
+        || id == "noop"
+        || !id.as_bytes()[0].is_ascii_alphanumeric()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-' | b':'))
+    {
+        return Err(invalid(
+            "Choose a stable, non-reserved ID of 1 to 128 ASCII characters, starting with a letter or digit and using only letters, digits, dot, hyphen, underscore or colon",
+        ));
+    }
+    Ok(())
+}
+
+fn journal() -> Result<Arc<RecoveryJournal>, EngineError> {
+    recovery::global().ok_or_else(|| EngineError::RecoveryRequired {
+        message: "Pool execution requires a recovery journal".into(),
+    })
+}
+
+fn conflict() -> EngineError {
+    invalid("This transaction ID already belongs to another request")
+}
+
+async fn original(
+    kind: &str,
+    id: &str,
+) -> Result<Option<(SigningCredential, AdmissionState)>, EngineError> {
+    validate_id(id)?;
+    let Some(record) = journal()?
+        .admission(kind, id)
+        .await
+        .map_err(crate::recovery::recovery_error)?
+    else {
+        return Ok(None);
+    };
+    // A non-pool, other-family, or different-pool admission cannot become a
+    // fresh selection. The normal reservation still compares the full intent.
+    SigningCredential::deserialize(&record.payload["signingCredential"])
+        .map(|credential| Some((credential, record.state)))
+        .map_err(|_| conflict())
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolSubmission {
+    pub transaction_id: String,
+    pub pool: String,
+    /// Canonical network name, for example evm:1 or solana:devnet.
+    pub chain_id: String,
+    pub signer_address: String,
+}
+
+impl PoolSubmission {
+    fn accepted(self) -> Response {
+        (StatusCode::ACCEPTED, Json(SuccessResponse::new(self))).into_response()
+    }
+}
+
+#[utoipa::path(get, path="/pools", tag="Pools", operation_id="listPools",
+    params(("x-engine-signing-token"=String, Header)),
+    responses((status=200, description="Public pool members", body=SuccessResponse<Vec<PoolAddresses>>)))]
+/// List the public addresses to fund. All pool endpoints require the signing token.
+pub async fn list_pools(_: PoolAuth) -> Result<impl IntoResponse, ApiEngineError> {
+    Ok(Json(SuccessResponse::new(pools::configured()?.addresses())))
+}
+
+#[utoipa::path(post, path="/pools/{pool}/evm", tag="Pools", operation_id="submitPooledEvmTransaction",
+    params(("pool"=String, Path), ("x-engine-signing-token"=String, Header)),
+    request_body=EvmPoolRequest,
+    responses((status=202, description="Durable EOA admission or identical retry", body=SuccessResponse<PoolSubmission>),
+              (status=400, description="Invalid request or conflicting ID"),
+              (status=429, description="Overloaded, retry with the same ID"),
+              (status=503, description="Check status and retry only the original intent")))]
+/// Assign one EVM transaction to an EOA on an operator-configured chain.
+pub async fn submit_evm(
+    _: PoolAuth,
+    State(state): State<EngineServerState>,
+    Path(pool): Path<String>,
+    EngineJson(request): EngineJson<EvmPoolRequest>,
+) -> Result<Response, ApiEngineError> {
+    let EvmPoolRequest {
+        chain_id,
+        idempotency_key: id,
+        transaction,
+    } = request;
+    let transaction = transaction.resolve()?;
+    let from = match original("eoa", &id).await? {
+        None => pools::configured()?.select_evm(&pool, chain_id, &id, None)?,
+        Some((
+            SigningCredential::EvmPool {
+                pool: name,
+                address,
+            },
+            state,
+        )) if pool == name => {
+            if state == AdmissionState::Terminal {
+                // Archived IDs retain their public signer even after key retirement.
+                // The router still compares the entire intent and queues no work.
+                address
+            } else {
+                pools::configured()?.select_evm(&pool, chain_id, &id, Some(address))?
+            }
+        }
+        _ => return Err(conflict().into()),
+    };
+    let request = SendTransactionRequest {
+        execution_options: ExecutionOptions {
+            base: BaseExecutionOptions {
+                chain_id,
+                idempotency_key: id.clone(),
+            },
+            specific: SpecificExecutionOptions::EOA(EoaExecutionOptions { from }),
+        },
+        params: vec![transaction],
+        webhook_options: vec![],
+    };
+    state
+        .execution_router
+        .execute(
+            request,
+            RpcCredentials::Configured,
+            SigningCredential::EvmPool {
+                pool: pool.clone(),
+                address: from,
+            },
+        )
+        .await?;
+    Ok(PoolSubmission {
+        pool,
+        transaction_id: id,
+        chain_id: format!("evm:{chain_id}"),
+        signer_address: from.to_string(),
+    }
+    .accepted())
+}
+
+#[utoipa::path(post, path="/pools/{pool}/solana", tag="Pools", operation_id="submitPooledSolanaTransaction",
+    params(("pool"=String, Path), ("x-engine-signing-token"=String, Header)),
+    request_body=SolanaPoolRequest,
+    responses((status=202, description="Durable payer admission or identical retry", body=SuccessResponse<PoolSubmission>),
+              (status=400, description="Invalid request or conflicting ID"),
+              (status=429, description="Overloaded, retry with the same ID"),
+              (status=503, description="Check status and retry only the original intent")))]
+/// Submit a native SOL transfer or instructions. Use $payer in signer account positions.
+pub async fn submit_solana(
+    _: PoolAuth,
+    State(state): State<EngineServerState>,
+    Path(pool): Path<String>,
+    EngineJson(request): EngineJson<SolanaPoolRequest>,
+) -> Result<Response, ApiEngineError> {
+    let id = request.idempotency_key.clone();
+    let chain_id = request.chain_id;
+    let public_key = match original("solana", &id).await? {
+        None => pools::configured()?.select_solana(&pool, chain_id, &id, None)?,
+        Some((
+            SigningCredential::SolanaPool {
+                pool: name,
+                public_key,
+            },
+            state,
+        )) if pool == name => {
+            if state == AdmissionState::Terminal {
+                // Archived IDs retain their public signer even after key retirement.
+                // The router still compares the entire intent and queues no work.
+                public_key
+            } else {
+                pools::configured()?.select_solana(&pool, chain_id, &id, Some(public_key))?
+            }
+        }
+        _ => return Err(conflict().into()),
+    };
+    state
+        .execution_router
+        .execute_solana(
+            request.resolve(public_key)?,
+            SigningCredential::SolanaPool {
+                pool: pool.clone(),
+                public_key,
+            },
+        )
+        .await?;
+    Ok(PoolSubmission {
+        pool,
+        transaction_id: id,
+        chain_id: chain_id.as_str().into(),
+        signer_address: public_key.to_string(),
+    }
+    .accepted())
+}
+
+#[utoipa::path(get, path="/pools/{pool}/transactions/{id}", tag="Pools", operation_id="getPoolTransaction",
+    params(("pool"=String, Path), ("id"=String, Path), ("x-engine-signing-token"=String, Header)),
+    responses((status=200, description="Durable status and public identity", body=SuccessResponse<PoolStatus>),
+              (status=404, description="No such pool transaction")))]
+/// Read the durable assignment and outcome, including after queue history expires.
+pub async fn pool_status(
+    _: PoolAuth,
+    Path((pool, id)): Path<(String, String)>,
+) -> Result<Response, ApiEngineError> {
+    validate_id(&id)?;
+    let Some(status) = status::load(&journal()?, &pool, &id).await? else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":{"message":"Unknown pool transaction"}})),
+        )
+            .into_response());
+    };
+    Ok(Json(SuccessResponse::new(status)).into_response())
+}

@@ -319,7 +319,7 @@ cargo test --locked -p thirdweb-engine --test api_safety -- --ignored
 # Formal verification (TLA+/TLC + Kani fee proofs)
 python3 -m unittest discover -s formal -p 'test_*.py' -v
 python3 formal/check.py
-python3 formal/fees/check.py
+python3 formal/rust/check.py
 ```
 
 For full local crash-recovery harnesses (Anvil, local Agave Solana validator, Redis AOF loss/rollback, and reorg injection), see [`LOCAL_TESTING.md`](LOCAL_TESTING.md).

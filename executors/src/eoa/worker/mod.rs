@@ -29,6 +29,7 @@ use crate::webhook::WebhookJobHandler;
 
 pub mod confirm;
 pub mod error;
+mod fee_reads;
 mod send;
 mod transaction;
 
@@ -271,14 +272,14 @@ where
             let job_duration = calculate_duration_seconds(job_start_time, job_end_time);
             record_eoa_job_processing_time(data.chain_id, job_duration);
 
-            tracing::info!(
+            tracing::debug!(
                 eoa = ?data.eoa_address,
                 chain_id = data.chain_id,
                 worker_id = worker_id,
                 job_duration_seconds = job_duration,
                 work_remaining = result.is_work_remaining(),
                 result = ?result,
-                "JOB_LIFECYCLE - EOA executor job completed"
+                "EOA executor cycle completed"
             );
 
             result.into_job_result(delegation)
@@ -347,7 +348,6 @@ impl<C: Chain> EoaExecutorWorker<C> {
         .map_err(|e| e.handle())?;
 
         // 1. CRASH RECOVERY
-        let start_time = current_timestamp_ms();
         let recovered = measure_eoa(
             self.chain_id,
             ExecutorOperation::RecoverBorrowed,
@@ -358,18 +358,8 @@ impl<C: Chain> EoaExecutorWorker<C> {
             tracing::error!(error = ?e, "Error in recover_borrowed_state");
         })
         .map_err(|e| e.handle())?;
-        let duration = calculate_duration_seconds(start_time, current_timestamp_ms());
-        tracing::info!(
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = self.store.worker_id(),
-            duration_seconds = duration,
-            recovered_count = recovered,
-            "JOB_LIFECYCLE - Crash recovery completed"
-        );
 
         // 2. CONFIRM FLOW
-        let start_time = current_timestamp_ms();
         let confirmations_report = measure_eoa(
             self.chain_id,
             ExecutorOperation::Confirm,
@@ -380,35 +370,14 @@ impl<C: Chain> EoaExecutorWorker<C> {
             tracing::error!(error = ?e, "Error in confirm flow");
         })
         .map_err(|e| e.handle())?;
-        let duration = calculate_duration_seconds(start_time, current_timestamp_ms());
-        tracing::info!(
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = self.store.worker_id(),
-            duration_seconds = duration,
-            confirmed = confirmations_report.moved_to_success,
-            failed = confirmations_report.moved_to_failed,
-            replaced = confirmations_report.moved_to_pending,
-            "JOB_LIFECYCLE - Confirm flow completed"
-        );
 
         // 3. SEND FLOW
-        let start_time = current_timestamp_ms();
         let sent = measure_eoa(self.chain_id, ExecutorOperation::Send, self.send_flow())
             .await
             .inspect_err(|e| {
                 tracing::error!(error = ?e, "Error in send_flow");
             })
             .map_err(|e| e.handle())?;
-        let duration = calculate_duration_seconds(start_time, current_timestamp_ms());
-        tracing::info!(
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = self.store.worker_id(),
-            duration_seconds = duration,
-            sent_count = sent,
-            "JOB_LIFECYCLE - Send flow completed"
-        );
 
         // 4. CHECK FOR REMAINING WORK
         let counts = self
@@ -420,18 +389,6 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 tracing::error!(error = ?e, "Error in get_all_counts");
             })
             .map_err(|e| e.handle())?;
-
-        tracing::info!(
-            recovered = recovered,
-            confirmed = confirmations_report.moved_to_success,
-            failed = confirmations_report.moved_to_failed,
-            replacements = confirmations_report.moved_to_pending,
-            currently_submitted = counts.submitted_transactions,
-            currently_pending = counts.pending_transactions,
-            currently_borrowed = counts.borrowed_transactions,
-            currently_recycled = counts.recycled_nonces,
-            "JOB_LIFECYCLE - Check for remaining work completed"
-        );
 
         Ok(EoaExecutorWorkerResult {
             recovered_transactions: recovered,

@@ -7,7 +7,81 @@ pub struct RebuildRecord {
     pub attempts: Vec<Value>,
 }
 
+/// Consistent local snapshot for the authenticated status endpoint. Contains
+/// private data and deliberately has no Debug or Serialize implementation.
+pub struct ExecutionSnapshot {
+    pub admission: AdmissionRecord,
+    pub latest_evm_hash: Option<alloy::primitives::B256>,
+    pub terminal: Option<Value>,
+}
+
 impl RecoveryJournal {
+    /// Snapshot the record, latest authorized EVM hash and original terminal
+    /// witness under one DB lock. Check continuity afterwards so an in-progress
+    /// authority write cannot be reported as acknowledged prematurely.
+    pub async fn execution_snapshot(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<Option<ExecutionSnapshot>> {
+        let id = id.to_owned();
+        let snapshot = self.db(move |conn| {
+            let Some(admission) = lookup(conn, &id)? else { return Ok(None); };
+            if !matches!(admission.kind.as_str(), "eoa" | "solana") {
+                return Ok(None);
+            }
+            let latest_evm_hash = if admission.kind == "eoa" && admission.replay_key.is_some() {
+                let hash: String = conn.prepare_cached(
+                    "SELECT json_extract(payload,'$.transactionHash') FROM attempts WHERE id=? ORDER BY sequence DESC LIMIT 1",
+                )?.query_row([&id], |r| r.get(0))?;
+                Some(hash.parse().map_err(|_| RecoveryError::Storage)?)
+            } else { None };
+            let terminal = if admission.state == AdmissionState::Terminal {
+                let body: String = conn.prepare_cached(
+                    "SELECT evidence FROM terminal_evidence WHERE id=? ORDER BY sequence LIMIT 1",
+                )?.query_row([&id], |r| r.get(0))?;
+                Some(serde_json::from_str(&body).map_err(|_| RecoveryError::Storage)?)
+            } else { None };
+            Ok(Some(ExecutionSnapshot { admission, latest_evm_hash, terminal }))
+        }).await?;
+        self.ensure_healthy().await?;
+        Ok(snapshot)
+    }
+
+    /// Startup check under the exclusive journal owner, before workers start.
+    /// The partial index excludes terminal history. Stream one public
+    /// credential at a time and never return the rest of the payload.
+    pub async fn check_pool_assignments(&self, pools: &crate::pools::SignerPools) -> Result<()> {
+        let available = pools.addresses();
+        self.db(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT kind, json_extract(payload,'$.signingCredential') FROM admissions
+                 WHERE state='admitted' AND kind IN ('eoa','solana') AND (
+                    json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL OR
+                    json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL)",
+            )?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let kind: String = row.get(0)?;
+                let credential: crate::credentials::SigningCredential = serde_json::from_str(
+                    &row.get::<_, String>(1)?,
+                ).map_err(|_| RecoveryError::Storage)?;
+                let found = match credential {
+                    crate::credentials::SigningCredential::EvmPool { pool, address } if kind == "eoa" =>
+                        available.iter().any(|p| p.name == pool && p.evm.contains(&address.to_string())),
+                    crate::credentials::SigningCredential::SolanaPool { pool, public_key } if kind == "solana" =>
+                        available.iter().any(|p| p.name == pool && p.solana.contains(&public_key.to_string())),
+                    _ => false,
+                };
+                if !found {
+                    return Err(RecoveryError::RecoveryRequired(
+                        "an active transaction requires a missing pool signer. Restore its original key and pool name",
+                    ));
+                }
+            }
+            Ok(())
+        }).await
+    }
+
     /// Enumerate only admitted work. The offline caller holds this journal's
     /// exclusive owner lock and must not start workers/HTTP while repairing.
     /// A page is bounded by 16 intents, 64 attempts per intent and 32 MiB total.
@@ -179,5 +253,61 @@ mod tests {
         ));
         drop(journal);
         fixture.cleanup(&[]).await;
+    }
+    #[tokio::test]
+    #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+    async fn active_assignments_block_key_removal_while_growth_and_terminal_retirement_are_safe() {
+        use crate::{credentials::SigningCredential, pools::SignerPools};
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let journal = f.open().await;
+        let path = f.path.with_file_name("members.pool.json");
+        let next = f.path.with_file_name("next.pool.json");
+        let members = SignerPools::generate(&path, "pay", 1, 1, None).unwrap();
+        let evm = SigningCredential::EvmPool {
+            pool: "pay".into(),
+            address: members[0].evm[0].parse().unwrap(),
+        };
+        let payer = SigningCredential::SolanaPool {
+            pool: "pay".into(),
+            public_key: members[0].solana[0].parse().unwrap(),
+        };
+        let a = json!({"signingCredential":evm});
+        admit(&journal, "eoa", "a", a.clone()).await;
+        assert!(
+            journal
+                .check_pool_assignments(&SignerPools::default())
+                .await
+                .is_err()
+        );
+        journal
+            .check_pool_assignments(&SignerPools::read(&path).unwrap())
+            .await
+            .unwrap();
+        journal
+            .record_eoa_preparation_failure("a", &a, json!({"message":"permanent"}))
+            .await
+            .unwrap()
+            .unwrap();
+        journal
+            .check_pool_assignments(&SignerPools::default())
+            .await
+            .unwrap();
+        admit(&journal, "solana", "b", json!({"signingCredential":payer})).await;
+        assert!(
+            journal
+                .check_pool_assignments(&SignerPools::default())
+                .await
+                .is_err()
+        );
+        SignerPools::generate(&next, "pay", 1, 1, Some(&path)).unwrap();
+        journal
+            .check_pool_assignments(&SignerPools::read(&next).unwrap())
+            .await
+            .unwrap();
+        drop(journal);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(next).unwrap();
+        f.cleanup(&[]).await;
     }
 }
