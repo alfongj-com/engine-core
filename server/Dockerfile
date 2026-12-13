@@ -2,7 +2,7 @@
 FROM lukemathwalker/cargo-chef:latest-rust-1-trixie AS chef
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libudev-dev libusb-1.0-0-dev pkg-config libssl-dev clang cmake \
+    pkg-config libssl-dev cmake \
     && rm -rf /var/lib/apt/lists/*
 COPY rust-toolchain.toml ./
 RUN rustup show

@@ -1,28 +1,30 @@
-.gitignore
-README.md
-.github/
-scripts/*
+# Send only build inputs. In particular, keep local credentials, private
+# pools, journal files, certificates, logs and validator state out of COPY.
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!*/Cargo.toml
+!*/src/**/*.rs
+!*/tests/**/*.rs
+!*/examples/**/*.rs
+!*/benches/**/*.rs
+!test-support/redis_reply_loss.rs
+!server/configuration/server_base.yaml
+!server/configuration/server_development.yaml
+!server/configuration/server_production.yaml
+!server/res/scalar.html
+
+# Hermetic tests also run inside the builder image.
+!formal/*-observations.json
+!integration-tests/fixtures/userop-signing/fixtures.json
+!eip7702-core/tests/bytecode/erc20.hex
+
+# Local demo only.
 !scripts/local_pool.py
 !scripts/pool_fixture.py
 !scripts/local_redis_tests.py
 !scripts/local_solana_recovery.py
-target/
-.git/
-.env
-**/.env
-**/.env.*
+
 **/target/
-docs/baselines/
-data/
-server/data/
-**/*.sqlite*
-**/recovery-export*.json
-*.pool.json
-**/*.pool.json
-# Local checker artifacts and state traces do not belong in the build context.
-formal/.cache/
-formal/results/
-formal/rust/results/
-formal/tla/states/
-formal/tla/*_TTrace_*.tla
-formal/tla/*_TTrace_*.bin
+.git/

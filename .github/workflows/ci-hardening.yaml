@@ -52,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Native build and test dependencies
-        run: sudo apt-get update && sudo apt-get install -y libudev-dev libusb-1.0-0-dev pkg-config libssl-dev clang cmake redis-server
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev cmake redis-server
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
@@ -170,7 +170,7 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: sudo apt-get update && sudo apt-get install -y libudev-dev libusb-1.0-0-dev pkg-config libssl-dev clang cmake
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev cmake
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
