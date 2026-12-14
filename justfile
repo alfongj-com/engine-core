@@ -16,6 +16,23 @@ benchmark chain="evm" seconds="90":
 recovery:
     python3 scripts/local_pool.py --chain both --check-rebuild
 
+# Run workspace and Redis tests, offline drivers and the pool client.
+test:
+    cargo fmt --all --check
+    python3 scripts/local_redis_tests.py
+    python3 -m unittest discover -s scripts -p 'test_*.py' -v
+    python3 -m unittest discover -s scripts -p 'capacity*test.py' -v
+    node --test scripts/rpc/budget-gateway.test.mjs scripts/rpc/load-probe.test.mjs examples/submit-pool.test.mjs
+
+# Check the protocol models, replay their observations and run Rust proofs.
+verify:
+    cargo fmt --manifest-path formal/rust/Cargo.toml --check
+    python3 -m unittest discover -s formal -p 'test_*.py' -v
+    python3 formal/check.py --timeout 360
+    python3 formal/replay.py
+    cargo test --locked --manifest-path formal/rust/Cargo.toml
+    python3 formal/rust/check.py --timeout 600 --jobs 2
+
 # Optional Anvil with a variable-latency proxy. Only stop the child we start.
 local-chain:
     #!/usr/bin/env bash

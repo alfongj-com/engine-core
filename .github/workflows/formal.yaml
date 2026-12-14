@@ -36,6 +36,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Format check for the independent proof crate
+        run: cargo fmt --manifest-path formal/rust/Cargo.toml --check
       - name: Install pinned verifier
         run: |
           cargo install --locked kani-verifier --version 0.68.0
