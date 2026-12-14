@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev cmake \
     && rm -rf /var/lib/apt/lists/*
 COPY rust-toolchain.toml ./
-RUN rustup show
+RUN rustup toolchain install --no-self-update
 
 # Public registry dependencies only; no private GitHub deploy key is required.
 

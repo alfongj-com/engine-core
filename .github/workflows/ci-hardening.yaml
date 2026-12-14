@@ -71,7 +71,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
           python3 -m unittest discover -s scripts -p 'capacity*test.py' -v
       - name: Install pinned Rust toolchain
-        run: rustup show
+        run: rustup toolchain install --no-self-update
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
@@ -175,7 +175,7 @@ jobs:
             ~/.cargo/git
             target/release
           key: capacity-release-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-      - run: rustup show && cargo build --release --locked --bin thirdweb-engine
+      - run: rustup toolchain install --no-self-update && cargo build --release --locked --bin thirdweb-engine
       - name: Freeze the measured binary
         run: |
           mkdir "$RUNNER_TEMP/capacity-bin"
