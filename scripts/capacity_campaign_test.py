@@ -418,7 +418,7 @@ class EvidenceTests(unittest.TestCase):
             engine.write_text("fixture")
             common = ["--engine-bin", str(engine), "--report", directory + "/report.json", "--chain", "evm12=1"]
             for extra, expected in (([], "32"), (["--eoa-broadcast-concurrency", "64"], "64"),
-                                    (["--eoa-broadcast-concurrency", "128"], "128")):
+                                    (["--eoa-broadcast-concurrency", "128", "--eoa-preparation-concurrency", "96"], "128")):
                 args, _ = campaign.arguments(common + extra)
                 instance = campaign.Campaign.__new__(campaign.Campaign)
                 instance.args, instance.profiles = args, {}
@@ -431,14 +431,20 @@ class EvidenceTests(unittest.TestCase):
                 seen = []
                 instance.engine_command = lambda *_: seen.append(dict(instance.env))
                 instance.start_engine = lambda: seen.append(dict(instance.env))
-                with patch.dict(os.environ, {"APP__QUEUE__EOA_BROADCAST_CONCURRENCY": "91"}):
+                with patch.dict(os.environ, {"APP__QUEUE__EOA_BROADCAST_CONCURRENCY": "91",
+                                             "APP__QUEUE__EOA_PREPARATION_CONCURRENCY": "37"}):
                     instance.setup()
                 self.assertEqual(len(seen), 2)
+                prepared = "96" if expected == "128" else "32"
+                self.assertTrue(all(env["APP__QUEUE__EOA_PREPARATION_CONCURRENCY"] == prepared for env in seen))
+                self.assertEqual(instance.report["queue_settings"]["APP__QUEUE__EOA_PREPARATION_CONCURRENCY"], prepared)
                 self.assertTrue(all(env["APP__QUEUE__EOA_BROADCAST_CONCURRENCY"] == expected for env in seen))
                 self.assertEqual(instance.report["queue_settings"]["APP__QUEUE__EOA_BROADCAST_CONCURRENCY"], expected)
             for invalid in ("0", "129"):
                 with self.assertRaises(ValueError):
                     campaign.arguments(common + ["--eoa-broadcast-concurrency", invalid])
+                with self.assertRaises(ValueError):
+                    campaign.arguments(common + ["--eoa-preparation-concurrency", invalid])
 
     def _assert_queue_lease_setup(self, extra, expected):
         with tempfile.TemporaryDirectory() as directory:

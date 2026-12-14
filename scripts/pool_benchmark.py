@@ -269,6 +269,8 @@ def arguments():
     parser.add_argument("--window", type=int, default=50, help="EVM in-flight window per signer")
     parser.add_argument("--block-seconds", type=int, default=1)
     parser.add_argument("--depth", type=int, default=2)
+    parser.add_argument("--preparation-concurrency", type=int, default=32,
+                        help="EVM builds and signatures per worker (1–128, default 32)")
     parser.add_argument("--broadcast-concurrency", type=int, default=32,
                         help="EVM broadcasts per worker (1–128, default 32)")
     parser.add_argument("--queue-poll-ms", type=int, default=100,
@@ -295,6 +297,8 @@ def arguments():
         parser.error("Use a queue poll interval of 1–1000 ms")
     if not 1 <= args.status_batch_ms <= 25 or (args.chain == "evm" and args.status_batch_ms != 5):
         parser.error("Use a 1–25 ms status window with --chain solana or both")
+    if not 1 <= args.preparation_concurrency <= 128 or (args.chain == "solana" and args.preparation_concurrency != 32):
+        parser.error("Use 1–128 EVM preparations with --chain evm or both")
     if not 1 <= args.broadcast_concurrency <= 128 or (args.chain == "solana" and args.broadcast_concurrency != 32):
         parser.error("Use 1–128 EVM broadcasts with --chain evm or both")
     if args.batch is not None and (args.require_sustainable or not 1 <= args.batch <= 1_000_000):
@@ -324,6 +328,7 @@ def main():
               "chains": families, "chain_settings": {}, "trials": []}
     if "evm" in families:
         report["chain_settings"].update(block_seconds=args.block_seconds, depth=args.depth, window=args.window,
+                                        preparation_concurrency=args.preparation_concurrency,
                                         broadcast_concurrency=args.broadcast_concurrency)
     if "solana" in families:
         report["chain_settings"].update(poll_seconds=args.poll_seconds, status_batch_ms=args.status_batch_ms,
@@ -339,6 +344,7 @@ def main():
             with local_fixture(binaries, families, n, solana_bin_dir=args.solana_bin_dir,
                                window=args.window, workers=args.workers, block_seconds=args.block_seconds,
                                depth=args.depth, poll_seconds=args.poll_seconds, status_batch_ms=args.status_batch_ms,
+                               preparation_concurrency=args.preparation_concurrency,
                                queue_poll_ms=args.queue_poll_ms, broadcast_concurrency=args.broadcast_concurrency,
                                solana_recipients=args.solana_recipients) as fixture:
                 results = trial(fixture, args, rate)

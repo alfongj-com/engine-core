@@ -138,9 +138,9 @@ cycle-local block reuse and receipt concurrency change scheduling, not the
 `Confirm` premise: exact receipt identity, durable sender/nonce/attempt membership
 and finality evidence are still required. The 20k page/churn and 10k isolated-cleanup
 Redis tests and 32-slot real HTTP test check those implementation boundaries.
-The current measured candidate consumes at most 256 new reservations per allocation cycle,
-with 32-task preparation and separately configured ordered broadcast concurrency;
-up to ten preparation refill passes can visit 2,560 rejected pending jobs. Borrowed and recycled recovery have separate
+Engine consumes at most 256 new reservations per allocation cycle.
+Preparation and ordered broadcast concurrency are set independently.
+Up to ten preparation refill passes can visit 2,560 rejected pending jobs. Borrowed and recycled recovery have separate
 set-sized work. The inflight window is separately configured. These bounds do not
 prove polling fairness, elapsed-time latency, or sustained terminal throughput.
 
@@ -222,21 +222,30 @@ scheduler delays, RPC volume or chain throughput.
 
 ## Broadcast concurrency correspondence
 
-`queue.eoa_broadcast_concurrency` changes scheduling of the existing new,
-recycled and borrowed send tasks. It preserves ordered result association,
-original signed identity, nonce reservation and durable authorization. Normal
-preparation remains at 32 tasks; combined NOOP preparation/send uses the lower
-of the setting and 32. Borrowed receipt lookups hold a separate 32-permit
-semaphore only for the read, releasing it before send. Gap replay and fee bumps
-remain sequential. The layered `EngineConfig` regression checks the actual
-default and integer/string bounds rather than a copy of the configuration type.
+`queue.eoa_broadcast_concurrency` limits concurrent sends for new, recycled
+and recovered work. It accepts 1–128 with default 32. The [ordered
+producer](group-commit.md#eoadispatch) requests grants for up to 64 wires
+on first send and 32 on recovery.
+Recovery probes one group at a time before authorization. Previously
+authorized sends can overlap this read. Responses stay associated with
+the original signed identity and reserved nonce.
 
-The model already permits nondeterministic dispatch of authorized identities;
-no new protocol transition or model case follows from this parameter. It does
-**not** prove Tokio buffer/semaphore behavior, a global concurrency or rate limit,
-fairness, or a throughput improvement. Already-authorized work may overlap lease
-loss or a halt. The runtime's new 64/128 settings still require process-level
-capacity and lost-response qualification on the measured binary.
+`queue.eoa_preparation_concurrency` controls gas checks, transaction
+building and signing separately. It also accepts 1–128 with default 32.
+[The Rust checks](rust/src/lib.rs) cover the exact limit over arbitrary
+settings. [A blocked gas test](../executors/src/eoa/worker/send_dispatch_tests.rs)
+holds seven simultaneous estimates, withholds an eighth and checks no
+attempt exists before release, all with a one-slot send limit.
+NOOPs combine preparation and sending. The smallest of the two settings
+and 32 applies.
+Gap replay and fee bumps remain sequential. The [configuration tests](../server/src/config.rs)
+exercise the actual defaults and bounds with integer and string input.
+
+The dispatch model permits overlapping sends of authorized identities.
+The Rust proofs check limits and rounding. Already authorized work can
+overlap lease loss or a halt. Global provider rate limits, scheduling,
+Tokio behavior, task progress and measured process throughput remain
+outside these proofs.
 
 ## Exact-wire gap recovery correspondence
 

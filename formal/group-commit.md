@@ -76,8 +76,9 @@ and [JournalGroup](#journalgroup) covers its durability.
 
 [The EVM worker](../executors/src/eoa/worker/send.rs) reserves the entire
 signed batch in Redis. Initial sends and [crash recovery](../executors/src/eoa/worker/mod.rs)
-use the same ordered producer. Each free slot can process up to 32 wires.
-Recovery first probes receipts for **one group at a time**. Earlier sends can
+use the same ordered producer. A free slot can process up to 64 wires on an
+initial send. Recovery probes receipts for **one group at a time** with
+at most 32 wires per group. Earlier sends can
 finish during the read. A matching transaction hash, block number and block
 hash permit a return to polling without a new send or submission event.
 This includes a mined revert. Uncertain observations require the original
@@ -90,9 +91,17 @@ has yet to start. Outstanding RPCs drain. Cancellation or a failed grant
 leaves the batch reserved. Losing ownership after the last check cannot
 retract a network call. Applying results still requires a fenced Redis write.
 
-[Two Kani proofs](rust/src/lib.rs) import [the production decisions](../executors/src/eoa/worker/dispatch.rs).
+[Three Kani proofs](rust/src/lib.rs) import [the production decisions](../executors/src/eoa/worker/dispatch.rs).
 
-- Every RPC limit from 1 to 128 fits one to four groups of 1–32 wires each.
+- Gas estimation and signing can use the full preparation limit independently
+  of the broadcast limit. A NOOP combines preparation and broadcast and uses
+  the minimum of both settings and 32. Out-of-range settings are rejected.
+  [A blocked gas lookup](eoa.md#broadcast-concurrency-correspondence) tests
+  the connection to the async worker.
+- For each RPC limit from 1 to 128 the producer uses the minimum number of
+  group slots. First sends need one or two slots of up to 64 wires. Recovery
+  needs one to four slots of up to 32. The proof checks the actual journal
+  bound for one caller and the separate receipt cap.
   Rounding leaves fewer unused RPC slots than groups. Rounding up the group
   width instead must produce a counterexample.
 - An acknowledgement requires equality of all 32 bytes of the local and
@@ -116,6 +125,10 @@ hold HTTP replies across Redis owner changes, exchange two valid hashes,
 verify the exact bytes on retry, inject partial or foreign receipts and
 check webhook counts. A 65-wire recovery starting before the first grant
 must create exactly three durable checkpoints for groups of 32, 32 and 1.
+At 128 send slots a fresh 129-wire batch grants 64, 64 and 1. HTTP failures
+on either side of the first boundary and on the last wire must stay in
+the original positions. A takeover while the first 64 calls are held with
+a send limit of 64 blocks the final wire without recycling any nonce.
 
 The [observer](EoaDispatchObservations.tla) projects each completed batch to
 four sets of input positions. Receipt hits and matching RPC responses are

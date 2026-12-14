@@ -134,6 +134,7 @@ where
     pub eoa_signer: Arc<EoaSigner>,
     pub max_inflight: u64,
     pub broadcast_concurrency: usize,
+    pub preparation_concurrency: usize,
     /// Retained for source compatibility. Gaps are never discarded by count.
     pub max_recycled_nonces: u64,
 
@@ -238,6 +239,7 @@ where
 
                 max_inflight: dispatch::window(self.max_inflight, chain_id, delegation),
                 broadcast_concurrency: self.broadcast_concurrency,
+                preparation_concurrency: self.preparation_concurrency,
                 max_recycled_nonces: self.max_recycled_nonces,
                 webhook_queue: self.webhook_queue.clone(),
                 signer: self.eoa_signer.clone(),
@@ -314,6 +316,7 @@ pub struct EoaExecutorWorker<C: Chain> {
 
     pub max_inflight: u64,
     pub broadcast_concurrency: usize,
+    pub preparation_concurrency: usize,
     /// Retained for source compatibility. Gaps are never discarded by count.
     pub max_recycled_nonces: u64,
 

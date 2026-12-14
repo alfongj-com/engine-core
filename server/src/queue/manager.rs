@@ -232,6 +232,7 @@ impl QueueManager {
             authorization_cache,
             max_inflight: queue_config.eoa_max_inflight,
             broadcast_concurrency: queue_config.eoa_broadcast_concurrency,
+            preparation_concurrency: queue_config.eoa_preparation_concurrency,
             max_recycled_nonces: 50,
             eoa_metrics,
             kms_client_cache,

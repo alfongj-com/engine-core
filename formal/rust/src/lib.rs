@@ -637,16 +637,41 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn preparations_obey_their_own_limit_and_noops_share_both() {
+        let p: usize = kani::any();
+        let b: usize = kani::any();
+        let noop: bool = kani::any();
+        let actual = dispatch::preparation_limit(p, b, noop);
+        if p == 0 || b == 0 || p > 128 || b > 128 {
+            assert!(actual.is_none(), "invalid preparation setting");
+        } else {
+            let n = actual.unwrap();
+            if noop {
+                assert!(
+                    n > 0 && n <= p && n <= b && n <= 32,
+                    "NOOP obeys both limits"
+                );
+                assert!(n == p || n == b || n == 32, "NOOP can use available slots");
+            } else {
+                assert!(n == p, "independent preparation limit");
+            }
+        }
+    }
+
+    #[kani::proof]
     fn dispatch_groups_respect_both_limits() {
         let limit: usize = kani::any();
-        match dispatch::layout(limit) {
+        let fresh: bool = kani::any();
+        match dispatch::layout(limit, fresh) {
             None => {
                 assert!(limit == 0 || limit > 128);
             }
             Some((groups, width)) => {
                 assert!((1..=128).contains(&limit));
+                let cap = if fresh { policy::MAX_CALL_ROWS } else { 32 };
                 assert!((1..=4).contains(&groups));
-                assert!((1..=32).contains(&width));
+                assert!(groups == 1 + (limit - 1) / cap, "minimum grant slots");
+                assert!((1..=cap).contains(&width), "journal or recovery cap");
                 assert!(groups * width <= limit, "dispatch concurrency");
                 assert!(groups * width + groups > limit);
             }
@@ -1507,14 +1532,32 @@ mod tests {
     }
 
     #[test]
-    fn every_supported_dispatch_limit_and_both_boundaries() {
-        for limit in 1..=128 {
-            let (groups, width) = dispatch::layout(limit).unwrap();
-            assert!((1..=32).contains(&width));
-            assert!(groups * width <= limit && groups * width + groups > limit);
+    fn every_pair_of_preparation_and_broadcast_limits() {
+        for p in (0..=129).chain([usize::MAX]) {
+            for b in (0..=129).chain([usize::MAX]) {
+                let valid = (1..=128).contains(&p) && (1..=128).contains(&b);
+                assert_eq!(dispatch::preparation_limit(p, b, false), valid.then_some(p));
+                assert_eq!(
+                    dispatch::preparation_limit(p, b, true),
+                    valid.then_some(b.min(32).min(p))
+                );
+            }
         }
-        for invalid in [0, 129, usize::MAX] {
-            assert_eq!(dispatch::layout(invalid), None);
+    }
+
+    #[test]
+    fn every_supported_dispatch_limit_and_both_boundaries() {
+        for fresh in [false, true] {
+            let cap = if fresh { 64 } else { 32 };
+            for limit in 1..=128 {
+                let (groups, width) = dispatch::layout(limit, fresh).unwrap();
+                assert_eq!(groups, 1 + (limit - 1) / cap);
+                assert!((1..=cap).contains(&width));
+                assert!(groups * width <= limit && groups * width + groups > limit);
+            }
+            for invalid in [0, 129, usize::MAX] {
+                assert_eq!(dispatch::layout(invalid, fresh), None);
+            }
         }
     }
 

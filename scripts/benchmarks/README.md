@@ -18,6 +18,11 @@ benchmark settings in `.env`. Its old HTTP callback was incompatible with
 the [webhook policy](../../docs/design/webhook-egress.md). The new test
 compares signed transactions and receipts directly with the local node.
 
+Set `--preparation-concurrency` and `--broadcast-concurrency` independently
+to tune the EVM worker. Both default to 32 and allow 1–128. Count gas
+lookups and remote signatures against the provider's budget. A high
+send limit does not raise the in-flight nonce window.
+
 ## Measure the time to clear a batch
 
 To submit the same number of transfers through each pool size, run

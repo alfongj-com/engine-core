@@ -104,7 +104,8 @@ class Client:
 class Fixture:
     def __init__(self, directory, binaries, families, members, *, solana_bin_dir=None,
                  window=50, workers=100, block_seconds=1, depth=2, poll_seconds=1, lease_seconds=600,
-                 solana_recipients=1, queue_poll_ms=20, broadcast_concurrency=32, status_batch_ms=5):
+                 solana_recipients=1, queue_poll_ms=20, broadcast_concurrency=32, status_batch_ms=5,
+                 preparation_concurrency=32):
         self.dir = Path(directory).resolve()
         self.bins = binaries
         self.families = tuple(families)
@@ -114,6 +115,7 @@ class Fixture:
         self.block_seconds, self.depth = block_seconds, depth
         self.poll_seconds, self.lease_seconds = poll_seconds, lease_seconds
         self.solana_bin_dir = solana_bin_dir
+        self.preparation_concurrency = preparation_concurrency
         self.status_batch_ms = status_batch_ms
         self.recipient_count = solana_recipients
         self.redis_port = port()
@@ -184,6 +186,7 @@ class Fixture:
                         APP__QUEUE__LEASE_DURATION_SECONDS=str(self.lease_seconds), APP__QUEUE__EOA_MAX_INFLIGHT=str(self.window),
                         APP__QUEUE__SOLANA_CONFIRMATION_POLL_INTERVAL_SECONDS=str(self.poll_seconds))
         if "evm" in self.families:
+            self.env["APP__QUEUE__EOA_PREPARATION_CONCURRENCY"] = str(self.preparation_concurrency)
             self.env.update(APP__QUEUE__EOA_BROADCAST_CONCURRENCY=str(self.broadcast_concurrency),
                             APP__EVM_RPC__ENDPOINTS__31337__URL=f"http://127.0.0.1:{self.evm.number}",
                             APP__EVM_RPC__ENDPOINTS__31337__FINALITY__MODE="depth",

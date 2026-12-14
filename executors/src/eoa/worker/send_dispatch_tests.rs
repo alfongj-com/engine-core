@@ -118,6 +118,7 @@ struct Observed {
     reject: BTreeSet<usize>,
     acknowledgements: BTreeMap<usize, String>,
     receipt_pause: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
+    pause_estimates: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
     estimated_gas: Option<u64>,
     preparation_methods: Vec<String>,
     rpc_methods: Vec<String>,
@@ -209,6 +210,7 @@ impl Fixture {
             noop_signing_credential: SigningCredential::Environment { address: sender },
             max_inflight: count as u64,
             broadcast_concurrency: concurrency,
+            preparation_concurrency: 32,
             max_recycled_nonces: count as u64,
             webhook_queue: webhooks,
             signer: Arc::new(EoaSigner::new(
@@ -394,6 +396,11 @@ impl Fixture {
                                     usize::from_str_radix(n.trim_start_matches("0x"), 16).unwrap()
                                 })
                                 .unwrap_or(usize::MAX);
+                            let pause = state.lock().unwrap().pause_estimates.clone();
+                            if let Some((started, release)) = pause {
+                                started.add_permits(1);
+                                release.acquire().await.unwrap().forget();
+                            }
                             let mut seen = state.lock().unwrap();
                             *seen.estimate_calls.entry(nonce).or_default() += 1;
                             if let Some(status) = seen.preparation_http.get(&nonce) {
@@ -476,7 +483,7 @@ impl Fixture {
             .peek_borrowed_transactions()
             .await
             .unwrap();
-        borrowed.sort_by_key(|row| row.transaction_id.clone());
+        borrowed.sort_by_key(|row| row.signed_transaction.tx().nonce());
         assert_eq!(
             serde_json::to_value(&borrowed).unwrap(),
             serde_json::to_value(
@@ -1650,8 +1657,8 @@ async fn borrowed_recovery_rechecks_ownership_after_the_receipt_probe() {
 
 #[tokio::test]
 #[ignore = "requires disposable TEST_REDIS_URL; count real journal commits for recovered wires"]
-async fn borrowed_recovery_uses_the_same_bounded_grants_as_initial_dispatch() {
-    if !child("borrowed_recovery_uses_the_same_bounded_grants_as_initial_dispatch") {
+async fn borrowed_recovery_keeps_32_wire_grants_at_a_higher_send_limit() {
+    if !child("borrowed_recovery_keeps_32_wire_grants_at_a_higher_send_limit") {
         return;
     }
     tokio::time::timeout(LIMIT, async {
@@ -1795,4 +1802,121 @@ async fn borrowed_recovery_refuses_overpriced_wire_even_with_matching_receipt() 
     })
     .await
     .expect("a conflicting price should stop the whole authorization group");
+}
+
+// Each initial grant admits up to 64 already-reserved wires. The HTTP
+// fixture checks every wire against both the journal and the Redis loan.
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL, real HTTP and journal"]
+async fn fresh_grants_group_64_and_preserve_order_at_128_sends() {
+    if !child("fresh_grants_group_64_and_preserve_order_at_128_sends") {
+        return;
+    }
+    tokio::time::timeout(Duration::from_secs(45), async {
+        let fixture = Fixture::new(129, 128).await;
+        fixture.reserve_all().await;
+        let file = fixture.directory.join("journal.sqlite");
+        let before = RecoveryJournal::status(&file).unwrap();
+        fixture.state.lock().unwrap().reject.extend([63, 64, 128]);
+        fixture.release_all();
+        let outcomes = fixture
+            .worker
+            .dispatch_reserved_transactions(&fixture.prepared, SendContext::InitialBroadcast)
+            .await
+            .unwrap();
+        assert_eq!(outcomes.len(), 129);
+        for (index, item) in outcomes.iter().enumerate() {
+            assert_eq!(item.transaction.nonce, index as u64);
+            if matches!(index, 63 | 64 | 128) {
+                assert!(matches!(item.result, SubmissionResultType::Uncertain));
+            } else {
+                assert!(matches!(item.result, SubmissionResultType::Success));
+            }
+        }
+        let after = RecoveryJournal::status(&file).unwrap();
+        assert_eq!(after.checkpoint - before.checkpoint, 3, "64 + 64 + 1");
+        assert_eq!(fixture.state.lock().unwrap().wires.len(), 129);
+        fixture.retained(129).await;
+        fixture.cleanup().await;
+    })
+    .await
+    .expect("dispatch stalled at a grant boundary");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL, real HTTP and journal"]
+async fn takeover_during_a_full_fresh_grant_fences_the_suffix() {
+    if !child("takeover_during_a_full_fresh_grant_fences_the_suffix") {
+        return;
+    }
+    tokio::time::timeout(Duration::from_secs(45), async {
+        let mut fixture = Fixture::new(65, 64).await;
+        fixture.reserve_all().await;
+        let mut accepted = fixture.accepted.take().unwrap();
+        let mut run = Box::pin(
+            fixture
+                .worker
+                .dispatch_reserved_transactions(&fixture.prepared, SendContext::InitialBroadcast),
+        );
+        let mut started = Vec::new();
+        for _ in 0..64 {
+            tokio::select! {
+                n=accepted.recv()=>started.push(n.unwrap()),
+                _=&mut run=>panic!("dispatch finished with replies withheld"),
+            }
+        }
+        started.sort_unstable();
+        assert_eq!(started, (0..64).collect::<Vec<_>>());
+        assert_eq!(fixture.state.lock().unwrap().peak, 64);
+        fixture.retained(64).await;
+        let mut redis = fixture.worker.store.redis.clone();
+        let key = fixture.worker.store.eoa_lock_key_name();
+        let _: () = redis.set(&key, "successor").await.unwrap();
+        fixture.release_all();
+        assert!(run.await.is_err());
+        assert!(accepted.try_recv().is_err());
+        assert_eq!(redis.get::<_, String>(&key).await.unwrap(), "successor");
+        let _: () = redis.set(&key, "owner").await.unwrap();
+        fixture.retained(64).await;
+        fixture.cleanup().await;
+    })
+    .await
+    .expect("lost-owner dispatch stalled");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL, real HTTP and journal"]
+async fn gas_preparation_obeys_its_own_window_and_held_reads_authorize_nothing() {
+    if !child("gas_preparation_obeys_its_own_window_and_held_reads_authorize_nothing") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let mut fixture = Fixture::new(11, 1).await;
+        fixture.worker.preparation_concurrency = 7;
+        fixture.release_all();
+        let started = Arc::new(Semaphore::new(0));
+        let resume = Arc::new(Semaphore::new(0));
+        fixture.state.lock().unwrap().pause_estimates = Some((started.clone(), resume.clone()));
+        let mut sending = Box::pin(fixture.worker.process_new_transactions(11));
+        let file = fixture.directory.join("journal.sqlite");
+        tokio::select! {
+            grant=started.acquire_many(7)=>grant.unwrap().forget(),
+            _=&mut sending=>panic!("finished with gas checks held"),
+        }
+        assert_eq!(RecoveryJournal::status(&file).unwrap().attempts, 0);
+        assert!(fixture.state.lock().unwrap().wires.is_empty());
+        tokio::select! {
+            _=started.acquire()=>panic!("an eighth preparation started"),
+            _=&mut sending=>panic!("dispatched before the first gas lookup completed"),
+            _=tokio::time::sleep(Duration::from_millis(80))=>{},
+        }
+        resume.add_permits(11);
+        assert_eq!(sending.await.unwrap(), 11);
+        assert_eq!(started.available_permits(), 4);
+        assert_eq!(fixture.state.lock().unwrap().peak, 1);
+        assert_eq!(RecoveryJournal::status(&file).unwrap().attempts, 11);
+        fixture.cleanup().await;
+    })
+    .await
+    .expect("preparation did not resume");
 }

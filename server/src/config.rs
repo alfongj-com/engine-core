@@ -141,10 +141,16 @@ pub struct QueueConfig {
     pub eoa_max_inflight: u64,
     /// Per signer/chain broadcast tasks, independent of build/sign concurrency.
     #[serde(
-        default = "default_eoa_broadcast_concurrency",
+        default = "default_eoa_concurrency",
         deserialize_with = "deserialize_eoa_broadcast_concurrency"
     )]
     pub eoa_broadcast_concurrency: usize,
+    /// Concurrent validation, gas lookups and signing per EVM worker.
+    #[serde(
+        default = "default_eoa_concurrency",
+        deserialize_with = "deserialize_eoa_preparation_concurrency"
+    )]
+    pub eoa_preparation_concurrency: usize,
     pub solana_executor_workers: usize,
     /// Base polling interval. A confirmed status with a count may delay
     /// the next check up to 16 seconds before queue and transport delays.
@@ -238,8 +244,14 @@ fn deserialize_solana_confirmation_poll_interval_seconds<'de, D: serde::Deserial
     queue_number(d, 1, 5, "solana_confirmation_poll_interval_seconds")
 }
 
-fn default_eoa_broadcast_concurrency() -> usize {
+fn default_eoa_concurrency() -> usize {
     32
+}
+
+fn deserialize_eoa_preparation_concurrency<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<usize, D::Error> {
+    queue_number(d, 1, 128, "eoa_preparation_concurrency").map(|n| n as usize)
 }
 
 fn deserialize_eoa_broadcast_concurrency<'de, D: serde::Deserializer<'de>>(
@@ -536,7 +548,11 @@ mod throughput_config_tests {
     }
 
     #[test]
-    fn broadcast_concurrency_preserves_default_and_validates_production_config() {
+    fn independent_eoa_concurrency_limits_include_defaults_and_validate_production_config() {
+        assert_eq!(
+            configured(None).unwrap().queue.eoa_preparation_concurrency,
+            32
+        );
         assert_eq!(
             configured(None).unwrap().queue.eoa_broadcast_concurrency,
             32
@@ -546,8 +562,17 @@ mod throughput_config_tests {
                 config::Value::from(expected),
                 config::Value::from(expected.to_string()),
             ] {
+                let prepared =
+                    configured(Some(("queue.eoa_preparation_concurrency", value.clone()))).unwrap();
+                assert_eq!(
+                    prepared.queue.eoa_preparation_concurrency,
+                    expected as usize
+                );
+                assert_eq!(prepared.queue.eoa_broadcast_concurrency, 32);
+                assert_eq!(prepared.queue.eoa_max_inflight, 50);
                 let config = configured(Some(("queue.eoa_broadcast_concurrency", value))).unwrap();
                 assert_eq!(config.queue.eoa_broadcast_concurrency, expected as usize);
+                assert_eq!(config.queue.eoa_preparation_concurrency, 32);
                 // This override must not enlarge the separate nonce window.
                 assert_eq!(config.queue.eoa_max_inflight, 50);
             }
@@ -564,6 +589,9 @@ mod throughput_config_tests {
             config::Value::from("1e2"),
             config::Value::from(""),
         ] {
+            assert!(
+                configured(Some(("queue.eoa_preparation_concurrency", value.clone()))).is_err()
+            );
             assert!(configured(Some(("queue.eoa_broadcast_concurrency", value))).is_err());
         }
     }

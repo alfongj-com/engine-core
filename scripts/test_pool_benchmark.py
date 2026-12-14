@@ -96,13 +96,21 @@ class PoolBenchmark(unittest.TestCase):
             options = arguments()
             self.assertEqual(options.clients, 64)
             self.assertEqual(options.status_batch_ms, 5)
+            self.assertEqual(options.preparation_concurrency, 32)
             self.assertEqual((options.queue_poll_ms, options.broadcast_concurrency), (100, 32))
         for option, value in [("--clients", "0"), ("--clients", "257"),
                               ("--queue-poll-ms", "0"), ("--queue-poll-ms", "1001"),
+                              ("--preparation-concurrency", "0"), ("--preparation-concurrency", "129"),
                               ("--broadcast-concurrency", "0"), ("--broadcast-concurrency", "129")]:
             with self.subTest(option=option, value=value), mock.patch("sys.argv", argv + [option, value]), \
                     mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
                 arguments()
+        with mock.patch("sys.argv", argv + ["--chain", "both", "--preparation-concurrency", "96"]):
+            options = arguments()
+            self.assertEqual((options.preparation_concurrency, options.broadcast_concurrency), (96, 32))
+        with mock.patch("sys.argv", argv + ["--chain", "solana", "--preparation-concurrency", "1"]), \
+                mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            arguments()
         with mock.patch("sys.argv", argv + ["--chain", "solana", "--broadcast-concurrency", "1"]), \
                 mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
             arguments()

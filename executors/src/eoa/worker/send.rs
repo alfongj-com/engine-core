@@ -28,10 +28,6 @@ use crate::{
 // Bound a worker cycle independently from the larger mempool window. A slow
 // durable store must not defer receipt polling behind thousands of signatures.
 const MAX_NEW_TRANSACTIONS_PER_CYCLE: u64 = 256;
-const PREPARATION_CONCURRENCY: usize = 32;
-
-// NOOP combines preparation and dispatch; never exceed its prior ceiling.
-const NOOP_CONCURRENCY: usize = 32;
 
 const HEALTH_CHECK_INTERVAL_MS: u64 = 60 * 5 * 1000; // 5 minutes in milliseconds
 
@@ -124,8 +120,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
     ) -> Result<Vec<SubmissionResult>, EoaExecutorWorkerError> {
         // The producer handles only one grant at a time. A new group must
         // have room for all of its sends before it starts checking receipts.
-        let (groups, width) = dispatch::layout(self.broadcast_concurrency)
-            .ok_or_else(|| crate::recovery::eoa_required("Invalid broadcast concurrency"))?;
+        let (groups, width) = dispatch::layout(
+            self.broadcast_concurrency,
+            context == SendContext::InitialBroadcast,
+        )
+        .ok_or_else(|| crate::recovery::eoa_required("Invalid broadcast concurrency"))?;
         let ranges = &transactions.chunks(width).collect::<Vec<_>>();
         let results = authorize_then_dispatch(
             ranges.len(),
@@ -387,12 +386,21 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 .map(|nonce| self.send_noop_transaction(nonce));
 
             let _send_results = futures::stream::iter(build_tasks)
-                .buffered(self.broadcast_concurrency.min(NOOP_CONCURRENCY))
+                .buffered(self.preparation_limit(true)?)
                 .collect::<Vec<_>>()
                 .await;
         }
 
         Ok((total_sent as u32, false))
+    }
+
+    fn preparation_limit(&self, noop: bool) -> Result<usize, EoaExecutorWorkerError> {
+        dispatch::preparation_limit(
+            self.preparation_concurrency,
+            self.broadcast_concurrency,
+            noop,
+        )
+        .ok_or_else(|| crate::recovery::eoa_required("Invalid EVM worker concurrency"))
     }
 
     /// Quote requests may overlap. Nonces, gas checks, retry budgets and
@@ -410,7 +418,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .map(|(tx, nonce)| self.prepare(tx, nonce, &fees))
             .collect::<Vec<_>>();
         let prepared = futures::stream::iter(builds)
-            .buffered(PREPARATION_CONCURRENCY)
+            .buffered(self.preparation_limit(false)?)
             .collect::<Vec<_>>()
             .await;
         let retryable = prepared.iter().any(|result| {

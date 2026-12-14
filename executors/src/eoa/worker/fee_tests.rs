@@ -286,6 +286,7 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
             noop_signing_credential: SigningCredential::PrivateKey(key),
             max_inflight: 1,
             broadcast_concurrency: 32,
+            preparation_concurrency: 32,
             max_recycled_nonces: 1,
             webhook_queue: webhooks,
             signer: Arc::new(EoaSigner::new(

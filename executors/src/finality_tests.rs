@@ -367,6 +367,7 @@ async fn submitted_eoa(f: &Fixture) -> (EoaExecutorWorker<TestChain>, EoaTransac
         },
         max_inflight: 50,
         broadcast_concurrency: 32,
+        preparation_concurrency: 32,
         max_recycled_nonces: 50,
         webhook_queue: f.webhooks.clone(),
         signer: Arc::new(EoaSigner::new(
@@ -950,6 +951,7 @@ async fn active_poll_detects_checkpoint_rollback_without_new_receipt() {
                 },
                 max_inflight: 50,
                 broadcast_concurrency: 32,
+                preparation_concurrency: 32,
                 max_recycled_nonces: 50,
                 webhook_queue: f.webhooks.clone(),
                 signer: Arc::new(EoaSigner::new(

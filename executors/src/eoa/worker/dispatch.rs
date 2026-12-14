@@ -1,7 +1,8 @@
 //! Pure dispatch and scheduling decisions checked by Kani.
 use std::time::Duration;
 
-const MAX_GROUP: usize = 32;
+const MAX_RECOVERY_GROUP: usize = 32;
+const MAX_FRESH_GROUP: usize = 64;
 
 pub(super) const MAX_RECEIPTS_PER_POLL: usize = 1024;
 
@@ -71,11 +72,29 @@ pub(super) fn window(configured: u64, chain: u64, delegated: Option<bool>) -> u6
     }
 }
 
-pub(super) fn layout(concurrency: usize) -> Option<(usize, usize)> {
+/// Normal preparation is independent of the send window. A gap-filling
+/// NOOP combines both phases and retains its existing ceiling of 32.
+pub(super) fn preparation_limit(preparation: usize, broadcast: usize, noop: bool) -> Option<usize> {
+    if !(1..=128).contains(&preparation) || !(1..=128).contains(&broadcast) {
+        return None;
+    }
+    Some(if noop {
+        preparation.min(broadcast).min(32)
+    } else {
+        preparation
+    })
+}
+
+pub(super) fn layout(concurrency: usize, fresh: bool) -> Option<(usize, usize)> {
     if !(1..=128).contains(&concurrency) {
         return None;
     }
-    let groups = concurrency.div_ceil(MAX_GROUP);
+    let maximum = if fresh {
+        MAX_FRESH_GROUP
+    } else {
+        MAX_RECOVERY_GROUP
+    };
+    let groups = concurrency.div_ceil(maximum);
     Some((groups, concurrency / groups))
 }
 
