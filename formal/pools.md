@@ -351,6 +351,34 @@ the first. This establishes coverage of the modeled journal changes for these
 inputs. It leaves cryptography, the choice of canonical chain and exhaustive
 implementation refinement to separate work.
 
+### Check intervening journal writes
+
+The [pool benchmark](../scripts/pool_benchmark.py) tracks three facts per
+scheduled ID while transfers are running. It records whether it has seen
+an admission, an attempt and terminal evidence. Every poll reads one
+SQLite snapshot and visits newly appended rows in that order. A second
+attempt for an EVM ID can represent a replacement. A second persisted
+attempt for a Solana ID, an attempt after observed terminal evidence or
+a second evidence row invalidates the audit. An unsigned failure can have
+evidence without any attempt. It still fails the successful transfer check.
+
+[The replay runner](replay.py) projects the initial admissions and the
+6,970 subsequent steps from all 1,616 model traces through the same
+reader. It checks each ID's flags and the distinct totals at all 8,586
+positions. It derives the allowed inputs from these paths, then checks
+all 48 combinations of family, three prior bits and incoming table.
+Nine combinations allow a new row. [SQLite tests](../scripts/test_pool_benchmark.py)
+include a case with three invalid writes and correct final counts.
+
+This check applies to the append-only journals in disposable benchmarks.
+Writes to different tables between polls can appear together. Their exact
+interleaving is invisible. A quarantine keeps the three bits unchanged.
+A conflict that halts the journal cannot qualify as a healthy run. An
+EVM replacement retains the attempt bit, so this projection alone cannot
+limit the number of replacements or verify their contents. The final
+[settlement audit](../scripts/pool_fixture.py) checks identities, signed
+wires and on-chain outcomes separately.
+
 ### Race two writes
 
 The runner also finds every pair of distinct online writes enabled from

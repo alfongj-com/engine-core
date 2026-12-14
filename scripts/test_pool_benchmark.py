@@ -239,6 +239,63 @@ class PoolBenchmark(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_sampler_keeps_evidence_of_illegal_transitions_after_counts_converge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory, Path(directory), ["evm", "solana"], 1)
+            self.addCleanup(fixture.close)
+            observer = JournalProgress(fixture.families, 2)
+            db = sqlite3.connect(fixture.journal)
+            self.addCleanup(db.close)
+            db.executescript("""
+                CREATE TABLE admissions (id TEXT PRIMARY KEY);
+                CREATE TABLE attempts (sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT);
+                CREATE TABLE terminal_evidence (sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT);
+                INSERT INTO admissions VALUES ('evm-0'), ('evm-1'), ('solana-0');
+                INSERT INTO attempts(id) VALUES ('evm-0'), ('evm-0'), ('solana-0');
+                INSERT INTO terminal_evidence(id) VALUES ('evm-0'), ('evm-1');
+            """)
+            self.assertEqual(observer.read(fixture), {"evm": (2, 1, 2), "solana": (1, 1, 0)})
+            self.assertEqual(observer.invalid, {"evm": 0, "solana": 0})
+            # Two closed EVM intents (one unsigned) acquire later attempts.
+            # Solana gains a second wire. Final distinct counts hide all three.
+            db.executescript("""
+                INSERT INTO attempts(id) VALUES ('evm-0'), ('evm-1'), ('solana-0');
+                INSERT INTO terminal_evidence(id) VALUES ('solana-0');
+            """)
+            for _ in range(2):
+                self.assertEqual(observer.read(fixture), {"evm": (2, 2, 2), "solana": (1, 1, 1)})
+                self.assertEqual(observer.invalid, {"evm": 2, "solana": 1})
+                self.assertEqual(observer.rows, {"evm": 8, "solana": 4})
+            db.executescript("""
+                INSERT INTO attempts(id) VALUES ('solana-1');
+                INSERT INTO terminal_evidence(id) VALUES ('evm-0');
+            """)
+            observer.read(fixture)
+            self.assertEqual(observer.invalid, {"evm": 3, "solana": 2})
+
+    def test_progress_violation_disqualifies_a_drained_batch(self):
+        fixture = mock.Mock(families=("evm",), members=1, version={})
+        fixture.submit.return_value = "key"
+        fixture.settled.return_value = True
+        args = mock.Mock(seconds=5, batch=1, drain_seconds=5, clients=1)
+
+        def sample(_, start, phase, reader):
+            if not reader.rows["evm"]:
+                for column in (0, 2, 1):
+                    reader.record("evm", 0, column)
+            return {"phase": phase, "seconds": .02, "chains": {
+                "evm": dict.fromkeys(["admitted", "attempted", "included", "terminal"], 1)}}
+
+        with mock.patch("pool_benchmark.sample", side_effect=sample), \
+                mock.patch("pool_benchmark.journal_counts", return_value={"evm": (1, 1, 1)}), \
+                mock.patch("pool_benchmark.verify_transfers", return_value={"evm": [1]}):
+            row, = trial(fixture, args, None)
+        self.assertTrue(row["drained_before_deadline"])
+        self.assertFalse(row["verified"])
+        self.assertEqual((row["journal_rows"], row["invalid_journal_rows"]), (3, 1))
+        self.assertIn("invalid pooled journal transition", row["verification_error"])
+        self.assertIn("settlement audit failed", row["qualification_failures"])
+
     def test_streamed_audit_matches_winning_replacement_and_fences_extra_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             f = Fixture(directory, Path(directory), ["evm"], 1)

@@ -1844,6 +1844,13 @@
       "models": [
         "EoaPoll"
       ]
+    },
+    {
+      "path": "scripts/pool_benchmark.py",
+      "sha256": "016b397cb119e5f78f461f7b559ec7709fe0a36857b2e0e801a0eaa7961249c1",
+      "models": [
+        "PooledExecution"
+      ]
     }
   ],
   "review": {

@@ -84,6 +84,7 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "executors/src/eoa/store/hydration_observations.rs", "executors/src/eoa/store/tests.rs",
           "executors/src/eoa/store/hydrate.rs", "executors/src/eoa/store/mod.rs",
           "executors/src/eoa/store/submitted.rs",
+          "scripts/pool_benchmark.py", "scripts/pool_fixture.py",
           "scripts/local_redis_tests.py", "formal/source-map.json", "Cargo.lock")
 
 
@@ -532,6 +533,62 @@ def paths(edges):
     return [[json.loads(state) for state in path] for path in sorted(traces)]
 
 
+def check_progress(traces):
+    """Relate the benchmark's append-only observations to the model's durable steps."""
+    from pool_benchmark import JournalProgress
+
+    # Derive the bits from the projected journal independently of the reader.
+    # Quarantine preserves prior attempts. A halt is outside a healthy trial.
+    def mask(row):
+        return 1 + 2 * bool(row[2] or row[3]) + 4 * (row[0] in ("rejected", "settled"))
+
+    allowed = set()
+    states = rows = probes = 0
+    for trace in traces:
+        family = trace[0][0]
+        reader = JournalProgress([family], 2)
+        previous = None
+        for chain, _, _, current in trace:
+            if chain != family:
+                raise RuntimeError("A journal trace changed network")
+            for i, row in enumerate(current):
+                if previous is None:
+                    if row[0] != "ready":
+                        raise RuntimeError("Expected initial admissions")
+                    column = 0
+                elif previous[i] == row or row[0] == "quarantined":
+                    continue
+                elif row[0] == "bound":
+                    column = 1
+                elif row[0] in ("settled", "rejected"):
+                    column = 2
+                else:
+                    raise RuntimeError("Unexpected journal write")
+                allowed.add((family, 0 if previous is None else mask(previous[i]), column))
+                reader.record(family, i, column)
+                rows += 1
+            masks = [mask(row) for row in current]
+            totals = [sum(bool(value & bit) for value in masks) for bit in (1, 2, 4)]
+            if (list(reader.seen[family]) != masks or reader.counts[family] != totals
+                    or reader.invalid[family]):
+                raise RuntimeError("Progress reader disagrees with a modeled journal prefix")
+            states += 1
+            previous = current
+
+    # Also reject every unobserved input, including damaged starting masks.
+    for family in ("evm", "solana"):
+        for before in range(8):
+            for column in range(3):
+                reader = JournalProgress([family], 1)
+                reader.seen[family][0] = before
+                reader.record(family, 0, column)
+                expected_error = (family, before, column) not in allowed
+                if reader.rows[family] != 1 or reader.invalid[family] != int(expected_error):
+                    raise RuntimeError(f"Wrong progress verdict for {family} mask {before}, column {column}")
+                probes += 1
+    return dict(states=states, rows=rows, probes=probes, allowed=len(allowed))
+
+
 def action(source, target):
     """Identify the *request* that changed one row, independent of the starting phase."""
     before, after = json.loads(source), json.loads(target)
@@ -652,6 +709,8 @@ def main():
         if (len(edges), len(states), digest) != (2514, 1576, PROJECTION_SHA256):
             raise RuntimeError(f"Review the changed projection ({len(edges)} edges, {len(states)} states, {digest})")
         traces = paths(edges)
+        progress = check_progress(traces)
+        print(f"{progress['rows']} benchmark journal rows and {progress['probes']} transition probes matched", flush=True)
         concurrency = write_races(directory, edges, traces)
         pairs = concurrency["competing"] + concurrency["duplicates"]
         steps = sum(len(p) - 1 for p in traces)
@@ -670,7 +729,7 @@ def main():
         raise RuntimeError("Sources changed during replay")
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
-                  concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
+                  progress=progress, concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
                   receipts=receipts,
                   checkpoints=fences, deadlines=deadlines, lanes=lanes, wake=wake, fanout=fanout,
                   generation={"model": "WorkerGeneration", "states": GENERATION_STATES,

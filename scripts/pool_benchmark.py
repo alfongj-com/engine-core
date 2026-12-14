@@ -43,31 +43,52 @@ class JournalProgress:
     """Append-only fixture, one byte per offered ID. Never scan old payloads at each tick.
 
     Each table has a monotone integer rowid for the life of this disposable
-    journal. A replacement wire or repeated witness does not advance the
-    corresponding count a second time. The audit checks full counts separately.
+    journal. Check each newly visible row for every ID, even when it does
+    not advance a distinct count. Row order across tables inside a single
+    snapshot is unknown. We read admissions, attempts, then evidence.
     """
+
+    # Prior masks allowed for each column. Bits 1, 2 and 4 mark the first
+    # admission, signed attempt and terminal evidence. Unsigned rejection
+    # can end an admission. Only EVM can persist a replacement attempt.
+    # formal/replay.py checks this table against every projected transition.
+    allowed = {
+        "evm": ((0,), (1, 3), (1, 3)),
+        "solana": ((0,), (1,), (1, 3)),
+    }
+
     def __init__(self, families, offers):
         self.cursors = [0, 0, 0]
         self.seen = {f: bytearray(offers) for f in families}
         self.counts = {f: [0, 0, 0] for f in families}
+        self.rows = dict.fromkeys(families, 0)
+        self.invalid = dict.fromkeys(families, 0)
         self.lock = threading.Lock()
+
+    def record(self, family, index, column):
+        state = self.seen[family]
+        before = state[index]
+        self.rows[family] += 1
+        if before not in self.allowed[family][column]:
+            # Keep sampling so the failure and final counts both reach the report.
+            self.invalid[family] += 1
+        bit = 1 << column
+        if not before & bit:
+            self.counts[family][column] += 1
+            state[index] = before | bit
 
     def read(self, fixture):
         # The final load observation may overlap the sampling thread.
         with self.lock, fixture.read() as db:
             for column, table in enumerate(("admissions", "attempts", "terminal_evidence")):
-                bit = 1 << column
                 for rowid, identifier in db.execute(
                         f"SELECT rowid,id FROM {table} WHERE rowid > ? ORDER BY rowid",
                         (self.cursors[column],)):
                     family, _, number = identifier.partition("-")
                     require(family in self.seen and number.isdecimal(), "Unexpected journal ID")
-                    state = self.seen[family]
                     index = int(number)
-                    require(index < len(state) and str(index) == number, "Unscheduled journal ID")
-                    if not state[index] & bit:
-                        self.counts[family][column] += 1
-                        state[index] |= bit
+                    require(index < len(self.seen[family]) and str(index) == number, "Unscheduled journal ID")
+                    self.record(family, index, column)
                     self.cursors[column] = rowid
             return {f: tuple(values) for f, values in self.counts.items()}
 
@@ -225,7 +246,9 @@ def trial(fixture, args, rate):
         try:
             require(journal_counts(fixture) == {f: (len(latency[f]),) * 3 for f in rates},
                     "Full journal counts differ from completed progress")
-            verified = verify_transfers(fixture, assignments)
+            result = verify_transfers(fixture, assignments)
+            require(not any(observer.invalid.values()), "Observed an invalid pooled journal transition")
+            verified = result
         except AssertionError as error:
             failure = str(error)
     reports = []
@@ -244,6 +267,7 @@ def trial(fixture, args, rate):
                            else rate_assessment(samples, family, args.seconds, offered)), "samples": samples,
             "final": final["chains"][family], "end_to_end_seconds": final["seconds"],
             "end_to_end_tps": round(accepted / final["seconds"], 3),
+            "journal_rows": observer.rows[family], "invalid_journal_rows": observer.invalid[family],
             "drained_before_deadline": drained, "verified": verified is not None,
         }
         if verified is not None:

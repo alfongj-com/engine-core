@@ -301,6 +301,35 @@ class PathTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             replay.check_depth(rows)
 
+    def test_progress_checks_replacements_rejection_and_distinct_counts(self):
+        from unittest.mock import patch
+        from pool_benchmark import JournalProgress
+
+        ready = ["ready", 0, 0, 0, 0]
+        bound = ["bound", 1, 1, 0, 0]
+        replaced = ["bound", 1, 1, 1, 0]
+        rejected = ["rejected", 0, 0, 0, 0]
+
+        def path(chain, last):
+            pairs = [[ready, ready], [bound, ready], [bound, rejected]]
+            if last != bound:
+                pairs.append([last, rejected])
+            pairs.append([["settled", 1, *last[2:4], 1], rejected])
+            return [[chain, 1, 0, pair] for pair in pairs]
+
+        paths = [path("evm", replaced), path("solana", bound)]
+        self.assertEqual(replay.check_progress(paths),
+                         dict(states=9, rows=11, probes=48, allowed=9))
+        with self.assertRaises(RuntimeError):
+            replay.check_progress([path("evm", bound), paths[1]])
+        for family, columns in [("solana", ((0,), (1, 3), (1, 3))),
+                                ("evm", ((0,), (1, 3, 7), (1, 3))),
+                                ("evm", ((0,), (1, 3), (1,)))]:
+            with self.subTest(family=family, columns=columns), \
+                    patch.dict(JournalProgress.allowed, {family: columns}), \
+                    self.assertRaises(RuntimeError):
+                replay.check_progress(paths)
+
     def test_branches_merge_and_cyclic_edges_survive_prefix_removal(self):
         a, b, c, d = map(vertex, ["ready", "b", "c", "d"])
         edges = {(a, b), (a, c), (c, d), (b, d), (d, b)}

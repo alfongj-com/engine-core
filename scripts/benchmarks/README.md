@@ -67,6 +67,7 @@ Keep all other arguments fixed while changing one setting at a time.
 | Option | Purpose |
 | --- | --- |
 | `--window` | Limit new EVM transactions awaiting nonce progress per sender. |
+| `--preparation-concurrency` | Limit concurrent EVM gas estimates, builds and signatures per worker. |
 | `--broadcast-concurrency` | Limit EVM broadcast concurrency per worker. |
 | `--clients` | Bound total concurrent HTTP submissions across all chains. The default is 64, with a range of 1–256. |
 | `--workers` | Change the worker count for each active family. |
@@ -88,3 +89,9 @@ even when `verified` is true. An ambiguous error prevents that audit.
 
 The [driver](../pool_benchmark.py) records the settings, release binary
 digest, validator version, counts, latencies and per-signer totals.
+
+`journal_rows` counts newly observed admissions, attempts and evidence
+rows, including EVM replacements. A nonzero `invalid_journal_rows`
+fails verification even if all final counts match. The [model replay](../../formal/pools.md#check-intervening-journal-writes)
+checks which rows can follow each observed state. The reader sees one
+snapshot at a time and cannot order writes across tables within it.
