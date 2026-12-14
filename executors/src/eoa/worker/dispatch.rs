@@ -19,10 +19,12 @@ fn busy_page(requested: usize) -> bool {
 // Permit more terminal decisions at the one journal writer only on
 // large pages. RPC concurrency and authorization limits are separate.
 pub(super) fn terminal_window(requested: usize) -> usize {
+    const BUSY_PAGE_LIMIT: usize = 96;
+    const DEFAULT_LIMIT: usize = 32;
     if busy_page(requested) {
-        96
+        BUSY_PAGE_LIMIT
     } else {
-        32
+        DEFAULT_LIMIT
     }
 }
 
