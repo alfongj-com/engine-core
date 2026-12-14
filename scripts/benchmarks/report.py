@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""Build the local benchmark reader. Charts, controls and tables work without JavaScript."""
+
+import argparse
+from collections import defaultdict
+import csv
+from dataclasses import dataclass
+from html import escape
+import json
+import math
+from pathlib import Path
+from statistics import median
+from tempfile import mkdtemp
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE.parents[1] / 'docs/benchmarks'
+BATCH = 12_800
+PROFILES = {
+    'fixed': ('EVM', '50 in flight · default', 'teal'),
+    'wide': ('EVM', '1,024 in flight · wide', 'blue'),
+    'standard': ('Solana', '100 workers · default', 'clay'),
+    'solbatch': ('Solana', '256 workers · tuned', 'violet'),
+    'narrow': ('EVM', '16 in flight', 'blue'),
+    'solmany': ('Solana', '16 recipients', 'clay'),
+}
+OVERVIEW = ('fixed', 'wide', 'standard', 'solbatch')
+SIZES = (1, 5, 10, 256)
+
+
+def parse(k, s):
+    if k in ('workload', 'mode', 'chain', 'family', 'build', 'outcome', 'reason', 'per_signer', 'run'):
+        return s
+    if not s:
+        return None
+    if s in ('True', 'False'):
+        return s == 'True'
+    x = float(s)
+    if not math.isfinite(x):
+        raise ValueError(f'Nonfinite {k}')
+    return int(x) if x.is_integer() else x
+
+
+def load(name, directory=DATA):
+    with (directory / (name + '.csv')).open(encoding='utf-8', newline='') as f:
+        return [{k: parse(k, v) for k, v in r.items()} for r in csv.DictReader(f)]
+
+
+def require(ok, context):
+    if not ok:
+        raise ValueError('Inconsistent benchmark data for ' + context)
+
+
+def groups(rows, *fields):
+    out = defaultdict(list)
+    for row in rows:
+        out[tuple(row[k] for k in fields)].append(row)
+    return dict(sorted(out.items()))
+
+
+def med(rows, key):
+    return median(r[key] for r in rows)
+
+
+def num(x, places=0):
+    return '—' if x is None else f'{x:,.{places}f}'
+
+
+def label(r):
+    return 'EVM' if r['chain'] == 'evm' else 'Solana'
+
+
+@dataclass(frozen=True)
+class Rate:
+    """A late-window measurement and its scheduled offer on the same scale."""
+    measured: float
+    offer: int
+    limit: float
+
+
+def cell(value):
+    if isinstance(value, Rate):
+        return (f'<td><span class="measurement">{bar(value.measured, value.limit, value.offer)}'
+                f'<span>{num(value.measured, 1)}</span></span></td>')
+    return f'<td>{escape(str(value))}</td>'
+
+
+def table(caption, headings, rows):
+    head = ''.join(f'<th scope="col">{escape(h)}</th>' for h in headings)
+    cells = ''.join('<tr>' + ''.join(map(cell, row)) + '</tr>' for row in rows)
+    return (f'<div class="scroll" tabindex="0" role="region" aria-label="{escape(caption)}">'
+            f'<table><caption>{escape(caption)}</caption><thead><tr>{head}</tr></thead>'
+            f'<tbody>{cells}</tbody></table></div>')
+
+
+def details(title, contents):
+    return f'<details><summary>{escape(title)}</summary>{contents}</details>'
+
+
+def tabs(key, title, options):
+    # Each radio immediately precedes its label and panel. The checked state
+    # only changes visibility. Without a stylesheet all the panels are readable.
+    out = [f'<div class="choices" role="group" aria-label="{escape(title)}">']
+    for i, (name, content) in enumerate(options):
+        ref = f'{key}-{i}'
+        checked = ' checked' if i == 0 else ''
+        out.append(f'<input type="radio" id="{ref}" name="{key}" aria-controls="{ref}-view"{checked}>'
+                   f'<label for="{ref}" id="{ref}-label">{escape(name)}</label>'
+                   f'<div class="view" id="{ref}-view" aria-labelledby="{ref}-label">{content}</div>')
+    return ''.join(out) + '</div>'
+
+
+def bar(x, limit, target=None):
+    require(0 <= x <= limit and limit > 0, 'bar domain')
+    marker = ''
+    if target is not None:
+        require(0 < target <= limit, 'target domain')
+        offset = 100 * target / limit
+        marker = (f'<path d="M{offset:.4f} 0v15" stroke="#fff" stroke-width="4"/>'
+                  f'<path d="M{offset:.4f} 0v15" stroke="#112f3d" stroke-width="1.8"/>')
+    # Include an SVG fill for readers which omit CSS backgrounds when printing.
+    return (f'<svg class="track" aria-hidden="true" width="100%" height="15" '
+            f'viewBox="0 0 100 15" preserveAspectRatio="none">'
+            f'<rect width="100" height="15" fill="#e9eff1"/>'
+            f'<rect width="{100 * x / limit:.4f}" height="15" fill="currentColor"/>{marker}</svg>')
+
+
+def check_profile(r):
+    profile = r['workload']
+    context = f"{profile} with {r['members']} signers"
+    require(profile in PROFILES and r['chain'] == PROFILES[profile][0].lower()
+            and r['queue_poll_ms'] == 100, context)
+    sizes = list(map(int, r['per_signer'].split()))
+    require(len(sizes) == r['members'] and sizes and min(sizes) > 0 and sum(sizes) == r['accepted'],
+            'per-signer totals')
+    if r['chain'] == 'evm':
+        window = {'fixed': 50, 'wide': 1024, 'narrow': 16}[profile]
+        require(r['evm_window'] == window and r['workers'] == 100 and
+                r['preparation_concurrency'] == r['broadcast_concurrency'] == 32, context)
+    else:
+        settings = (100, 1, 5) if profile == 'standard' else (256, 5, 25)
+        require((r['workers'], r['solana_poll_s'], r['status_batch_ms']) == settings and
+                r['solana_recipients'] == (16 if profile == 'solmany' else 1), context)
+
+
+def batches(rows):
+    """Validate every repetition before drawing any TPS or speedup."""
+    data = {}
+    for (profile, n), trials in groups([r for r in rows if r['mode'] == 'batch'], 'workload', 'members').items():
+        context = f'{profile} with {n} signers'
+        require(len(trials) == 3 and {str(r['run']) for r in trials} == {'1', '2', '3'}, context)
+        for r in trials:
+            check_profile(r)
+            require(r['audited'] is True and
+                    r['scheduled'] == r['accepted'] == r['final'] == BATCH and
+                    r['settled_s'] > 0 and abs(BATCH / r['settled_s'] - r['total_tps']) < .002 and
+                    not r['invalid_journal_rows'] and r['journal_rows'] >= 3 * BATCH, context)
+        data.setdefault(profile, {})[n] = sorted(trials, key=lambda r: int(r['run']))
+    return data
+
+
+def overview(values, metric, places):
+    counts = list(values['fixed'])
+    require(1 in counts and all(list(group) == counts for group in values.values()), 'matched signer counts')
+    cards = []
+    limit = math.ceil(max(v for group in values.values() for v in group.values()) / 100) * 100
+    for k, ordered in values.items():
+        chain, note, color = PROFILES[k]
+        body = []
+        for n, tps in ordered.items():
+            body.append(f'<div class="point"><span>{n}</span>{bar(tps, limit)}<b>{num(tps, places)}</b></div>')
+        cards.append(f'<article class="card {color}"><h3>{chain}</h3><p>{note}</p>'
+                     f'<div class="axis"><span>Addresses</span><span>{metric}</span></div>'
+                     f'{"".join(body)}</article>')
+    return (f'<div class="overview count-{len(cards)}">' + ''.join(cards) + '</div>'
+            f'<p class="foot">Shared scale from 0 to {limit:,} transactions per second.</p>')
+
+
+def workload_panel(profile, ordered):
+    chain, note, color = PROFILES[profile]
+    scale = max(BATCH / med(t, 'settled_s') for t in ordered.values())
+    lines, raw = [], []
+    base = med(ordered[1], 'settled_s')
+    for n, trials in ordered.items():
+        elapsed = med(trials, 'settled_s')
+        tps = BATCH / elapsed
+        low, _, high = sorted(BATCH / r['settled_s'] for r in trials)
+        lines.append(f'<div class="reading"><b>{n}</b>{bar(tps, scale)}<b>{num(tps, 1)}</b>'
+                     f'<span>{elapsed:.1f} s</span><strong>{base / elapsed:.2f}×</strong>'
+                     f'<span class="spread">{low:.1f}–{high:.1f}</span></div>')
+        for r in trials:
+            sizes = [int(v) for v in r['per_signer'].split()]
+            raw.append([n, r['run'], num(r['final']), num(r['admissions_done_s'], 2),
+                        num(r['settled_s'], 2), num(BATCH / r['settled_s'], 2), num(r['p99_ms'], 1),
+                        f'{min(sizes):,}–{max(sizes):,}'])
+    label = f'{chain} · {note}'
+    box = (f'<div class="chart {color}"><h3>{label}</h3>'
+           '<div class="reading columns"><span>Keys</span><span class="scale">Settled TPS</span>'
+           '<span>TPS</span><span>Time</span><span>vs. one</span><span class="spread">TPS range</span></div>'
+           + ''.join(lines) + '</div>')
+    return box + details(f'Inspect all {len(raw)} runs', table(
+        label, ['Addresses', 'Run', 'Settled', 'Admitted by (s)', 'Settled by (s)', 'TPS',
+                'Admission p99 (ms)', 'Transfers per address'], raw))
+
+
+def build_comparison(rows, long):
+    count, seconds = (6000, 120) if long else (1500, 30)
+    duration, latency = ('last_s', 'admission_p99_ms') if long else ('settled_s', 'p99_ms')
+    cards, raw = [], []
+    for family, name in [('evm', 'EVM'), ('solana', 'Solana')]:
+        part = [r for r in rows if r['family'] == family]
+        old, new = [[r for r in part if r['build'] == key] for key in ('main', 'new')]
+        require(len(old) == len(new) == 3 and all(
+            r['terminal_after_drain' if long else 'final'] == count for r in part), 'single signer')
+        a, b = med(old, duration), med(new, duration)
+        body = []
+        for group, trial, value in [('Main', old, a), ('New', new, b)]:
+            body.append(f'<div class="point"><span>{group}</span>{bar(value, max(a, b))}<b>{value:.1f} s</b></div>')
+            raw.extend([[name, group, r['run'], num(r['admitted']), num(r['attempted']),
+                         num(r['terminal']), num(r[latency]), num(r[duration], 2)] for r in trial])
+        late = (f'<br>Final minute · {med(old, "terminal_tps"):.1f} → {med(new, "terminal_tps"):.1f} settled/s'
+                if long else '')
+        cards.append(f'<article class="card"><h3>{name} <strong>{a / b:.2f}× faster</strong></h3>'
+                     f'<p>{count:,} transfers · time to settle</p>{"".join(body)}'
+                     f'<p>Admission p99 · {num(med(old, latency))} → {num(med(new, latency))} ms{late}</p></article>')
+    return '<div class="duo">' + ''.join(cards) + '</div>' + details('Inspect all 12 runs', table(
+        f'Progress at {seconds} seconds and total settlement time',
+        ['Chain', 'Build', 'Run', 'Admitted', 'Signed', 'Terminal', 'Admission p99 (ms)', 'Total (s)'], raw))
+
+
+def paced_table(rows, title):
+    passes = sum(r['qualified'] for r in rows)
+    limit = math.ceil(max(max(r['offered_tps'], r['terminal_tps'] or 0) for r in rows) * 1.05 / 10) * 10
+
+    def render(r):
+        setting = (f"Window {r['evm_window']:,} · {r['preparation_concurrency']}/{r['broadcast_concurrency']}"
+                   if r['chain'] == 'evm' else
+                   f"{r['workers']} · {r['solana_poll_s']} s · {r['status_batch_ms']} ms · {r['solana_recipients']} dest.")
+        rate = Rate(r['terminal_tps'], r['offered_tps'], limit) if r['terminal_tps'] is not None else '—'
+        return [label(r), r['members'], r['offered_tps'], rate,
+                'Pass' if r['qualified'] else 'Miss', r['load_s'], num(r['accepted']),
+                num(r['scheduled'] - r['accepted']), r['reason'] or '—', setting, r['run']]
+    headers = ['Chain', 'Keys', 'Offer/s', 'Late TPS', 'Check', 'Load (s)', 'Admitted', 'Missed',
+               'Reason', 'Settings', 'Run']
+    data = [render(r) for r in rows]
+    result = (f'<h3>{title} · {passes} of {len(rows)} passed</h3><p class="foot">'
+              f'Bars show final decisions per second on a 0–{limit} scale. The dark tick marks the offer. '
+              'EVM settings show the window and prepare/send limits. Solana shows workers, polling, '
+              'collection time and recipients. Scroll sideways for details.</p>')
+    if passes < len(rows):
+        result += details('Show missed targets only', table(title + ' · misses', headers,
+                                                          [x for x in data if x[4] == 'Miss']))
+    return result + table(title + ' · all runs', headers, data)
+
+
+def paced_archive(pools):
+    definitions = [('Rising demand', ('scaled',)), ('Solana at 200/s', ('fixed', 'split')),
+                   ('Both chains', ('mixed', 'soak')), ('Stress tests', ('stress',))]
+    timed = [r for r in pools if r['mode'] == 'open_loop']
+    panels = []
+    for title, keys in definitions:
+        rows = sorted((r for r in timed if r['workload'] in keys), key=lambda r: (
+            r['chain'], r['members'], r['offered_tps'], r['load_s'], r['solana_recipients'] or 0, r['run']))
+        panels.append((title, paced_table(rows, title)))
+    return tabs('load', 'Earlier paced workloads', panels)
+
+
+def paced_results(rows):
+    """Highest tested offer where three independent trials all passed."""
+    timed = [r for r in rows if r['mode'] == 'open_loop']
+    rates = {k: {} for k in OVERVIEW}
+    for r in timed:
+        check_profile(r)
+        require(r['workload'] in OVERVIEW and r['members'] in SIZES and
+                r['load_s'] == 120 and r['scheduled'] == 120 * r['offered_tps']
+                and r['accepted'] + r['drops'] + r['failures'] == r['scheduled']
+                and r['journal_rows'] >= 3 * r['accepted']
+                and r['audited'] and r['final'] == r['accepted'] and not r['invalid_journal_rows']
+                and r['qualified'] == (not r['reason']), 'paced trial')
+        if r['qualified']:
+            require(r['accepted'] == r['scheduled'] and r['late_window_s'] >= 59
+                    and not r['drops'] and not r['failures'] and r['max_dispatch_lag_ms'] <= 50
+                    and r['max_sample_ms'] <= 250 and not r['unsigned_monotone']
+                    and r['backlog_change_tps'] <= r['offered_tps'] * .05 + .001
+                    and not (r['unsigned_slope_tps'] > .1 and r['unsigned_last'] > r['unsigned_first'] + 1)
+                    and all(r[k] >= r['offered_tps'] * .95 - .001 for k in
+                            ('admitted_tps', 'attempted_tps', 'included_tps', 'terminal_tps')),
+                    'qualified rate')
+    for (k, n, offer), trials in groups(timed, 'workload', 'members', 'offered_tps').items():
+        require(len(trials) <= 3 and {int(t['run']) for t in trials} == set(range(1, len(trials) + 1)),
+                'rate repetitions')
+        if len(trials) == 3 and all(t['qualified'] for t in trials):
+            rates[k][n] = max(rates[k].get(n, 0), offer)
+    require(all(tuple(g) == SIZES for g in rates.values()), 'missing three-pass rate')
+    return rates
+
+
+def paced_comparison(rows):
+    rates = paced_results(rows)
+    options = []
+    for k in OVERVIEW:
+        chain, note, _ = PROFILES[k]
+        trials = sorted((r for r in rows if r['workload'] == k and r['mode'] == 'open_loop'),
+                        key=lambda r: (r['members'], r['offered_tps'], r['run']))
+        options.append((f"{chain} · {note.split()[0]}", paced_table(trials, f'{chain} · {note}')))
+    return (overview(rates, 'Offered TPS', 0)
+            + '<p>Each bar is the highest offer tested here that passed three out of three two-minute trials. '
+              'We stopped testing a rate after its first miss. Different groups tried different rates, '
+              'so small differences do not establish a capacity limit.</p>'
+            + details('Inspect the individual rate checks', tabs('pressure', 'Rate checks by setting', options)))
+
+
+def report(source):
+    pools = source['pools']
+    old = batches(pools)
+    extra = source.get('signers', [])
+    require('signers' not in source or extra, 'empty signer comparison')
+    current = batches(extra) if extra else old
+    series = OVERVIEW if extra else ('fixed', 'wide', 'solbatch')
+    if extra:
+        require(set(current) == set(series) and all(tuple(current[k]) == SIZES for k in series)
+                and all(r['mode'] in ('batch', 'open_loop') for r in extra), 'signer coverage')
+    values = {k: {n: BATCH / med(group, 'settled_s') for n, group in current[k].items()} for k in series}
+    headline = overview(values, 'Settled TPS', 1)
+    a, b = values['fixed'][1], values['wide'][1]
+    high = max(current['fixed'])
+    c = values['fixed'][high]
+    d, e = values['solbatch'][1], values['solbatch'][high]
+    panels = [('EVM · 50', 'fixed'), ('EVM · 1,024', 'wide'),
+              ('Solana · default', 'standard'), ('Solana · tuned', 'solbatch')]
+    original = [x for x in panels if x[1] != 'standard'] + [('EVM · 16', 'narrow'), ('Solana · 16 recipients', 'solmany')]
+    other = tabs('earlier', 'Earlier batch settings', [(name, workload_panel(k, old[k])) for name, k in original])
+    base = tabs('duration', 'Scheduled load duration', [
+        ('2 minutes', build_comparison(source['steady'], True)),
+        ('30 seconds', build_comparison(source['single'], False))])
+    focus, traffic, audit = other, '', ''
+    if extra:
+        focus = tabs('work', 'Batch settings', [(name, workload_panel(k, current[k])) for name, k in panels])
+        focus += details('Earlier experiments with 1, 2, 4, 8 and 16 addresses', other)
+        if any(r['mode'] == 'open_loop' for r in extra):
+            traffic = paced_comparison(extra)
+        audit = (f"<p>The 1, 5, 10 and 256 address comparison covers {len(extra)} trials. "
+                 f"Of {sum(r['scheduled'] for r in extra):,} scheduled transfers, "
+                 f"{sum(r['accepted'] for r in extra):,} were admitted. Every admitted transfer passed "
+              f"the settlement audit. The benchmark checked {sum(r['journal_rows'] for r in extra):,} journal rows "
+                 "without a forbidden transition.</p>")
+    total = sum(r['accepted'] for r in pools)
+    missed = sum(r['scheduled'] - r['accepted'] for r in pools)
+    paced = [r for r in pools if r['mode'] == 'open_loop']
+    require(all(r['audited'] and r['accepted'] == r['final'] and not r['invalid_journal_rows']
+                for r in pools), 'pool settlement')
+    body = f'''<section id="overview">
+<div class="eyebrow">Local validators · Native transfers</div>
+<h1>Throughput by signer count</h1>
+<p class="lead">One shard is one funded address. Each bar shows the median of three batches of 12,800 transfers.
+Settled TPS counts transfers per second from the first request through the last outcome.</p>
+{headline}
+<div class="explain"><p><b>EVM</b> Increasing the per-address nonce window from 50 to 1,024 took one sender from {a:.1f} to {b:.1f} TPS.
+With the default window, {high} senders reached {c:.1f} TPS.</p>
+<p><b>Solana</b> With tuned settings, one fee payer reached {d:.1f} TPS and {high} reached {e:.1f}.
+Payers share the validator, storage and a writable recipient. Each transfer waits for finalized status.</p></div>
+<p class="foot">A pool supports up to 256 addresses per chain. A larger pool does not guarantee more throughput.
+These local batch averages cannot establish a sustained rate on a public chain.</p>
+<nav><a href="#batches">Batch results</a><a href="#traffic">Paced traffic</a><a href="#baseline">Previous build</a><a href="#method">Checks</a></nav>
+</section>
+<section id="batches"><div class="eyebrow">Equal work</div><h2>How much does each address add?</h2>
+<p>Compare medians and the range across three runs. Each chart starts at zero and scales to its fastest pool.
+Use the same nonce window when comparing EVM address counts.</p>
+{focus}</section>
+<section id="traffic"><div class="eyebrow">Paced traffic</div><h2>Which rates held under load?</h2>
+<p>These tests schedule a fixed number of requests each second. Late TPS counts final decisions per second during the last minute of traffic.
+A run can settle every request later and still miss the target.</p>
+{traffic}
+<p class="note">In the earlier tests, eight EVM senders sustained 240/s for five minutes in all three runs.
+Four Solana payers at the tuned settings sustained 300/s for two minutes in all three runs.</p>
+{details('How a rate qualifies', '<p>Every transfer must be admitted and audited. Each of admission, signing, inclusion and terminal decisions must keep up with at least 95% of the offer. Growth of unfinished work may not exceed 5% of the offer. A steadily rising unsigned backlog, or a trend above 0.1/s with net growth above one, fails. Starts over 50 ms late, missing samples, reads over 250 ms or gaps over two seconds also fail. The final window must cover at least 59 seconds. The client never retries a skipped request.</p>')}
+{paced_archive(pools)}</section>
+<section id="baseline"><div class="eyebrow">One fixed signer</div><h2>What changed from main?</h2>
+<p>Both builds received 50 requests/s per chain on their original endpoints. Bars show median time to finish, including drain.
+Shorter is faster. Admission p99 includes the wait for a client thread.</p>{base}
+<p class="foot">Both drivers poll every five seconds during drain. The EVM driver advances additional blocks during drain.
+These comparisons use aggregate checks and a different client from the pool trials.</p></section>
+<section id="method"><div class="eyebrow">Methods and limits</div><h2>What was verified?</h2>
+{audit}
+<p>The original {len(pools)} pool results include {total:,} admitted transfers. All passed the settlement audit.
+The client had no free slot for {missed:,} arrivals.
+{sum(r['qualified'] for r in paced)} of {len(paced)} paced checks qualified, including stress tests.
+An earlier hour-long run lacked RPC history and was excluded. Its repeat passed the audit and missed the rate target.</p>
+<p>Each pool audit checks the signer, request, signed bytes, on-chain result, fees and balances. One Apple M4 hosted
+the client, Engine, Redis with AOF always, SQLite FULL and the active node. EVM used Anvil with one-second blocks and
+depth two. Solana used Agave at finalized commitment. Batch tests used up to 64 clients, one shared recipient unless
+specified and 100 EVM workers. Solana defaults use 100 workers, one-second polling and 5 ms status collection.
+Tuned Solana uses 256 workers, five-second polling and 25 ms status collection.</p>
+<p>The verification suite checked 47 finite models and 43 Rust properties. A single journal owner, reliable storage,
+cryptography and a trustworthy RPC remain assumptions. These measurements do not establish mainnet capacity.</p></section>'''
+    raw = json.dumps(source, allow_nan=False, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
+    css = (HERE / 'report.css').read_text(encoding='utf-8')
+    return f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Engine Core | Local throughput by signer count</title><style>{css}</style></head><body>
+<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+<rect width="32" height="32" rx="8" fill="#112f3d"/><path d="M7 9h18M7 16h11M7 23h15" stroke="#9eead4" stroke-width="3" stroke-linecap="round"/></svg>
+Engine Core</div><span>Benchmark report <span class="date">14 Dec 2026</span></span></header>
+<main>{body}</main><footer>Engine Core · Local measurements · Apple M4<br>
+Main <code>002440f</code> · Measured server <code>bd59900</code> · Tables in <code>docs/benchmarks/</code>
+<br>All charts and tables are stored in this file. No JavaScript or network access required.</footer>
+<script type="application/json" id="data">{raw}</script></body></html>\n'''
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path, nargs='?', help='new .html file (default: temporary directory)')
+    path = parser.parse_args(argv).output
+    if path and path.suffix.lower() != '.html':
+        parser.error('Specify a .html file')
+    source = {key: load(key) for key in ('single', 'steady', 'pools')}
+    if (DATA / 'signers.csv').exists():
+        source['signers'] = load('signers')
+    html = report(source)
+    if not path:
+        path = Path(mkdtemp(prefix='engine-results-')) / 'engine-core-results.html'
+    try:
+        with path.open('x', encoding='utf-8') as f:
+            f.write(html)
+    except OSError as error:
+        parser.error(str(error))
+    print(path.resolve())
+
+
+if __name__ == '__main__':
+    main()

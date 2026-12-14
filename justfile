@@ -16,6 +16,10 @@ benchmark chain="evm" seconds="90":
 batch chain="evm" transfers="3200":
     sh scripts/benchmarks/run.sh "$1" --batch "$2"
 
+# Render the checked-in benchmark results as an offline HTML file.
+report:
+    @python3 scripts/benchmarks/report.py
+
 # Exercise rolling recovery with both local chains.
 recovery:
     python3 scripts/local_pool.py --chain both --check-rebuild

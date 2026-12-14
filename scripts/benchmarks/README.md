@@ -1,5 +1,20 @@
 # Benchmark local transactions
 
+To **view the recorded results**, run `just report` from the repository root.
+Open the printed HTML path in a browser. The first charts are visible
+immediately. Select a setting to compare batches or expand a table to
+inspect individual runs, including missed rates. The file works offline
+with JavaScript disabled. It uses the [checked-in measurements](../../docs/benchmarks/README.md).
+
+For a permanent copy, give Python a new output filename. No node, validator
+or extra Python packages are needed to read the results.
+
+```sh
+python3 scripts/benchmarks/report.py "$HOME/engine-core-results.html"
+```
+
+## Run a new benchmark
+
 From the repository root, run `just benchmark`. Use `just benchmark solana`
 or `just benchmark both` to include a local Agave validator. See the
 [required local tools](../../LOCAL_TESTING.md#tools).
