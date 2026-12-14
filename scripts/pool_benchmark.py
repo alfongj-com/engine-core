@@ -283,7 +283,11 @@ def trial(fixture, args, rate):
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chain", choices=["evm", "solana", "both"], required=True)
-    parser.add_argument("--members", type=int, nargs="+", default=[1, 2, 4])
+    # Match core/src/pools/routing.rs. A signer is independent of the
+    # number of simultaneous HTTP clients or shared Solana destinations.
+    max_members = 256
+    parser.add_argument("--members", type=int, nargs="+", default=[1, 2, 4],
+                        help=f"one or more pool sizes per chain (1–{max_members})")
     rates = parser.add_mutually_exclusive_group(required=True)
     rates.add_argument("--rate", type=int, help="constant transfers/s per chain")
     rates.add_argument("--rate-per-member", type=int, help="transfers/s per chain multiplied by the member count")
@@ -332,10 +336,10 @@ def arguments():
     if not (1 <= args.seconds <= 3600 and 1 <= args.drain_seconds <= 3600
             and 1 <= args.window <= 4096 and 1 <= args.workers <= 1000
             and 1 <= args.block_seconds <= 30 and 1 <= args.depth <= 256 and 1 <= args.poll_seconds <= 5
-            and all(1 <= n <= 64 for n in args.members)
+            and all(1 <= n <= max_members for n in args.members)
             and (args.batch is not None or all(
                 1 <= (args.rate if args.rate is not None else n * args.rate_per_member) <= limit for n in args.members))):
-        parser.error("Out of bounds. Use 1–64 members, a total of 1–2000 TPS and 1–3600 seconds")
+        parser.error(f"Out of bounds. Use 1–{max_members} members, 1–{limit} TPS per chain and 1–3600 seconds")
     return args
 
 

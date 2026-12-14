@@ -66,6 +66,7 @@ Keep all other arguments fixed while changing one setting at a time.
 
 | Option | Purpose |
 | --- | --- |
+| `--members` | Test one or more pool sizes in order, from 1 to 256 funded addresses per chain. Each size gets a fresh fixture. |
 | `--window` | Limit new EVM transactions awaiting nonce progress per sender. |
 | `--preparation-concurrency` | Limit concurrent EVM gas estimates, builds and signatures per worker. |
 | `--broadcast-concurrency` | Limit EVM broadcast concurrency per worker. |

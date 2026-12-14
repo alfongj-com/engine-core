@@ -108,6 +108,24 @@ class PoolBenchmark(unittest.TestCase):
                     self.assertRaises(SystemExit):
                 arguments()
 
+    def test_full_rosters_keep_separate_client_destination_and_offer_limits(self):
+        argv = ["benchmark", "--report", "unused.json", "--members", "1", "5", "10", "256"]
+        for chain in ("evm", "solana", "both"):
+            with self.subTest(chain=chain), mock.patch("sys.argv", argv + ["--chain", chain, "--batch", "12800"]):
+                options = arguments()
+                self.assertEqual(options.members, [1, 5, 10, 256])
+                self.assertEqual(options.clients, 64)
+                self.assertEqual(options.solana_recipients, 1)
+        for flags in [["--members", "0", "256", "--batch", "1"],
+                      ["--members", "1", "257", "--batch", "1"],
+                      ["--solana-recipients", "65", "--batch", "1"],
+                      ["--rate-per-member", "4"]]:
+            with self.subTest(flags=flags), mock.patch("sys.argv", argv + ["--chain", "both", *flags]), \
+                    mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                arguments()
+        with mock.patch("sys.argv", argv + ["--chain", "both", "--rate-per-member", "3"]):
+            self.assertEqual(arguments().rate_per_member, 3)
+
     def test_benchmark_polls_and_broadcasts_use_server_defaults_and_reject_invalid_values(self):
         argv = ["benchmark", "--chain", "evm", "--rate", "20", "--report", "unused.json"]
         with mock.patch("sys.argv", argv):

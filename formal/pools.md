@@ -379,6 +379,14 @@ limit the number of replacements or verify their contents. The final
 [settlement audit](../scripts/pool_fixture.py) checks identities, signed
 wires and on-chain outcomes separately.
 
+The benchmark accepts up to 256 addresses per family, matching the
+[routing limit](../core/src/pools/routing.rs). Increasing the former
+64-address CLI limit changes which rosters the fixture can provision.
+The per-ID reader and allowed transitions are unchanged. The
+[index checks](#signer-distribution) cover all installed and eligible
+counts through 256. The two-intent replay does not explore all concurrent
+executions of a full roster.
+
 ### Race two writes
 
 The runner also finds every pair of distinct online writes enabled from
