@@ -92,6 +92,9 @@ impl ChainService for Service {
     }
 }
 struct State {
+    count: usize,
+    receipts: std::collections::BTreeMap<String, Value>,
+    hold_finalized_count: Option<Arc<tokio::sync::Notify>>,
     receipt: Option<Value>,
     userop: Option<Value>,
     userop_lookups: Vec<Value>,
@@ -132,6 +135,9 @@ impl Fixture {
             policy: engine_core::finality::FinalityPolicy::Finalized,
         };
         let state = Arc::new(Mutex::new(State {
+            count: 1,
+            receipts: Default::default(),
+            hold_finalized_count: None,
             receipt: Some(receipt(true)),
             userop: None,
             userop_lookups: vec![],
@@ -172,11 +178,24 @@ impl Fixture {
                     bytes.extend_from_slice(&buffer[..n]);
                 }
                 let request: Value = serde_json::from_slice(&bytes[start..start + len]).unwrap();
+                if request["method"] == "eth_getTransactionCount"
+                    && request["params"][1] == "finalized"
+                {
+                    let block = remote.lock().unwrap().hold_finalized_count.clone();
+                    if let Some(block) = block {
+                        block.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                }
                 let mut response = {
                     let mut state = remote.lock().unwrap();
                     let method = request["method"].as_str().unwrap();
                     state.calls.push(method.to_owned());
                     match method {
+                        "eth_getTransactionReceipt" if !state.receipts.is_empty() => {
+                            let hash = request["params"][0].as_str().unwrap();
+                            json!({"result":state.receipts.get(hash)})
+                        }
                         "eth_getTransactionReceipt" => json!({"result":state.receipt}),
                         "eth_getUserOperationReceipt" => {
                             let hash = &request["params"][0];
@@ -193,7 +212,9 @@ impl Fixture {
                         // A scheduling hint. Depth observations script a separate
                         // latest block and all numbered reads as settlement evidence.
                         "eth_blockNumber" if state.scripted.is_some() => json!({"result":"0xd"}),
-                        "eth_getTransactionCount" => json!({"result":"0x1"}),
+                        "eth_getTransactionCount" => {
+                            json!({"result":format!("{:#x}", state.count)})
+                        }
                         "eth_getBalance" => json!({"result":"0xde0b6b3a7640000"}),
                         "eth_getBlockByNumber" => {
                             let tag = request["params"][0].as_str().unwrap();
@@ -321,6 +342,9 @@ fn assert_nack<T, E>(result: Result<T, JobError<E>>) {
 
 #[path = "finality_observations.rs"]
 mod observations;
+
+#[path = "receipt_poll_tests.rs"]
+mod receipt_poll;
 
 async fn submitted_eoa(f: &Fixture) -> (EoaExecutorWorker<TestChain>, EoaTransactionRequest) {
     let store = EoaExecutorStore::new(

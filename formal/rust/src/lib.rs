@@ -591,6 +591,52 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn receipt_deadline_is_exact_even_at_clock_limits() {
+        let now: u64 = kani::any();
+        let last: u64 = kani::any();
+        let fast: bool = kani::any();
+        let interval = if fast { 1_000 } else { 5_000 };
+        let due = last.checked_add(interval).is_some_and(|when| now >= when);
+        assert!(
+            dispatch::poll_due(now, last, fast) == due,
+            "receipt deadline"
+        );
+    }
+
+    #[kani::proof]
+    fn only_complete_busy_pages_earn_an_early_check() {
+        let page = dispatch::ReceiptPage {
+            requested: kani::any(),
+            settled: kani::any(),
+            succeeded: kani::any(),
+            reverted: kani::any(),
+            requeued: kani::any(),
+            cross_nonce: kani::any(),
+            conflicting_hashes: kani::any(),
+            unresolved: kani::any(),
+        };
+        let outcomes = page.succeeded as u128 + page.reverted as u128;
+        let reject = page.requeued > 0
+            || page.cross_nonce
+            || page.conflicting_hashes
+            || page.unresolved
+            || page.requested < 512
+            || page.requested > 1024
+            || outcomes != page.requested as u128
+            || outcomes != page.settled as u128;
+        assert!(page.fast_poll() != reject, "complete busy page");
+        let limit = if page.requested < 512 || page.requested > 1024 {
+            32
+        } else {
+            96
+        };
+        assert!(
+            dispatch::terminal_window(page.requested) == limit,
+            "terminal decision limit"
+        );
+    }
+
+    #[kani::proof]
     fn dispatch_groups_respect_both_limits() {
         let limit: usize = kani::any();
         match dispatch::layout(limit) {
@@ -1421,6 +1467,43 @@ mod tests {
         assert!(nonce::recyclable(10, 13, 11));
         assert!(!nonce::recyclable(10, 13, 9));
         assert!(!nonce::recyclable(10, 13, 12));
+    }
+
+    #[test]
+    fn receipt_deadlines_and_busy_page_boundaries() {
+        let mut page = dispatch::ReceiptPage {
+            requested: 512,
+            settled: 512,
+            succeeded: 0,
+            reverted: 512,
+            requeued: 0,
+            cross_nonce: false,
+            conflicting_hashes: false,
+            unresolved: false,
+        };
+        for count in 0..=1_025 {
+            page.requested = count;
+            page.settled = count;
+            page.reverted = count;
+            assert_eq!(page.fast_poll(), (512..=1_024).contains(&count));
+            let limit = if (512..=1_024).contains(&count) {
+                96
+            } else {
+                32
+            };
+            assert_eq!(dispatch::terminal_window(count), limit);
+            page.succeeded = usize::MAX;
+            page.reverted = count + 1;
+            assert!(!page.fast_poll());
+            page.succeeded = 0;
+        }
+        for (fast, delay) in [(false, 5_000), (true, 1_000)] {
+            let start = u64::MAX - delay;
+            assert!(dispatch::poll_due(u64::MAX, start, fast));
+            assert!(!dispatch::poll_due(u64::MAX - 1, start, fast));
+            assert!(!dispatch::poll_due(u64::MAX, start + 1, fast));
+            assert!(!dispatch::poll_due(0, start, fast));
+        }
     }
 
     #[test]

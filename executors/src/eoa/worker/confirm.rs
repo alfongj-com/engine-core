@@ -24,12 +24,11 @@ use crate::{
             error::{EoaExecutorWorkerError, should_update_balance_threshold},
         },
     },
+    metrics::{ExecutorOperation, measure_eoa},
 };
 
-const FINALITY_POLL_INTERVAL_MS: u64 = 5_000;
-// Four times the 50 tx/s target leaves capacity for provisional/absent reads
-// and catch-up. These are read budgets, not a chain throughput guarantee.
-const MAX_RECEIPTS_PER_POLL: usize = 1024;
+use super::dispatch::{self, MAX_RECEIPTS_PER_POLL};
+
 const RECEIPT_RPC_CONCURRENCY: usize = 32;
 const FINALITY_RPC_CONCURRENCY: usize = 8;
 
@@ -47,6 +46,7 @@ pub struct ConfirmedTransactionWithRichReceipt {
 /// Missing or failed receipt reads are unknown outcomes. The store may only
 /// requeue a different intent when a known receipt proves same-nonce replacement.
 async fn fetch_confirmed_transaction_receipts(
+    chain_id: u64,
     provider: &RootProvider,
     submitted_txs: Vec<SubmittedTransactionDehydrated>,
 ) -> Vec<ConfirmedTransactionWithRichReceipt> {
@@ -59,7 +59,9 @@ async fn fetch_confirmed_transaction_receipts(
             }
         };
         Some(async move {
-            match provider.get_transaction_receipt(hash).await {
+            match measure_eoa(chain_id, ExecutorOperation::RpcSettlementReceipt, async {
+                provider.get_transaction_receipt(hash).await
+            }).await {
                 Ok(Some(receipt)) if receipt.transaction_hash == hash => Some(ConfirmedTransactionWithRichReceipt {
                     nonce: tx.nonce,
                     transaction_hash: tx.transaction_hash.clone(),
@@ -339,10 +341,12 @@ impl<C: Chain> EoaExecutorWorker<C> {
             None => self.get_eoa_health().await?,
         };
         let now = EoaExecutorStore::now();
-        if now.saturating_sub(health.last_finality_poll_at) < FINALITY_POLL_INTERVAL_MS {
+        if !dispatch::poll_due(now, health.last_finality_poll_at, health.fast_finality_poll) {
             return Ok(CleanupReport::default());
         }
-        // Bound failed/unknown continuity reads by the same polling cadence.
+        // Spend the hint before the continuity and receipt reads. An error, crash or incomplete
+        // page leaves the ordinary interval for the next attempt.
+        health.fast_finality_poll = false;
         health.last_finality_poll_at = now;
         self.store.update_health_data(&health).await?;
         // Check prior settled history even if this wallet currently has no
@@ -350,13 +354,16 @@ impl<C: Chain> EoaExecutorWorker<C> {
         crate::finality::check_continuity(&self.chain)
             .await
             .map_err(crate::recovery::eoa_error)?;
-        let candidate_count =
-            receipt_candidate_count(&self.chain, self.eoa, transaction_counts.latest)
-                .await
-                .map_err(|inner_error| EoaExecutorWorkerError::RpcError {
-                    message: "Finality candidate nonce unavailable".into(),
-                    inner_error,
-                })?;
+        let candidate_count = measure_eoa(
+            self.chain_id,
+            ExecutorOperation::FinalityCandidates,
+            receipt_candidate_count(&self.chain, self.eoa, transaction_counts.latest),
+        )
+        .await
+        .map_err(|inner_error| EoaExecutorWorkerError::RpcError {
+            message: "Finality candidate nonce unavailable".into(),
+            inner_error,
+        })?;
         let (waiting_txs, next_offset) = self
             .store
             .get_submitted_transaction_page(
@@ -373,9 +380,10 @@ impl<C: Chain> EoaExecutorWorker<C> {
             return Ok(CleanupReport::default());
         }
 
-        // Fetch receipts and categorize transactions
+        let requested = waiting_txs.len();
         let confirmed_txs =
-            fetch_confirmed_transaction_receipts(self.chain.provider(), waiting_txs).await;
+            fetch_confirmed_transaction_receipts(self.chain_id, self.chain.provider(), waiting_txs)
+                .await;
 
         // Process confirmed transactions
         let mut successes = Vec::new();
@@ -464,7 +472,8 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 Ok(Some((tx, finality)))
             })
         });
-        let mut settled = futures::stream::iter(candidates).buffered(RECEIPT_RPC_CONCURRENCY);
+        let mut settled =
+            futures::stream::iter(candidates).buffered(dispatch::terminal_window(requested));
         while let Some(result) = settled.next().await {
             let Some((tx, finality)) = result? else {
                 continue;
@@ -516,6 +525,17 @@ impl<C: Chain> EoaExecutorWorker<C> {
         let now = EoaExecutorStore::now();
         health.last_nonce_movement_at = now;
         health.last_confirmation_at = now;
+        health.fast_finality_poll = dispatch::ReceiptPage {
+            requested,
+            settled: successes.len(),
+            succeeded: report.moved_to_success,
+            reverted: report.moved_to_failed,
+            requeued: report.moved_to_pending,
+            cross_nonce: !report.cross_nonce_violations.is_empty(),
+            conflicting_hashes: !report.per_nonce_violations.is_empty(),
+            unresolved: !report.nonces_without_receipts.is_empty(),
+        }
+        .fast_poll();
         if let Err(e) = self.store.update_health_data(&health).await {
             tracing::warn!(
                 error = ?e,

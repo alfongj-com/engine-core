@@ -246,6 +246,7 @@ async fn rpc_rejection_keeps_original_nonce_wire_and_unknown_webhook_state() {
             nonce_resets: vec![],
             last_finality_poll_at: 0,
             finality_scan_offset: 0,
+            fast_finality_poll: false,
         })
         .await
         .unwrap();

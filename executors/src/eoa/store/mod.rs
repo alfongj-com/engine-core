@@ -341,6 +341,9 @@ pub struct EoaHealth {
     pub last_finality_poll_at: u64,
     #[serde(default)]
     pub finality_scan_offset: usize,
+    /// Scheduling hint only. Cleared before the next finality check begins.
+    #[serde(default)]
+    pub fast_finality_poll: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

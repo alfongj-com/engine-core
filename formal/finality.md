@@ -211,6 +211,58 @@ error codes represent equality classes. The proof assumes correct parsing,
 SDK commitment semantics and error conversion. Six mutations must expose
 the specified broken decisions.
 
+## EoaPoll
+
+A busy sender can reach the per-wallet limit of 1,024 receipt reads every
+five seconds before the node runs out of capacity. After it fully settles
+a page of at least 512 attempts, the next continuity and candidate checks
+can start after one second. All times are measured from the **start** of
+the previous check. The ordinary five-second delay applies otherwise.
+
+The [worker](../executors/src/eoa/worker/confirm.rs) consumes the scheduling
+hint and advances the timestamp in one [ownership-checked write](../executors/src/eoa/store/atomic.rs)
+before starting the finality reads. The optional write at the end can
+earn another early check. A persisted hint changes only when the next
+check is due. Nonce observations, fee replacement and existing wire recovery
+run on their own schedules. Every page still requires the same receipt,
+canonicality, policy, journal and cleanup checks.
+
+- [EoaPoll](tla/EoaPoll.tla) explores two wallets, a clock capped at five
+  elapsed seconds and interleavings of completed polls, interrupted calls,
+  replacement owners and late writes. Settled reverts count toward the
+  threshold. Small, empty, incomplete and disputed pages return to the
+  ordinary schedule. A lost final write leaves the hint cleared. A lost
+  response to a successful write has the committed effect.
+- The positive run covers 5,184 distinct states. Fault cases allow early
+  reads, use another wallet's hint, reuse a consumed hint, count a
+  disqualified page, disregard reverts or let a late owner write. Two
+  witnesses reach an early check and a stale return during a newer read.
+- [Kani](rust/src/lib.rs) checks the [production predicates](../executors/src/eoa/worker/dispatch.rs)
+  over full-width timestamps, counts and consistency flags. A clock rewind
+  cannot start a read. Wrapping completion counts cannot earn an early check.
+- The same Rust proof checks the bound on concurrent terminal decisions.
+  A current page of 512 through 1,024 requests has room for 96 decisions.
+  Smaller or out-of-range pages have room for 32. This changes neither
+  the number of receipt RPC slots nor the number of SQLite writers.
+- [HTTP and Redis tests](../executors/src/receipt_poll_tests.rs) cover the
+  threshold with successes and reverts, one fewer attempt, one missing
+  receipt despite enough settled rows, legacy JSON, clock rollback,
+  cancellation during the policy nonce read and a stale lock owner.
+- [The observer](EoaPollObservations.tla) records the decision at every
+  reachable state where a wallet is free to poll. [Replay](replay.py)
+  compares all 48 distinct combinations of age, hint, second wallet hint
+  and late owner against the worker, Redis and HTTP. The provider returns
+  an unknown receipt, retaining the attempt. Each case checks the number
+  of requests, the persisted timestamp and both wallets’ hints. Half the
+  cases force a lock takeover and try to write with the old owner.
+
+The model assumes exclusive progress by one storage owner at a time and
+atomic fenced writes. Restart while preserving Redis retains the saved
+schedule. A restored or reinitialized projection can change the cadence.
+The model abstracts a receipt page as its reported result. It does not
+prove the cleanup implementation, scheduler latency, provider capacity,
+clock accuracy, storage durability or the composition of receipt models.
+
 ## Assumptions and gaps
 
 - The normal chain never changes a finalized canonical block. RPC block reads

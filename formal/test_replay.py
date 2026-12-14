@@ -79,6 +79,20 @@ class PathTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             replay.check_dispatch(rows)
 
+    def test_receipt_poll_orders_are_independent_of_stale_owners_and_peers(self):
+        rows = json.loads((replay.HERE / "receipt-observations.json").read_text())
+        self.assertEqual(48, replay.check_receipts(rows + rows))
+        expected = [
+            [age, fast, peer, stale, int(age == 5 or (fast and age > 0))]
+            for age, fast, peer, stale in product(range(6), range(2), range(2), range(2))
+        ]
+        self.assertEqual(expected, rows)
+        with self.assertRaises(RuntimeError):
+            replay.check_receipts(rows[1:])
+        rows[rows.index([1, 0, 1, 1, 0])][-1] = 1
+        with self.assertRaises(RuntimeError):
+            replay.check_receipts(rows)
+
     def test_all_wallet_admissions_including_no_op_retries(self):
         rows = json.loads((replay.HERE / "wake-observations.json").read_text())
         self.assertEqual(258, replay.check_wake(rows + rows))

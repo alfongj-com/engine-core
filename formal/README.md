@@ -69,6 +69,7 @@ and local chains.
 | Redis admission projection | Immutable request per retained Redis ID; atomic identity/queue admission; active identity survives cancellation; finite Redis retention boundary | [Admission model](admission.md); the server's independent journal adds longer-lived identity protection |
 | Finality | Provisional inclusion, orphaning and re-inclusion; both success and revert wait for canonical finality evidence | [Finality model](finality.md); honest RPC/stable consensus assumptions, explicit depth and catastrophic boundaries |
 | Checkpoint races | Concurrent advancement, fork and policy conflicts, restart and the terminal halt fence | [CheckpointRace and Rust proofs](finality.md#checkpointrace) |
+| EVM receipt scheduling | A busy wallet can earn one earlier check with a fully reconciled page. A stale worker cannot restore the hint. | [EoaPoll](finality.md#eoapoll), Kani and Redis tests |
 | EVM depth observations | Exact and higher heads require stable receipt, checkpoint and tip reads for both execution outcomes | [DepthPoll and worker replay](finality.md#replay-depth-receipts) |
 | Depth checkpoint continuity | A shallow tip reorg above the qualified boundary must not halt; a qualified-boundary contradiction must halt | [Depth checkpoint model](depth-checkpoint.md); one checkpoint, explicit rollback boundary |
 | Redis disaster recovery | Durable attempt before authorization; immutable global replay binding; durable pending transitions and acknowledgement; exact restart repair/rollback halt; offline quarantine and original-payload retries | [Recovery authority model](disaster-recovery.md); one host/owner, retained local authority, not SQLite/filesystem refinement |
@@ -98,6 +99,10 @@ a TPS target or composes automatically into a whole-service proof.
 
 Use Python 3.9+ and Java 11+ for TLC, Kani 0.68.0 for the Rust proofs and
 [the Rust toolchain and Redis](../LOCAL_TESTING.md#tools) for model replay.
+Install the verifier once with `cargo install --locked kani-verifier --version 0.68.0`
+and `cargo kani setup`. From the repository root, run `just verify` for all
+the checks or use the commands below.
+
 The runner downloads TLC 1.7.4 from its official release. Set `JAVA` or
 `TLA_JAR` to use existing installations. Both paths enforce the pinned jar digest.
 The [download helper](download.py) puts network work in a child process so one
@@ -106,10 +111,12 @@ On timeout or interruption it kills and reaps the child and removes staging;
 only verified bytes replace the destination after successful completion.
 
 ```sh
+cargo fmt --manifest-path formal/rust/Cargo.toml --check
 python3 -m unittest discover -s formal -p 'test_*.py' -v
-python3 formal/check.py
+python3 formal/check.py --timeout 360
 python3 formal/replay.py
-python3 formal/rust/check.py
+cargo test --locked --manifest-path formal/rust/Cargo.toml
+python3 formal/rust/check.py --timeout 600 --jobs 2
 ```
 
 Use `python3 formal/check.py --only EoaRecovery` for one model family. Results and

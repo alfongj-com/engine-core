@@ -3,6 +3,51 @@ use std::time::Duration;
 
 const MAX_GROUP: usize = 32;
 
+pub(super) const MAX_RECEIPTS_PER_POLL: usize = 1024;
+
+// A fully reconciled busy page earns one early check. Every read still
+// passes the same candidate, finality and terminal evidence checks.
+pub(super) fn poll_due(now: u64, last: u64, fast: bool) -> bool {
+    now.saturating_sub(last) >= if fast { 1_000 } else { 5_000 }
+}
+
+fn busy_page(requested: usize) -> bool {
+    (512..=MAX_RECEIPTS_PER_POLL).contains(&requested)
+}
+
+// Permit more terminal decisions at the one journal writer only on
+// large pages. RPC concurrency and authorization limits are separate.
+pub(super) fn terminal_window(requested: usize) -> usize {
+    if busy_page(requested) {
+        96
+    } else {
+        32
+    }
+}
+
+pub(super) struct ReceiptPage {
+    pub requested: usize,
+    pub settled: usize,
+    pub succeeded: usize,
+    pub reverted: usize,
+    pub requeued: usize,
+    pub cross_nonce: bool,
+    pub conflicting_hashes: bool,
+    pub unresolved: bool,
+}
+
+impl ReceiptPage {
+    pub(super) fn fast_poll(&self) -> bool {
+        busy_page(self.requested)
+            && self.requested == self.settled
+            && self.succeeded.checked_add(self.reverted) == Some(self.requested)
+            && self.requeued == 0
+            && !self.cross_nonce
+            && !self.conflicting_hashes
+            && !self.unresolved
+    }
+}
+
 /// An RPC may acknowledge another valid transaction or report no answer.
 /// Neither permits announcing submission. Preserve the original RPC error.
 pub(super) fn check_ack<E>(

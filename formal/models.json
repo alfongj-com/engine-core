@@ -3460,5 +3460,89 @@
     "config": "PoolRetry_RemovedHold.cfg",
     "expected": "invariant:NoRemovedHold",
     "kind": "witness"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_early.cfg",
+    "expected": "invariant:Cadence",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_peer.cfg",
+    "expected": "invariant:Cadence",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_reuse.cfg",
+    "expected": "invariant:OneUse",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_small.cfg",
+    "expected": "invariant:CleanOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_empty.cfg",
+    "expected": "invariant:CleanOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_partial.cfg",
+    "expected": "invariant:CleanOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_disputed.cfg",
+    "expected": "invariant:CleanOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_unknown.cfg",
+    "expected": "invariant:CleanOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_noWrite.cfg",
+    "expected": "invariant:CleanOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_revert.cfg",
+    "expected": "invariant:CleanOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_lease.cfg",
+    "expected": "invariant:CleanOnly",
+    "kind": "fault"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_advance.cfg",
+    "expected": "invariant:NoEarlyCheck",
+    "kind": "witness"
+  },
+  {
+    "module": "EoaPoll",
+    "config": "EoaPoll_stale.cfg",
+    "expected": "invariant:NoLateReturn",
+    "kind": "witness"
   }
 ]

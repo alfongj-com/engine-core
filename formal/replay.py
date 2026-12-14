@@ -72,6 +72,10 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "executors/src/solana_executor/status_batcher.rs", "executors/src/solana_executor/rpc_cache.rs",
           "executors/src/solana_executor/status_batcher_tests.rs",
           "executors/src/solana_executor/fanout_observations.rs",
+          "formal/tla/EoaPoll.tla", "formal/tla/EoaPoll.cfg",
+          "formal/EoaPollObservations.tla", "formal/receipt-observations.json",
+          "executors/src/receipt_poll_tests.rs", "executors/src/eoa/worker/confirm.rs",
+          "executors/src/eoa/store/atomic.rs", "executors/src/eoa/worker/mod.rs",
           "formal/tla/EoaWake.tla", "formal/tla/EoaWake.cfg",
           "formal/EoaWakeObservations.tla", "formal/wake-observations.json",
           "executors/src/eoa/store/wake_observations.rs", "executors/src/eoa/store/admission.rs",
@@ -270,6 +274,28 @@ def replay_fanout(directory):
         raise RuntimeError("Rust did not confirm every Solana status position")
     return dict(model="StatusFanout", states=FANOUT_STATES, observations=count,
                 executions=1944, positions=42696)
+
+
+RECEIPT_STATES = 5_184
+
+
+def check_receipts(rows):
+    return check_projection(rows, "EoaPoll", "receipt-observations.json", 48)
+
+
+def replay_receipts(directory, binary):
+    rows = observe(directory, "EoaPoll", "EoaPollObservations", RECEIPT_STATES)
+    count = check_receipts(rows)
+    target = directory / "receipts"
+    target.unlink(missing_ok=True)
+    os.environ["ENGINE_TLC_RECEIPTS"] = str(directory)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "engine-executors", "--lib",
+         "finality::tests::receipt_poll::projected_poll_decisions", "--", "--exact", "--ignored"]
+    ])
+    if target.read_text() != str(count):
+        raise RuntimeError("Rust did not confirm every wallet receipt schedule")
+    return dict(model="EoaPoll", states=RECEIPT_STATES, observations=count, executions=count)
 
 
 WAKE_STATES = 605
@@ -601,6 +627,8 @@ def main():
         print(f"{sent} EOA dispatch projections matched through HTTP and both stores", flush=True)
         fanout = replay_fanout(directory)
         print(f"{fanout['positions']} Solana status positions matched over HTTP", flush=True)
+        receipts = replay_receipts(directory, binary)
+        print(f"{receipts['executions']} receipt schedules matched HTTP and Redis", flush=True)
         wake = replay_wake(directory, binary)
         print(f"{wake['executions']} wallet admissions matched Redis", flush=True)
         hydrated = replay_hydration(directory, binary)
@@ -643,6 +671,7 @@ def main():
     result = dict(model="PooledExecution", tlc_version=check.TLC_VERSION, tlc_sha256=check.TLC_SHA256,
                   states=len(states), edges=len(edges), traces=len(traces), steps=steps,
                   concurrency=concurrency, projection_sha256=digest, source_sha256=sources, passed=True,
+                  receipts=receipts,
                   checkpoints=fences, deadlines=deadlines, lanes=lanes, wake=wake, fanout=fanout,
                   generation={"model": "WorkerGeneration", "states": GENERATION_STATES,
                               "observations": leases, "replaced": 7},

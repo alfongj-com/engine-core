@@ -580,6 +580,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     nonce_resets: Vec::new(),
                     last_finality_poll_at: 0,
                     finality_scan_offset: 0,
+                    fast_finality_poll: false,
                 };
 
                 // Save to store

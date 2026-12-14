@@ -313,6 +313,7 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
                 nonce_resets: vec![],
                 last_finality_poll_at: 0,
                 finality_scan_offset: 0,
+                fast_finality_poll: false,
             })
             .await
             .unwrap();

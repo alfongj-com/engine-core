@@ -106,12 +106,13 @@ async fn receipt_rpc_returns_only_matching_known_receipts() {
         json!({"result": receipt(&B256::repeat_byte(2).to_string())}),
     ] {
         let (provider, server) = rpc_fixture(reply).await;
-        let confirmed = fetch_confirmed_transaction_receipts(&provider, vec![tx.clone()]).await;
+        let confirmed =
+            fetch_confirmed_transaction_receipts(31337, &provider, vec![tx.clone()]).await;
         assert!(confirmed.is_empty());
         server.await.unwrap();
     }
     let (provider, server) = rpc_fixture(json!({"result": receipt(&tx.transaction_hash)})).await;
-    let confirmed = fetch_confirmed_transaction_receipts(&provider, vec![tx]).await;
+    let confirmed = fetch_confirmed_transaction_receipts(31337, &provider, vec![tx]).await;
     assert_eq!(confirmed.len(), 1);
     assert_eq!(confirmed[0].nonce, 7);
     server.await.unwrap();
@@ -195,7 +196,8 @@ async fn receipt_outage_cannot_requeue_an_already_broadcast_intent() {
         json!({"error": {"code": -32000, "message": "receipt outage"}}),
     ] {
         let (provider, rpc_server) = rpc_fixture(reply).await;
-        let receipts = fetch_confirmed_transaction_receipts(&provider, vec![tx.clone()]).await;
+        let receipts =
+            fetch_confirmed_transaction_receipts(31337, &provider, vec![tx.clone()]).await;
         assert!(receipts.is_empty());
         rpc_server.await.unwrap();
         let report = owner
@@ -448,7 +450,7 @@ async fn receipt_reads_bound_concurrency_and_drain_the_entire_page() {
         let txs = (0..count)
             .map(|i| submitted(&format!("intent-{i}"), i as u8, i as u64))
             .collect();
-        fetch_confirmed_transaction_receipts(&provider, txs).await
+        fetch_confirmed_transaction_receipts(31337, &provider, txs).await
     });
     for _ in 0..RECEIPT_RPC_CONCURRENCY {
         tokio::time::timeout(Duration::from_secs(5), observations.recv())
@@ -659,7 +661,7 @@ async fn falsely_high_candidate_nonce_cannot_turn_provisional_receipt_into_final
         tx.nonce < hint,
         "corrupt high hint deliberately selects this receipt"
     );
-    let receipts = fetch_confirmed_transaction_receipts(chain.provider(), vec![tx]).await;
+    let receipts = fetch_confirmed_transaction_receipts(31337, chain.provider(), vec![tx]).await;
     assert_eq!(receipts.len(), 1);
     assert!(
         matches!(
