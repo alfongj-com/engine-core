@@ -17,6 +17,7 @@
 
 # Hermetic tests also run inside the builder image.
 !formal/*-observations.json
+!formal/rust/src/state_table.rs
 !integration-tests/fixtures/userop-signing/fixtures.json
 !eip7702-core/tests/bytecode/erc20.hex
 
