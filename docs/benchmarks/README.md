@@ -1,11 +1,13 @@
 # Reproduce the local benchmarks
 
-Start with [the results](../performance.md). For a quick check of your
-own machine, run `just benchmark` from the repository root.
+Start with [the results](../performance.md). Run `just report` to view
+the recorded data as interactive charts in a self-contained HTML file.
+For a quick test of your own machine, run `just benchmark` from the repository root.
 [Other local commands](../../scripts/benchmarks/README.md)
 
 [Measurements](#what-the-pool-benchmark-measures) ·
 [Rate criteria](#when-a-rate-qualifies) ·
+[Signer count comparison](#compare-one-signer-with-5-10-or-256) ·
 [Pool commands](#reproduce-the-pool-trials) ·
 [Mixed loads](#mixed-loads-and-one-hour-test) ·
 [Higher rates](#reproduce-the-higher-rate-tests) ·
@@ -40,6 +42,10 @@ own machine, run `just benchmark` from the repository root.
   two alternatives. On Solana, `solbatch` and `solmany` compare batches
   with one and 16 recipients. `fixed` and `split` compare the same two
   arrangements under a constant offered rate.
+- [signers.csv](signers.csv) uses the same columns for the follow-up at
+  one, five, ten and 256 addresses per chain. `order` gives the chronological
+  position in this comparison. `run` counts repetitions at one setting, size
+  and offer. Rows include missed offers. All transfers use one recipient.
 - [reading.csv](reading.csv) compares polling each ID separately with reading
   up to 32 at a time. Six [development experiments](#evm-latency-at-low-traffic)
   isolate wakeup, polling, receipt checks, status collection, EVM worker limits
@@ -93,9 +99,9 @@ Latency runs from the scheduled request time to the admission response.
 When all clients are busy, the driver counts that arrival as a drop.
 No skipped ID is retried.
 
-The table gives the standard settings for open-loop pool comparisons.
-The Solana batch tests use 256 workers and collect status requests for
-25 ms. The [per-run data](pools.csv) record the settings for
+The table gives the standard settings for the original open-loop pool comparisons.
+The original Solana batch tests use 256 workers and collect status requests
+for 25 ms. The [per-run data](pools.csv) record the settings for
 mixed loads and additional stress tests.
 In a mixed run, both families share the same process and 64 client slots.
 The driver measures each family separately against the same deadline.
@@ -118,7 +124,7 @@ The reader checks every newly visible journal row against the
 `journal_rows` counts those checks. The minimum for a verified run is
 three times the admitted count, with additional attempts possible on EVM.
 Any `invalid_journal_rows` fail verification. This check covers the
-single-process pool trials in `pools.csv`. The original single-signer
+single-process pool trials in `pools.csv` and `signers.csv`. The original single-signer
 scripts and earlier tuning experiments use their own observers.
 
 **Time to settle** runs from the start of dispatch through the last
@@ -154,6 +160,101 @@ under load, excluding drain. A passing trial needs all of the following.
 Fixed batches and timed loads shorter than a minute cannot qualify a rate. Even a passing two-minute trial leaves long-term
 storage growth, RPC quotas, public finality delays, congestion and contract
 execution costs unmeasured.
+
+## Compare one signer with 5, 10 or 256
+
+Use the [local tools](../../LOCAL_TESTING.md#tools) and run one command
+at a time. The [follow-up comparison](signers.csv) uses 64 clients, a
+100 ms queue poll, the same server executable and a fresh fixture for
+each trial. Both the address count and the offer are **per chain**.
+We ran EVM and Solana separately. The only differences between profiles
+within each chain are the settings in the table.
+
+| Workload | Chain | Workers | Window per address | Confirmation poll | Status collection |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `fixed` | EVM | 100 | 50 | — | — |
+| `wide` | EVM | 100 | 1,024 | — | — |
+| `standard` | Solana | 100 | — | 1 s | 5 ms |
+| `solbatch` | Solana | 256 | — | 5 s | 25 ms |
+
+The EVM driver changes `APP__QUEUE__EOA_MAX_INFLIGHT`. Check the
+[provider and delegation limits](../operations.md#observe-and-tune)
+before using a larger window. The Solana driver changes
+`APP__QUEUE__SOLANA_EXECUTOR_WORKERS`,
+`APP__QUEUE__SOLANA_CONFIRMATION_POLL_INTERVAL_SECONDS` and
+`APP__SOLANA__STATUS_BATCH_WINDOW_MS` together. Both Solana profiles
+wait for finalized status.
+
+The following commands run one batch for each profile and pool size.
+Run three rounds with fresh report directories, varying the order across
+rounds. The CSV preserves the exact order used here.
+
+```sh
+cargo build --release --locked -p thirdweb-engine --bins
+reports="$(mktemp -d)"
+signer_batch() {
+  python3 scripts/pool_benchmark.py --bin-dir target/release \
+    --members 1 5 10 256 --batch 12800 --seconds 90 --drain-seconds 480 "$@"
+}
+signer_batch --chain evm --window 50 --report "$reports/fixed.json"
+signer_batch --chain evm --window 1024 --report "$reports/wide.json"
+signer_batch --chain solana --workers 100 --poll-seconds 1 \
+  --status-batch-ms 5 --report "$reports/standard.json"
+signer_batch --chain solana --workers 256 --poll-seconds 5 \
+  --status-batch-ms 25 --report "$reports/solbatch.json"
+```
+
+For **paced runs**, choose one size and one offered rate, keep the profile
+settings and replace the batch with two minutes of scheduled traffic.
+For example, this command tests one EVM address at 45 requests per second.
+
+```sh
+python3 scripts/pool_benchmark.py --bin-dir target/release --chain evm \
+  --members 1 --window 50 --rate 45 --seconds 120 --drain-seconds 480 \
+  --report "$reports/evm-one-45.json"
+```
+
+We chose the starting rates and increments before sending paced traffic.
+The numbers below are total offered transfers per second in each pool.
+
+| Profile | 1 address | 5 | 10 | 256 |
+| --- | ---: | ---: | ---: | ---: |
+| EVM, 50 | 45 | 200 | 300 | 250 |
+| EVM, 1,024 | 300 | 350 | 350 | 250 |
+| Solana, default | 150 | 150 | 150 | 150 |
+| Solana, tuned | 300 | 300 | 300 | 300 |
+
+Each configuration tried one run per round. We rotated the order between
+rounds. Three passes at the same rate moved the next trial up one step.
+The first miss ended that rate and moved the next trial down one step.
+We stopped when adjacent rates had three passes at the lower rate and
+at least one miss at the higher rate, or when we reached the end of the
+range. A later drain cannot turn a miss into a pass.
+
+- One EVM sender with a window of 50 used 10, 20, 30 and then steps of 5
+  through 60.
+- Other EVM settings used 10, 25 and then steps of 25 through 200, steps
+  of 50 through 600 and steps of 100 through 800. Five senders with a
+  window of 50 also included 225.
+- Default Solana used the same steps as five EVM senders with a window of
+  50. Tuned Solana used 10, 25, 50, 75, 100, 150 and 200, followed by steps
+  of 25 through 400, 50 through 600 and 100 through 800.
+
+Test each selected rate once more with `--seconds 300` to check it over
+five minutes. Use another fresh fixture and keep the same settings,
+offer and pass criteria. Group rows by `mode`, profile, member count,
+`load_s` and `offered_tps` when comparing paced runs. The five-minute
+trial stands alone and has no effect on the selected two-minute rate.
+
+These discrete rates bound what the experiment can report. A slower run
+can fail the [observation or backlog checks](#when-a-rate-qualifies) even
+if it eventually settles every transfer. Do not interpolate an untested
+rate or infer an absolute capacity limit.
+
+The first seven trials used the driver from `6fb99aa`. The remaining
+trials used `4441efe`, which raises the benchmark parser's member limit
+from 64 to the engine's 256. The measurement and audit code is identical.
+See the [build digests](#builds-and-verification).
 
 ## Reproduce the pool trials
 
@@ -756,7 +857,7 @@ whose outcome Engine cannot yet tell.
 
 ## Builds and verification
 
-Measurements ran on 13–14 December 2026 UTC. One Apple M4 host ran the
+The original measurements ran on 13–14 December 2026 UTC. One Apple M4 host ran the
 client, Redis, Engine and the local validators. Both release builds used
 the locked Rust workspace. The hashes identify the measured macOS binaries.
 
@@ -768,10 +869,11 @@ the locked Rust workspace. The hashes identify the measured macOS binaries.
 The two original single-signer drivers are unchanged from the baseline.
 Both builds received the same workload and explicit settings. The main
 pool comparison and two-minute load checks used the new build's driver.
-For the hour-long repeat and later checks the driver came from
+For the hour-long repeat the driver came from
 `6fb99aacaf008c6f5d6bf787243c191703f82c8a`. That change increased local
 validator history for long trials and made missing receipts explicit
-audit failures. The Engine binary stayed the same. The development
+audit failures. The [signer comparison](#compare-one-signer-with-5-10-or-256)
+uses the same server binary with an expanded range of pool sizes. The development
 experiments above specify their own revisions and settings. Rebuilding
 in a different environment can change binary hashes.
 

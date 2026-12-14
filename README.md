@@ -40,35 +40,27 @@ Add `--chain both` to run Solana alongside EVM with `solana-test-validator`.
 
 ## How fast is it?
 
-With **one signer**, Engine settled 6,000 transfers in 130 seconds on
-local EVM and 140 seconds on local Solana. The same client offered 50
-requests/s for 30 or 120 seconds on this build and [the previous `main`](https://github.com/alfongj-com/engine-core/commit/002440fece1642860b7838714f7efaa8911342f0).
-Times include the wait for the last transfer. Each row shows the median
-of three runs per build.
+**Ten EVM senders delivered 7.8× the throughput of one** at the default
+nonce window. On Solana, one tuned payer handled about as much traffic
+as ten. One shard is one funded address. A pool supports up to 256 per chain.
 
-| Local chain | Transfers | Previous `main` | This build | Speedup |
+| Local batch, settled transactions/s | 1 address | 5 | 10 | 256 |
 | --- | ---: | ---: | ---: | ---: |
-| EVM · Anvil | 1,500 | 76.5 s | **35.0 s** | 2.18× |
-| EVM · Anvil | 6,000 | 301.4 s | **130.1 s** | 2.32× |
-| Solana · Agave | 1,500 | 115.1 s | **50.1 s** | 2.30× |
-| Solana · Agave | 6,000 | 492.9 s | **140.1 s** | 3.52× |
+| EVM · default, 50 pending per sender | 48.5 | 216.3 | 378.1 | 359.9 |
+| EVM · 1,024 pending per sender | 402.4 | 574.2 | 578.4 | 389.8 |
+| Solana · default | 246.2 | 247.7 | 249.6 | 247.0 |
+| Solana · tuned workers and polling | 351.9 | 351.3 | 350.9 | 347.7 |
 
-**Eight EVM senders finished the same batch 6.13× faster than one** with
-the default limit of 50 transactions in flight per sender. Each address
-adds an independent nonce window.
+Each cell is the median of three batches of 12,800 signed transfers, timed
+through the last settlement. One Apple M4 ran Engine, Redis AOF always,
+SQLite FULL and a local validator. Anvil used one-second blocks and depth
+two. Agave used finalized status and a shared recipient. Production rates
+depend on your RPC, storage, block space and workload.
 
-![Time to settle 12,800 local EVM transfers with one, two, four and eight signers](docs/benchmarks/sharding.svg)
-
-**Check the bottleneck before adding keys.** With Engine's window raised
-to 1,024 on Anvil, one EVM sender cleared the batch in 34.8 seconds.
-On Solana the same-sized batch took about 36.5 seconds with either one or
-eight payers. [Compare pool sizes and settings](docs/performance.md#same-work-different-numbers-of-addresses)
-
-These local tests used real signatures, Redis AOF always and SQLite FULL.
-RPC limits, block space, shared writable accounts and storage can all cap
-throughput. Reproduce the chart with `just batch evm 12800`. Run
-`just benchmark` for a [paced load test](scripts/benchmarks/README.md).
-[Results, failed load checks and reproduction commands](docs/performance.md)
+Run `just report` to see the offline charts or `just benchmark` to test
+your own machine. [Compare settings and rate checks](docs/performance.md#throughput-by-signer-count)
+· [Compare with the previous build](docs/performance.md#single-signer-comparison)
+· [Reproduce the trials](docs/benchmarks/README.md#compare-one-signer-with-5-10-or-256)
 
 ## One pool, multiple addresses
 

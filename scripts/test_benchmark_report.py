@@ -42,9 +42,7 @@ class BenchmarkReader(unittest.TestCase):
         cls.data = {k: report.load(k) for k in ('single', 'steady', 'pools')}
 
     def test_chart_text_bars_and_radio_panels_are_in_the_file(self):
-        source = dict(self.data)
-        if (report.DATA / 'signers.csv').is_file():
-            source['signers'] = report.load('signers')
+        source = dict(self.data, signers=report.load('signers'))
         document = report.report(source)
         parsed = Markup(document)
         self.assertEqual(parsed.scripts, [{'type': 'application/json', 'id': 'data'}])
@@ -63,7 +61,18 @@ class BenchmarkReader(unittest.TestCase):
         self.assertIn('2.32× faster', html)
         self.assertIn('3.52× faster', html)
         self.assertGreater(parsed.bars, 35)
-        self.assertEqual(html.split('</section>')[0].count('class="track"'), 16 if 'signers' in source else 12)
+        self.assertEqual(html.split('</section>')[0].count('class="track"'), 16)
+
+    def test_published_tables_match_audited_medians(self):
+        rows = report.load('signers')
+        batches = report.batches(rows)
+        self.assertEqual(len([r for r in rows if r['mode'] == 'batch']), 48)
+        for doc in ('README.md', 'docs/performance.md'):
+            text = (report.DATA.parents[1] / doc).read_text(encoding='utf-8')
+            for k in report.OVERVIEW:
+                self.assertEqual(tuple(batches[k]), report.SIZES)
+                values = [f"{12_800 / report.med(trials, 'settled_s'):.1f}" for trials in batches[k].values()]
+                self.assertIn('| ' + ' | '.join(values) + ' |', text, (doc, k))
 
     def test_old_batch_medians_exclude_paced_traffic_and_use_final_settlement(self):
         document = report.report(self.data)
@@ -123,6 +132,30 @@ class BenchmarkReader(unittest.TestCase):
         self.assertEqual(rates(trials + high)['fixed'][1], 110)
         high[2].update(qualified=False, reason='late rate or backlog threshold failed', terminal_tps=97)
         self.assertEqual(rates(trials + high)['fixed'][1], 100)
+        measured = [dict(r, terminal_tps=99.6) for r in trials]
+        measured[0]['terminal_tps'] = 96
+        measured[2]['terminal_tps'] = 104
+        chart = report.paced_comparison(measured + high).split('<details>')[0]
+        self.assertEqual(chart.count('>99.6</b>'), 16)
+        self.assertEqual(chart.count('>100</b>'), 16)
+        self.assertNotIn('>110</b>', chart)
+        # A longer check can fail without changing a two-minute result.
+        controls = []
+        for r in measured[::3]:
+            n = r['members']
+            counts = ' '.join(str(30000 // n + (j < 30000 % n)) for j in range(n))
+            controls.append(dict(r, scheduled=30000, accepted=30000, final=30000, load_s=300,
+                                 journal_rows=90000, per_signer=counts, terminal_tps=100.1))
+        controls[0].update(terminal_tps=83, qualified=False, reason='late rate or backlog threshold failed')
+        with_checks = report.paced_comparison(measured + high + controls)
+        self.assertIn(chart, with_checks)
+        self.assertIn('15 of 16 setups passed', with_checks)
+        self.assertIn('83.0<small class="miss">Miss</small>', with_checks)
+        self.assertEqual(with_checks.count('class="pass"'), 15)
+        for bad in [controls[1:], controls + [controls[0]], [dict(controls[0], run='2'), *controls[1:]],
+                    [dict(controls[0], offered_tps=101, scheduled=30300, drops=300), *controls[1:]]]:
+            with self.assertRaisesRegex(ValueError, 'five-minute follow-ups'):
+                rates(measured + bad)
         for bad in [trials[1:], trials + [trials[0]], [dict(trials[0], drops=1), *trials[1:]],
                     [dict(trials[0], backlog_change_tps=5.1), *trials[1:]],
                     [dict(trials[0], unsigned_slope_tps=.2, unsigned_last=3), *trials[1:]]]:
@@ -136,6 +169,22 @@ class BenchmarkReader(unittest.TestCase):
         html = report.report(data)
         self.assertIn('&lt;/script&gt;&lt;b&gt;missing &amp; late&lt;/b&gt;', html)
         self.assertEqual(html.count('</script>'), 1)
+
+    def test_rate_miss_explains_work_that_was_still_unsigned(self):
+        row = dict(reason='incomplete admission / late rate or backlog threshold failed',
+                   offered_tps=200, admitted_tps=199.942, attempted_tps=197.842,
+                   included_tps=198.459, terminal_tps=204.193, backlog_change_tps=-4.251,
+                   unsigned_first=64, unsigned_last=190, unsigned_slope_tps=.422,
+                   unsigned_monotone=False)
+        self.assertEqual(report.rate_reason(row), 'incomplete admission / Unsigned queue grew from 64 to 190')
+        skipped = dict(row, busy_drops=4, dispatch_lag_drops=18)
+        self.assertIn('4 without a free client slot · 18 too late to dispatch', report.rate_reason(skipped))
+        self.assertNotIn('rejected', report.rate_reason(skipped))
+        row.update(attempted_tps=150, backlog_change_tps=11)
+        self.assertIn('Below 95% on signing', report.rate_reason(row))
+        self.assertIn('Unfinished work grew', report.rate_reason(row))
+        row.update(attempted_tps=190, backlog_change_tps=10, unsigned_slope_tps=.1)
+        self.assertEqual(report.rate_reason(row), row['reason'])
 
     def test_reject_nonfinite_measurements(self):
         with tempfile.TemporaryDirectory() as tmp:

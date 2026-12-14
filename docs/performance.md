@@ -1,15 +1,13 @@
 # Local transaction benchmarks
 
-**The first things to measure are how long a signer waits to reuse capacity
-and how much work the chain can accept.** In these tests, a wider nonce
-window helped one EVM signer more than adding seven addresses at the
-default window. On Solana, one payer already kept up at 200 transfers/s with 180
-workers and a five-second confirmation interval.
+Run `just report` from the repository root and open the printed HTML path
+for charts and per-run tables. The file works offline with JavaScript
+disabled. The main results are also below.
 
 | Question | Where to look |
 | --- | --- |
 | What improved over the previous server? | [Same endpoint and client on both builds](#single-signer-comparison) |
-| How many addresses should I use? | [Same batch with different pools](#same-work-different-numbers-of-addresses) |
+| How many addresses should I use? | [1, 5, 10 and 256 signers](#throughput-by-signer-count) · [Earlier pool sizes](#same-work-different-numbers-of-addresses) |
 | Does the server keep up as traffic grows? | [Rising demand](#increasing-demand-with-the-pool) · [Higher rates](#how-much-load-did-the-same-setup-handle-repeatedly) |
 | Can EVM and Solana share one server? | [Mixed tests and one-hour run](#both-chains-on-one-server) |
 | What happens when a process dies? | [Recovery checks](#recovery-under-load) · [Models and proofs](benchmarks/README.md#builds-and-verification) |
@@ -25,7 +23,52 @@ program execution, account contention and disk latency can change them.
 also requires complete admission, timely observations and progress during
 the last minute of load. [Exact thresholds](benchmarks/README.md#when-a-rate-qualifies)
 
-The [pool results](benchmarks/pools.csv) cover 155 chain results, counting
+## Throughput by signer count
+
+A shard is a funded address. **256 is the largest roster per chain in one
+pool.** Every signer handled transfers in every trial. The client used
+the same 64 submission slots at every size. Each run started with fresh
+addresses and a fresh journal. Only one chain ran at a time.
+
+### How quickly did the pool settle a batch?
+
+| Median settled transactions/s | 1 address | 5 | 10 | 256 |
+| --- | ---: | ---: | ---: | ---: |
+| EVM · default, 50 pending per sender | 48.5 | 216.3 | 378.1 | 359.9 |
+| EVM · 1,024 pending per sender | 402.4 | 574.2 | 578.4 | 389.8 |
+| Solana · default | 246.2 | 247.7 | 249.6 | 247.0 |
+| Solana · tuned workers and polling | 351.9 | 351.3 | 350.9 | 347.7 |
+
+Each value is 12,800 transfers divided by the median time from first
+dispatch through final settlement in three trials. The client waited
+for a slot whenever all slots were busy. **All 614,400 transfers passed
+the audit** across the 48 batches. The observer checked 1,843,200 journal
+rows and found no forbidden transition. At 256 signers, each EVM sender
+settled 30–73 transfers and each Solana payer settled 31–71. The IDs and
+pool name were fixed, so the same work went to each position in the roster
+on every repetition.
+
+**EVM.** At 50 in flight per signer, five senders reached 4.46× the
+single-sender rate and ten reached 7.80×. Each sender adds an independent
+nonce window. At 1,024 in flight, one sender cleared the batch in 31.8 s.
+Five finished in 22.3 s and ten in 22.1 s. Their ranges overlap, and
+every 256-sender run was slower than every five- or ten-sender run at
+that window. Check your node's per-sender pending limit before widening
+the window. The client, journal, RPC and block space remain shared.
+
+**Solana.** One payer can sign many recent-blockhash transfers at once.
+All payers wrote to the same recipient. With one payer, changing from
+100 to 256 workers, polling every five seconds instead of every second
+and increasing the status collection window from 5 to 25 ms raised median
+throughput by 43%. These changes were tested together. The tuned medians
+stayed between 347.7 and 351.9 TPS across all four payer counts.
+
+[Every trial](benchmarks/signers.csv) ·
+[Settings and commands](benchmarks/README.md#compare-one-signer-with-5-10-or-256)
+
+## Earlier comparisons
+
+The original [pool results](benchmarks/pools.csv) cover 155 chain results, counting
 both chains separately in a mixed run. The client scheduled 4,060,200
 transfers and ran out of submission slots for 8,743. **All 4,051,457
 admitted transfers passed the settlement audit.** The monitor observed
@@ -33,7 +76,7 @@ admitted transfers passed the settlement audit.** The monitor observed
 completed. Of 92 paced checks including the overload tests, 65 qualified.
 The [first hour-long attempt](#what-happened-after-an-hour) produced no
 report and contributes nothing to these totals. The single-signer,
-reader and recovery experiments have separate counts.
+reader, recovery and [signer-count trials](benchmarks/signers.csv) have separate counts.
 
 ## Single-signer comparison
 

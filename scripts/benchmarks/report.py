@@ -158,21 +158,32 @@ def batches(rows):
     return data
 
 
-def overview(values, metric, places):
+def overview(values, metric, places, checks=None):
     counts = list(values['fixed'])
     require(1 in counts and all(list(group) == counts for group in values.values()), 'matched signer counts')
     cards = []
-    limit = math.ceil(max(v for group in values.values() for v in group.values()) / 100) * 100
+    highest = max(v or 0 for group in values.values() for v in group.values())
+    if checks:
+        highest = max(highest, max(r['offered_tps'] for r in checks.values()))
+    limit = math.ceil(highest / 100) * 100
     for k, ordered in values.items():
         chain, note, color = PROFILES[k]
         body = []
         for n, tps in ordered.items():
-            body.append(f'<div class="point"><span>{n}</span>{bar(tps, limit)}<b>{num(tps, places)}</b></div>')
+            verdict, offer = '', None
+            if checks:
+                trial = checks[k, n]
+                offer = trial['offered_tps']
+                state = 'Pass' if trial['qualified'] else 'Miss'
+                verdict = f'<small class="{state.lower()}">{state}</small>'
+            body.append(f'<div class="point"><span>{n}</span>{bar(tps or 0, limit, offer)}'
+                        f'<b>{num(tps, places)}{verdict}</b></div>')
         cards.append(f'<article class="card {color}"><h3>{chain}</h3><p>{note}</p>'
                      f'<div class="axis"><span>Addresses</span><span>{metric}</span></div>'
                      f'{"".join(body)}</article>')
+    tick = ' The dark tick shows the offered rate.' if checks else ''
     return (f'<div class="overview count-{len(cards)}">' + ''.join(cards) + '</div>'
-            f'<p class="foot">Shared scale from 0 to {limit:,} transactions per second.</p>')
+            f'<p class="foot">Shared scale from 0 to {limit:,} transactions per second.{tick}</p>')
 
 
 def workload_panel(profile, ordered):
@@ -227,6 +238,36 @@ def build_comparison(rows, long):
         ['Chain', 'Build', 'Run', 'Admitted', 'Signed', 'Terminal', 'Admission p99 (ms)', 'Total (s)'], raw))
 
 
+def rate_reason(row):
+    """Explain a recorded miss without changing a verdict using rounded rates."""
+    reason = row['reason']
+    missed = []
+    for key, text in [('busy_drops', 'without a free client slot'),
+                      ('dispatch_lag_drops', 'too late to dispatch'), ('failures', 'rejected by HTTP 429')]:
+        if row.get(key):
+            missed.append(f'{row[key]:,} {text}')
+    if missed:
+        reason = reason.replace('incomplete admission', ' · '.join(missed))
+    if row.get('max_sample_ms', 0) > 250:
+        reason = reason.replace('incomplete load observations', f"Sample took {row['max_sample_ms']:,.1f} ms")
+    generic = 'late rate or backlog threshold failed'
+    if generic not in reason:
+        return reason or '—'
+    target = row['offered_tps']
+    stages = [('admitted_tps', 'admission'), ('attempted_tps', 'signing'),
+              ('included_tps', 'inclusion'), ('terminal_tps', 'settlement')]
+    below = [stage for key, stage in stages if row[key] < .95 * target - .001]
+    parts = []
+    if below:
+        parts.append('Below 95% on ' + ', '.join(below))
+    if row['backlog_change_tps'] > .05 * target + .001:
+        parts.append(f"Unfinished work grew by {row['backlog_change_tps']:.2f}/s")
+    start, end = row['unsigned_first'], row['unsigned_last']
+    if row['unsigned_monotone'] or (row['unsigned_slope_tps'] > .1 and end > start + 1):
+        parts.append(f'Unsigned queue grew from {start:,} to {end:,}')
+    return reason.replace(generic, ' · '.join(parts)) if parts else reason
+
+
 def paced_table(rows, title):
     passes = sum(r['qualified'] for r in rows)
     limit = math.ceil(max(max(r['offered_tps'], r['terminal_tps'] or 0) for r in rows) * 1.05 / 10) * 10
@@ -238,7 +279,7 @@ def paced_table(rows, title):
         rate = Rate(r['terminal_tps'], r['offered_tps'], limit) if r['terminal_tps'] is not None else '—'
         return [label(r), r['members'], r['offered_tps'], rate,
                 'Pass' if r['qualified'] else 'Miss', r['load_s'], num(r['accepted']),
-                num(r['scheduled'] - r['accepted']), r['reason'] or '—', setting, r['run']]
+                num(r['scheduled'] - r['accepted']), rate_reason(r), setting, r['run']]
     headers = ['Chain', 'Keys', 'Offer/s', 'Late TPS', 'Check', 'Load (s)', 'Admitted', 'Missed',
                'Reason', 'Settings', 'Run']
     data = [render(r) for r in rows]
@@ -271,7 +312,7 @@ def paced_results(rows):
     for r in timed:
         check_profile(r)
         require(r['workload'] in OVERVIEW and r['members'] in SIZES and
-                r['load_s'] == 120 and r['scheduled'] == 120 * r['offered_tps']
+                r['load_s'] in (120, 300) and r['scheduled'] == r['load_s'] * r['offered_tps']
                 and r['accepted'] + r['drops'] + r['failures'] == r['scheduled']
                 and r['journal_rows'] >= 3 * r['accepted']
                 and r['audited'] and r['final'] == r['accepted'] and not r['invalid_journal_rows']
@@ -285,28 +326,59 @@ def paced_results(rows):
                     and all(r[k] >= r['offered_tps'] * .95 - .001 for k in
                             ('admitted_tps', 'attempted_tps', 'included_tps', 'terminal_tps')),
                     'qualified rate')
-    for (k, n, offer), trials in groups(timed, 'workload', 'members', 'offered_tps').items():
+    search = [r for r in timed if r['load_s'] == 120]
+    for (k, n, offer), trials in groups(search, 'workload', 'members', 'offered_tps').items():
         require(len(trials) <= 3 and {int(t['run']) for t in trials} == set(range(1, len(trials) + 1)),
                 'rate repetitions')
         if len(trials) == 3 and all(t['qualified'] for t in trials):
             rates[k][n] = max(rates[k].get(n, 0), offer)
     require(all(tuple(g) == SIZES for g in rates.values()), 'missing three-pass rate')
+    longer = [r for r in timed if r['load_s'] == 300]
+    if longer:
+        expected = {(k, n, offer) for k in rates for n, offer in rates[k].items()}
+        actual = {(r['workload'], r['members'], r['offered_tps']) for r in longer}
+        require(actual == expected and len(longer) == len(expected)
+                and all(str(r['run']) == '1' for r in longer), 'five-minute follow-ups')
     return rates
+
+
+def longer_checks(rows):
+    checks = {(r['workload'], r['members']): r for r in rows
+              if r['mode'] == 'open_loop' and r['load_s'] == 300}
+    if not checks:
+        return ''
+    values = {k: {n: checks[k, n]['terminal_tps'] for n in SIZES} for k in OVERVIEW}
+    trials = [checks[k, n] for k in OVERVIEW for n in SIZES]
+    count = sum(r['qualified'] for r in trials)
+    return ('<h3 class="longer">Did the same rates hold for five minutes?</h3>'
+            f'<p>{count} of {len(checks)} setups passed a separate five-minute run at the same offer. '
+            'The bars show final-minute settlements per second. These checks did not affect rate selection.</p>'
+            + overview(values, 'Late TPS', 1, checks)
+            + details('Inspect the five-minute checks', paced_table(trials, 'Five-minute checks')))
 
 
 def paced_comparison(rows):
     rates = paced_results(rows)
-    options = []
+    options, measured = [], {}
     for k in OVERVIEW:
         chain, note, _ = PROFILES[k]
-        trials = sorted((r for r in rows if r['workload'] == k and r['mode'] == 'open_loop'),
+        trials = sorted((r for r in rows if r['workload'] == k and r['mode'] == 'open_loop'
+                         and r['load_s'] == 120),
                         key=lambda r: (r['members'], r['offered_tps'], r['run']))
+        measured[k] = {}
+        for n, offer in rates[k].items():
+            selected = [r for r in trials if r['members'] == n and r['offered_tps'] == offer]
+            measured[k][n] = med(selected, 'terminal_tps')
         options.append((f"{chain} · {note.split()[0]}", paced_table(trials, f'{chain} · {note}')))
-    return (overview(rates, 'Offered TPS', 0)
-            + '<p>Each bar is the highest offer tested here that passed three out of three two-minute trials. '
-              'We stopped testing a rate after its first miss. Different groups tried different rates, '
-              'so small differences do not establish a capacity limit.</p>'
-            + details('Inspect the individual rate checks', tabs('pressure', 'Rate checks by setting', options)))
+    selector = tabs('metric', 'Paced throughput', [
+        ('Measured late TPS', overview(measured, 'Late TPS', 1)),
+        ('Offered TPS', overview(rates, 'Offered TPS', 0))])
+    return (selector
+            + '<p>Both views use the highest offer tested here that passed three out of three two-minute trials. '
+              'Measured late TPS is the median of the three final-minute rates. Offered TPS is the scheduled rate. '
+              'We stopped testing a rate after its first miss. Different groups tried different rates.</p>'
+            + details('Inspect the two-minute trials', tabs('pressure', 'Rate checks by setting', options))
+            + longer_checks(rows))
 
 
 def report(source):
@@ -325,6 +397,19 @@ def report(source):
     high = max(current['fixed'])
     c = values['fixed'][high]
     d, e = values['solbatch'][1], values['solbatch'][high]
+    if extra:
+        evm = (f'At the default window, ten senders delivered {values["fixed"][10] / a:.2f}× the rate of one. '
+               f'Widening the window raised one sender from {a:.1f} to {b:.1f} TPS. '
+               'Check how many pending transactions your RPC allows per sender.')
+        tuned = values['solbatch'].values()
+        solana = (f'With one payer, changing the worker and polling settings raised throughput from '
+                  f'{values["standard"][1]:.1f} to {d:.1f} TPS. The four tuned pools ranged from '
+                  f'{min(tuned):.1f} to {max(tuned):.1f} TPS with a shared recipient.')
+    else:
+        evm = (f'Increasing the per-address nonce window from 50 to 1,024 took one sender from {a:.1f} '
+               f'to {b:.1f} TPS. With the default window, {high} senders reached {c:.1f} TPS.')
+        solana = (f'With tuned settings, one fee payer reached {d:.1f} TPS and {high} reached {e:.1f}. '
+                  'Payers share the validator, storage and a writable recipient. Each transfer waits for finalized status.')
     panels = [('EVM · 50', 'fixed'), ('EVM · 1,024', 'wide'),
               ('Solana · default', 'standard'), ('Solana · tuned', 'solbatch')]
     original = [x for x in panels if x[1] != 'standard'] + [('EVM · 16', 'narrow'), ('Solana · 16 recipients', 'solmany')]
@@ -354,10 +439,7 @@ def report(source):
 <p class="lead">One shard is one funded address. Each bar shows the median of three batches of 12,800 transfers.
 Settled TPS counts transfers per second from the first request through the last outcome.</p>
 {headline}
-<div class="explain"><p><b>EVM</b> Increasing the per-address nonce window from 50 to 1,024 took one sender from {a:.1f} to {b:.1f} TPS.
-With the default window, {high} senders reached {c:.1f} TPS.</p>
-<p><b>Solana</b> With tuned settings, one fee payer reached {d:.1f} TPS and {high} reached {e:.1f}.
-Payers share the validator, storage and a writable recipient. Each transfer waits for finalized status.</p></div>
+<div class="explain"><p><b>EVM</b> {evm}</p><p><b>Solana</b> {solana}</p></div>
 <p class="foot">A pool supports up to 256 addresses per chain. A larger pool does not guarantee more throughput.
 These local batch averages cannot establish a sustained rate on a public chain.</p>
 <nav><a href="#batches">Batch results</a><a href="#traffic">Paced traffic</a><a href="#baseline">Previous build</a><a href="#method">Checks</a></nav>
@@ -413,10 +495,10 @@ def main(argv=None):
     path = parser.parse_args(argv).output
     if path and path.suffix.lower() != '.html':
         parser.error('Specify a .html file')
-    source = {key: load(key) for key in ('single', 'steady', 'pools')}
-    if (DATA / 'signers.csv').exists():
-        source['signers'] = load('signers')
-    html = report(source)
+    try:
+        html = report({key: load(key) for key in ('single', 'steady', 'pools', 'signers')})
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if not path:
         path = Path(mkdtemp(prefix='engine-results-')) / 'engine-core-results.html'
     try:

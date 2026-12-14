@@ -394,8 +394,9 @@ those writes across payers can reduce contention. Transactions can still
 compete for writes to a shared recipient or program account. Test both
 the payer count and the actual set of writable accounts.
 
-Keep the workload fixed while you change pool size. Compare terminal
-throughput, unsigned backlog and latency with the [local benchmark](performance.md).
+Keep the workload fixed while you change pool size. A pool supports up to
+256 addresses per chain. Compare terminal throughput, unsigned backlog and
+latency with the [local tests at 1, 5, 10 and 256 signers](performance.md#throughput-by-signer-count).
 Stop adding members when funding, permissions or shared capacity become
 the constraint.
 
