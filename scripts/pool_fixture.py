@@ -105,7 +105,7 @@ class Fixture:
     def __init__(self, directory, binaries, families, members, *, solana_bin_dir=None,
                  window=50, workers=100, block_seconds=1, depth=2, poll_seconds=1, lease_seconds=600,
                  solana_recipients=1, queue_poll_ms=20, broadcast_concurrency=32, status_batch_ms=5,
-                 preparation_concurrency=32):
+                 preparation_concurrency=32, ledger_shred_limit=None):
         self.dir = Path(directory).resolve()
         self.bins = binaries
         self.families = tuple(families)
@@ -115,6 +115,7 @@ class Fixture:
         self.block_seconds, self.depth = block_seconds, depth
         self.poll_seconds, self.lease_seconds = poll_seconds, lease_seconds
         self.solana_bin_dir = solana_bin_dir
+        self.ledger_shred_limit = ledger_shred_limit
         self.preparation_concurrency = preparation_concurrency
         self.status_batch_ms = status_batch_ms
         self.recipient_count = solana_recipients
@@ -230,10 +231,12 @@ class Fixture:
                     "owner": "11111111111111111111111111111111", "executable": False, "rentEpoch": 0, "space": 0}}
             (accounts / f"{address}.json").write_text(json.dumps(data))
         validator = tool("solana-test-validator", self.solana_bin_dir / "solana-test-validator" if self.solana_bin_dir else None)
-        # The post-load audit needs the earliest signatures through the end
-        # of a long drain. Use the same local history cap as capacity campaigns.
+        # Keep the first signature queryable through the post-load audit.
+        limit = self.ledger_shred_limit
+        if limit is None:
+            limit = SOLANA_LEDGER_SHRED_LIMIT
         self.spawn("validator", [validator, "--quiet", "--reset", "--ledger", self.dir / "ledger",
-                                 "--limit-ledger-size", SOLANA_LEDGER_SHRED_LIMIT,
+                                 "--limit-ledger-size", limit,
                                  "--rpc-port", self.sol.number, "--faucet-port", port(), "--gossip-port", port(),
                                  "--dynamic-port-range", "25000-25200", "--bind-address", "127.0.0.1",
                                  "--account-dir", accounts])
@@ -463,6 +466,8 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
         if family == "evm":
             tx = fixture.evm.rpc("eth_getTransactionByHash", [identity])
             result = fixture.evm.rpc("eth_getTransactionReceipt", [identity])
+            require(isinstance(tx, dict) and isinstance(result, dict),
+                    f"Missing EVM transaction or receipt for {identifier}")
             nonce = int(tx["nonce"], 16)
             require(fixture.evm.rpc("eth_getRawTransactionByHash", [identity]) == wire,
                     "EVM receipt winner differs from its retained signed bytes")
@@ -478,6 +483,9 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
         check_sol_wire(wire, identifier, identity, wallet, fixture.sol_destination(identifier))
         result = fixture.sol.rpc("getTransaction", [identity, {
             "commitment": "finalized", "maxSupportedTransactionVersion": 0, "encoding": "base64"}])
+        require(isinstance(result, dict) and isinstance(result.get("meta"), dict),
+                f"Missing finalized Solana history for {identifier} at slot {proof['slot']}. "
+                "Check validator retention before repeating the trial.")
         meta = result["meta"]
         # The independent decoder fixes the signer and destination at indexes 0 and 1.
         require(result["transaction"] == [wire, "base64"] and result["slot"] == proof["slot"]

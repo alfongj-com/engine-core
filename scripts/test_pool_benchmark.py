@@ -159,7 +159,16 @@ class PoolBenchmark(unittest.TestCase):
                     mock.patch("pool_benchmark.local_fixture") as fixture, \
                     mock.patch("pool_benchmark.trial", return_value=trials):
                 main()
+                short_limit = fixture.call_args.kwargs["ledger_shred_limit"]
+                short_result = json.loads(report_file.read_text())
+                report_file.unlink()
+                argv.extend(["--seconds", "3600"])
+                main()
             result = json.loads(report_file.read_text())
+            self.assertEqual(short_limit, 1_000_000)
+            self.assertEqual(short_result["chain_settings"]["ledger_shred_limit"], short_limit)
+            self.assertEqual(fixture.call_args.kwargs["ledger_shred_limit"], 10_000_000)
+            self.assertEqual(result["chain_settings"]["ledger_shred_limit"], 10_000_000)
             self.assertEqual(fixture.call_args.kwargs["queue_poll_ms"], 20)
             self.assertEqual(fixture.call_args.kwargs["broadcast_concurrency"], 48)
             self.assertEqual(result["clients"], 256)
@@ -295,6 +304,32 @@ class PoolBenchmark(unittest.TestCase):
         self.assertEqual((row["journal_rows"], row["invalid_journal_rows"]), (3, 1))
         self.assertIn("invalid pooled journal transition", row["verification_error"])
         self.assertIn("settlement audit failed", row["qualification_failures"])
+
+    def test_unavailable_chain_history_fails_the_audit_and_preserves_the_report(self):
+        for family, replies, message in [
+                ("evm", [None, {}], "Missing EVM transaction or receipt for evm-0"),
+                ("evm", [{}, None], "Missing EVM transaction or receipt for evm-0"),
+                ("solana", [None], "Missing finalized Solana history for solana-0 at slot 12"),
+                ("solana", [{"meta": None}], "Missing finalized Solana history for solana-0 at slot 12")]:
+            fixture = mock.Mock(families=(family,), members=1, version={})
+            fixture.submit.return_value = "key"
+            fixture.settled.return_value = True
+            client = fixture.evm if family == "evm" else fixture.sol
+            client.rpc.side_effect = replies
+            args = mock.Mock(seconds=5, batch=1, drain_seconds=5, clients=1)
+            row = family, "key", "identity", "replay", {"slot": 12}, f"{family}-0", "wire"
+            sample = dict(phase="drain", seconds=.02, chains={
+                family: dict.fromkeys(["admitted", "attempted", "included", "terminal"], 1)})
+            with self.subTest(family=family, replies=replies), \
+                    mock.patch("pool_benchmark.sample", return_value=sample), \
+                    mock.patch("pool_benchmark.journal_counts", return_value={family: (1, 1, 1)}), \
+                    mock.patch("pool_fixture.settlement_rows", return_value=(r for r in [row])), \
+                    mock.patch("pool_fixture.check_sol_wire"):
+                result, = trial(fixture, args, None)
+                self.assertTrue(result["drained_before_deadline"])
+                self.assertFalse(result["verified"])
+                self.assertIn(message, result["verification_error"])
+                self.assertIn("settlement audit failed", result["qualification_failures"])
 
     def test_streamed_audit_matches_winning_replacement_and_fences_extra_rows(self):
         with tempfile.TemporaryDirectory() as directory:

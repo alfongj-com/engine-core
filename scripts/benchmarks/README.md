@@ -89,6 +89,11 @@ even when `verified` is true. An ambiguous error prevents that audit.
 
 The [driver](../pool_benchmark.py) records the settings, release binary
 digest, validator version, counts, latencies and per-signer totals.
+For Solana, it asks the local validator to retain up to 1,000,000 ledger
+shreds, or 10,000,000 when the load and drain deadlines together exceed
+15 minutes. Leave space for the ledger, journal and report. The audit
+looks up even the earliest signed transfers after timing stops. Missing
+history fails the trial even if every journal entry reached a terminal state.
 
 `journal_rows` counts newly observed admissions, attempts and evidence
 rows, including EVM replacements. A nonzero `invalid_journal_rows`

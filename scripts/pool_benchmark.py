@@ -356,9 +356,13 @@ def main():
                                         preparation_concurrency=args.preparation_concurrency,
                                         broadcast_concurrency=args.broadcast_concurrency)
     if "solana" in families:
+        # The test validator prunes by shred count, including blocks produced
+        # while draining. An hour of traffic can exceed the short-run budget
+        # before the first signature is audited. This is a cap, not a reserve.
+        long_trial = args.seconds + args.drain_seconds > 15 * 60
         report["chain_settings"].update(poll_seconds=args.poll_seconds, status_batch_ms=args.status_batch_ms,
                                         solana_recipients=args.solana_recipients,
-                                        ledger_shred_limit=SOLANA_LEDGER_SHRED_LIMIT)
+                                        ledger_shred_limit=10_000_000 if long_trial else SOLANA_LEDGER_SHRED_LIMIT)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     with args.report.open("x") as output:
         for n in args.members:
@@ -371,6 +375,7 @@ def main():
                                depth=args.depth, poll_seconds=args.poll_seconds, status_batch_ms=args.status_batch_ms,
                                preparation_concurrency=args.preparation_concurrency,
                                queue_poll_ms=args.queue_poll_ms, broadcast_concurrency=args.broadcast_concurrency,
+                               ledger_shred_limit=report["chain_settings"].get("ledger_shred_limit"),
                                solana_recipients=args.solana_recipients) as fixture:
                 results = trial(fixture, args, rate)
             require(tuple(t["chain"] for t in results) == families,
