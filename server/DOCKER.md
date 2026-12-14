@@ -96,6 +96,19 @@ boundary.
 
 ## Restart and recovery
 
+The Engine service uses [Docker’s `on-failure:3` policy](https://docs.docker.com/engine/containers/start-containers-automatically/).
+After an unexpected nonzero exit, Docker can retry the same container up
+to three times. It uses the same keys, journal and Redis endpoint. Engine
+still checks continuity before working. There is no automatic initialization,
+reattachment or key replacement.
+
+A clean stop, a Docker daemon restart, an unresponsive process and
+exhausted retries need operator attention. Check `docker compose ps -a`
+and monitor `/health`. To diagnose a repeated failure, stop Engine with
+`docker compose stop engine` and [preserve the stores](../docs/operations.md#restart-and-recovery).
+Use one supervisor for the owner. Keep Redis stopped after data loss
+until you have established which data and journal belong together.
+
 In a fresh shell, export the same `COMPOSE_PROJECT_NAME` and
 `ENGINE_ENV_FILE` as above. For an Engine-only restart, run
 `docker compose restart --no-deps engine`. To deploy a new build, drain

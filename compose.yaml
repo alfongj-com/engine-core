@@ -3,6 +3,8 @@
 services:
   engine:
     image: engine-core:local
+    # Retry the same owner after a crash. Never initialize or reattach on startup.
+    restart: "on-failure:3"
     build:
       context: .
       dockerfile: server/Dockerfile

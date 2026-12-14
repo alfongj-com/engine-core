@@ -51,6 +51,8 @@ docker compose up -d --wait redis
 docker compose run --rm --no-deps engine --initialize-recovery
 docker compose up -d --no-deps --no-build engine
 check_engine
+test "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}' \
+  "$(docker compose ps -q engine)")" = on-failure:3
 docker compose restart --no-deps engine
 check_engine
 
