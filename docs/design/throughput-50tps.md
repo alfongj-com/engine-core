@@ -6,9 +6,11 @@ revision. **Target:** 50 admitted, broadcast and eventually finalized
 transactions/second **per chain**, measured separately. A submission acknowledgment
 is not terminal throughput.
 
-PR #2 changes journal durability and Solana polling. Its [October 12 measurements](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/pr2-2026-10-12/README.md)
-are the current comparison; September capacity figures do not transfer to schema 2.
-This document does not establish that the target has been reached.
+The [October 12 measurements](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/pr2-2026-10-12/README.md)
+followed changes to journal durability and Solana polling. See the
+[current benchmarks](../performance.md) and [EVM receipt schedule](../operations.md#evm-receipt-checks)
+before sizing a deployment. The fixed five-second budget and cost estimates
+below describe the earlier implementation.
 
 ## Decision
 

@@ -148,19 +148,25 @@ journal rows and existing recovery work still need operational capacity controls
 Nonce cleanup always includes the observed consumed-count floor even if older
 receipts remain; settling newer receipts cannot rewind allocation into old bindings.
 
-EOA receipt polling runs at a five-second cadence with a rotating window of at
-most 1024 hashes per wallet, fetched directly as bounded Redis rank pages.
-Candidates use the signer count at finalized, or at latest height minus an
-explicit depth (depth zero reuses latest count). This filters likely premature
-receipts; it is never terminal evidence. Low/stale counts delay work, high counts
-only request extra guarded reads, and unsupported reads have no latest fallback. Receipt
-RPC concurrency is 32; distinct-block assessment concurrency is 8. Block evidence
-is reused only within that worker's current batch for identical block identity;
-each receipt still needs its own hash/status/durable reservation checks. Cleanup
-reads only proven nonce groups (4096-record ceiling), preserving unrelated work.
-There is no global per-chain checkpoint service or persistent assessment cache.
-ERC-4337 retains its own retry/backoff; bundled 7702 is parked. See the
-[50 TPS review](throughput-50tps.md) for finite capacity and polling-cost limits.
+Each wallet rotates through Redis pages of up to 1,024 eligible hashes.
+Checks normally start at least five seconds apart. If every attempt on
+a page of at least 512 hashes settles, the next check can start one
+second after the previous check began. An interrupted or incomplete
+check spends that opportunity. [Scheduling rules and proofs](../../formal/finality.md#eoapoll)
+
+The signer count at the finalized head or at the configured depth filters
+out receipts that are likely premature. Depth zero reuses the latest count.
+A low count delays work. A high count requests extra guarded reads. An
+unsupported history query has no fallback to the latest head.
+
+Each worker can look up 32 receipts and assess eight distinct blocks
+concurrently. Only receipts in the same batch with identical block identity
+can share block evidence. Each still needs its own hash, status and durable
+reservation checks. Up to 32 terminal decisions can wait on the journal,
+or 96 for pages of at least 512 hashes. Cleanup reads only proven nonce
+groups with a 4,096-record ceiling. There is no persistent assessment cache.
+ERC-4337 retains its own backoff. Bundled 7702 is parked.
+[Measured costs and limits](../benchmarks/README.md#evm-receipt-polling-under-load)
 
 Checkpoint continuity is checked during active EOA receipt polling, before its
 nonce-filter/empty-result return, and during ERC-4337 confirmation polling before
@@ -222,15 +228,13 @@ honesty or reconstructs a [missing first-attempt projection](recoverable-project
   must carry an explicit provisional stage and stable event/version identity.
 - EVM terminal outcomes carry achieved finality and the selected policy. Retain
   receipt/block/checkpoint evidence so consumers can audit the guarantee.
-- Stop old workers before cutover. Pending requests currently follow the
-  operator's configured policy; policy is not pinned at admission. Before a
-  chain's first persisted settlement checkpoint, configuration can change the
-  threshold for pending work. After a checkpoint exists, a policy change conflicts
-  with its retained policy and halts the chain when assessed; even strengthening
-  depth to finalized requires a separately designed migration. There is no
-  force-clear migration command. Admission-bound policy versions are future work.
-  Never rewrite an
-  original fingerprint, signed intent or lifetime send budget during migration.
+- Stop old workers before cutover. An unresolved pooled EVM intent keeps
+  the policy recorded at admission. Other pending EVM requests follow the
+  configured threshold until a first settlement checkpoint exists. After
+  that, a different policy conflicts with the retained checkpoint. Even a
+  stronger policy needs a separate migration. There is no force-clear
+  command. Never rewrite an original fingerprint, signed intent or
+  lifetime send budget during migration.
 - Previously terminalized records lack the new guarantee. Mark their finality
   unknown unless retained chain evidence can qualify them. Do not replay them.
 - The [Redis disaster-recovery implementation](redis-disaster-recovery.md) uses
@@ -274,8 +278,9 @@ independent 7702 bundler attribution remain open.
 All post-dispatch RPC errors retain the original signed borrowed attempt and its
 nonce. Recovery first looks for a matching included receipt, then retransmits the
 same wire when unresolved; error text never recycles the nonce. Unknown sends do
-not emit a send-success webhook or terminal failure. The existing worker requeue
-cadence uses a rounded one-second delay for unknown-only/no-progress work.
+not emit a send-success webhook or terminal failure. An [unknown-only cycle](../../formal/eoa.md#progress-driven-scheduling-follow-up)
+keeps its one-second deadline. A wallet with borrowed work is ineligible for
+the shorter poll used when the nonce window is full.
 Borrowed receipt lookups have a separate concurrency limit of 32; recovery
 broadcast concurrency defaults to 32 and is configurable up to 128. Mixed successful cycles with send/recovery
 progress and unsigned backlog can rejoin the queue tail immediately; retries can
