@@ -560,7 +560,8 @@ def main():
     parser.add_argument("--count", type=int, help="transfers per family in the automated demo (default 32)")
     parser.add_argument("--serve", action="store_true", help="leave the local API running for your own requests")
     parser.add_argument("--bin-dir", type=Path, help="use existing binaries and skip the release build")
-    parser.add_argument("--solana-bin-dir", type=Path, help="location of solana-test-validator")
+    parser.add_argument("--solana-bin-dir", type=Path, default=os.environ.get("SOLANA_BIN_DIR") or None,
+                        help="directory with solana-test-validator (default SOLANA_BIN_DIR or PATH)")
     parser.add_argument("--check-restart", action="store_true", help="also crash, grow and retire keys, verify outcomes and halt on checkpoint loss")
     parser.add_argument("--check-rebuild", action="store_true",
                         help="include restart checks and rebuild missing queue projections (needs redis-cli)")

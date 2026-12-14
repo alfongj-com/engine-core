@@ -284,7 +284,8 @@ def arguments():
     parser.add_argument("--solana-recipients", type=int, default=1,
                         help="pre-funded Solana destinations, round robin independent of payer (1–64)")
     parser.add_argument("--bin-dir", type=Path)
-    parser.add_argument("--solana-bin-dir", type=Path)
+    parser.add_argument("--solana-bin-dir", type=Path, default=os.environ.get("SOLANA_BIN_DIR") or None,
+                        help="directory with solana-test-validator (default SOLANA_BIN_DIR or PATH)")
     parser.add_argument("--require-sustainable", action="store_true",
                         help="also fail if a trial misses the late-window rate or client checks")
     parser.add_argument("--report", type=Path, required=True, help="new JSON output path")

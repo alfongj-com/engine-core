@@ -25,7 +25,24 @@ send limit does not raise the in-flight nonce window.
 
 ## Measure the time to clear a batch
 
-To submit the same number of transfers through each pool size, run
+Run `just batch` to send 3,200 EVM transfers at each of one, two, four
+and eight addresses. The second argument sets the number of transfers
+per chain for each pool size. One run of the [fixed-work comparisons](../../docs/performance.md#same-work-different-numbers-of-addresses)
+uses the following commands.
+
+```sh
+just batch evm 12800
+just batch solana 12800
+```
+
+Both use the same 64-client limit, a 90-second issue deadline and 480
+seconds for drain. Solana uses 256 workers, a 5-second confirmation
+interval, a 25 ms collection window and a single destination. With
+`just batch both`, each chain gets the full transfer count and its own
+256 workers. Both share the same client slots.
+
+To choose the output location or change individual settings, invoke
+the Python driver directly.
 
 ```sh
 reports="$(mktemp -d)"

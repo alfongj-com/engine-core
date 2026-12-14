@@ -28,6 +28,24 @@ def report():
 
 
 class PoolBenchmark(unittest.TestCase):
+    def test_validator_directory_is_optional_and_explicit_paths_win(self):
+        import local_pool
+
+        for flag, expected in [([], Path("env bin")), (["--solana-bin-dir", "given"], Path("given"))]:
+            argv = ["run", "--chain", "solana", *flag]
+            with self.subTest(flag=flag), mock.patch.dict(os.environ, SOLANA_BIN_DIR="env bin"):
+                with mock.patch("sys.argv", argv + ["--batch", "5", "--report", "report.json"]):
+                    self.assertEqual(arguments().solana_bin_dir, expected)
+                with mock.patch("sys.argv", argv), mock.patch.object(
+                    local_pool, "preflight", side_effect=OSError("preflight")
+                ) as check, self.assertRaisesRegex(OSError, "preflight"):
+                    local_pool.main()
+                check.assert_called_once_with(("solana",), expected)
+        with mock.patch.dict(os.environ, SOLANA_BIN_DIR=""), mock.patch(
+            "sys.argv", ["run", "--chain", "solana", "--batch", "5", "--report", "report.json"]
+        ):
+            self.assertIsNone(arguments().solana_bin_dir)
+
     def test_fixed_work_waits_on_full_clients_without_retrying_an_issued_id(self):
         client = mock.Mock()
         client.submit.side_effect = [False, True, True, False, True, True]

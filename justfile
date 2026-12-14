@@ -12,6 +12,10 @@ dev chain="evm" members="4":
 benchmark chain="evm" seconds="90":
     sh scripts/benchmarks/run.sh "$1" --seconds "$2"
 
+# Compare the same batch at 1, 2, 4 and 8 addresses. Select evm, solana, or both.
+batch chain="evm" transfers="3200":
+    sh scripts/benchmarks/run.sh "$1" --batch "$2"
+
 # Exercise rolling recovery with both local chains.
 recovery:
     python3 scripts/local_pool.py --chain both --check-rebuild
