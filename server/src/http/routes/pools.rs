@@ -168,9 +168,10 @@ pub async fn submit_evm(
             },
             state,
         )) if pool == name => {
-            if state == AdmissionState::Terminal {
-                // Archived IDs retain their public signer even after key retirement.
-                // The router still compares the entire intent and queues no work.
+            if !state.requires_pool_member() {
+                // Preserve the public pin after retirement. The journal
+                // compares the intent, accepts terminal retries and fences
+                // quarantines. Neither can enqueue another transaction.
                 (address, finality)
             } else {
                 (
@@ -238,9 +239,10 @@ pub async fn submit_solana(
             },
             state,
         )) if pool == name => {
-            if state == AdmissionState::Terminal {
-                // Archived IDs retain their public signer even after key retirement.
-                // The router still compares the entire intent and queues no work.
+            if !state.requires_pool_member() {
+                // Preserve the public pin after retirement. The journal
+                // compares the intent, accepts terminal retries and fences
+                // quarantines. Neither can enqueue another transaction.
                 public_key
             } else {
                 pools::configured()?.select_solana(&pool, chain_id, &id, Some(public_key))?

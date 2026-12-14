@@ -197,6 +197,19 @@ class PathTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 replay.check_status_views(changed)
 
+    def test_retries_include_closed_drained_and_saturated_requests(self):
+        rows = json.loads((replay.HERE / "retry-observations.json").read_text())
+        self.assertEqual(244, replay.check_retries(rows + rows))
+        with self.assertRaises(RuntimeError):
+            replay.check_retries(rows[:-1])
+        for selected in (["evm", "first", "absent", "same", 1, "archived"],
+                         ["solana", "held", "absent", "same", 0, "held"],
+                         ["evm", "sent", "draining", "same", 1, "pending"],
+                         ["solana", "ready", "draining", "otherPool", 0, "conflict"]):
+            index = rows.index(selected)
+            with self.assertRaises(RuntimeError):
+                replay.check_retries(rows[:index] + [selected[:-1] + ["resume"]] + rows[index + 1:])
+
     def test_custody_tracks_both_live_assignments_even_when_they_share_a_key(self):
         rows = json.loads((replay.HERE / "custody-observations.json").read_text())
         self.assertEqual(100, replay.check_custody(rows + rows))

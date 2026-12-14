@@ -46,7 +46,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "4bb3a30ce781f533a90014db27eebcc2887bd0616386a41c5c2f82da629dc332",
+      "sha256": "517fe6b9ac13eab3773e0b19e149dd074515689f6c6fa266b04d2aaedbba7926",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -70,7 +70,8 @@
         "PoolRotation",
         "PoolStatus",
         "WorkerGeneration",
-        "PoolStatusPage"
+        "PoolStatusPage",
+        "PoolRetry"
       ]
     },
     {
@@ -583,7 +584,8 @@
         "DisasterRecovery",
         "SolanaRecovery",
         "EoaWake",
-        "PoolAssignment"
+        "PoolAssignment",
+        "PoolRetry"
       ]
     },
     {
@@ -660,11 +662,12 @@
     },
     {
       "path": "server/src/recovery.rs",
-      "sha256": "42dfbbe04bb552feb9ed94baa1dbf01904ff97d0824fbfa69ac7c5cbb8e2d3dd",
+      "sha256": "c86dadea16db47b04348f8ba2f8d75b384962f5df0357a8831bf19426b03d9ca",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
-        "IntentCancellation"
+        "IntentCancellation",
+        "PoolRetry"
       ]
     },
     {
@@ -683,7 +686,7 @@
     },
     {
       "path": "server/tests/api_safety.rs",
-      "sha256": "af676b47bc4ad0c4279af28c5c5b908120797f74a32f699afbc73f69d0394ae1",
+      "sha256": "a30eeb967cb7c356c07883e9ab4a63071878d4a8442f8f81daf1e1a8126eec97",
       "models": [
         "Admission",
         "DisasterRecovery",
@@ -691,7 +694,8 @@
         "IntentCancellation",
         "ReceiptProbe",
         "QueueLease",
-        "StatusFanout"
+        "StatusFanout",
+        "PoolRetry"
       ]
     },
     {
@@ -769,11 +773,12 @@
     },
     {
       "path": "core/src/recovery/cancellation_tests.rs",
-      "sha256": "0ec129c2873c9cbcfbe445585233f2c43af1f211f2983c379e532285bea871a3",
+      "sha256": "8a12cc601b7632947751e40a27f693ab67ba69c26426274e32d1edee924c40ac",
       "models": [
         "DisasterRecovery",
         "IntentCancellation",
-        "SqlDispatch"
+        "SqlDispatch",
+        "PoolRetry"
       ]
     },
     {
@@ -1099,7 +1104,8 @@
       "sha256": "3788269e9ed956a2dd7d2d4af722570bca495ce51d78a59589d914ba21480fdd",
       "models": [
         "HealthSnapshot",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "PoolRetry"
       ]
     },
     {
@@ -1135,7 +1141,7 @@
     },
     {
       "path": "core/src/recovery/policy.rs",
-      "sha256": "b6dadc41804cf4e8a3b7a1140de16164854a573479af7225cc5d475fedc25567",
+      "sha256": "9463261bc82ffc67b74f5f803f95428b1b998a782ffd423837fd280cf8bd90e6",
       "models": [
         "PooledExecution",
         "SolanaRetainedAttempt",
@@ -1145,7 +1151,8 @@
         "DisasterRecovery",
         "UserOpSend",
         "PoolStatusPage",
-        "PoolViews"
+        "PoolViews",
+        "PoolRetry"
       ]
     },
     {
@@ -1154,7 +1161,8 @@
       "models": [
         "PoolAssignment",
         "PoolRotation",
-        "PoolStatus"
+        "PoolStatus",
+        "PoolRetry"
       ]
     },
     {
@@ -1225,7 +1233,7 @@
     },
     {
       "path": "server/src/http/routes/pools.rs",
-      "sha256": "02d6204d571d19842be590eba99ba7b9b528a7d0e6403a798cbf9127c619a254",
+      "sha256": "d51a40ced04e1d314cf73e5a717df35fde05b67b1081c805efe42bb4ba730117",
       "models": [
         "PoolAssignment",
         "PoolNetwork",
@@ -1233,7 +1241,8 @@
         "ReceiptProbe",
         "PoolRotation",
         "PoolAuthority",
-        "PoolStatusPage"
+        "PoolStatusPage",
+        "PoolRetry"
       ]
     },
     {
@@ -1797,6 +1806,13 @@
       "models": [
         "PoolStatusPage",
         "PoolViews"
+      ]
+    },
+    {
+      "path": "server/tests/pool_retries/mod.rs",
+      "sha256": "7392be478886ecf87baad54a16fd4c3e747bda879a661bb3ee4761219f39e7a1",
+      "models": [
+        "PoolRetry"
       ]
     }
   ],

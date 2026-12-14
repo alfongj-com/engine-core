@@ -6,6 +6,15 @@
 use super::AdmissionState;
 
 impl AdmissionState {
+    /// Only live work requires a locally installed key. Both kinds of
+    /// closed record still go through the original-intent comparison.
+    pub fn requires_pool_member(self) -> bool {
+        match self {
+            Self::Admitted => true,
+            Self::Terminal | Self::Quarantined => false,
+        }
+    }
+
     pub(super) fn phase(self, bound: bool) -> Phase {
         match (self, bound) {
             (Self::Admitted, false) => Phase::Ready,

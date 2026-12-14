@@ -624,6 +624,10 @@ mod proofs {
         let phase = state.phase(bound);
         assert!(phase == STATES[row], "stored phase");
         assert!(
+            state.requires_pool_member() == matches!(row, 1 | 2),
+            "only live work needs a pool member"
+        );
+        assert!(
             phase.decide(INPUTS[action]) == EXPECTED[row][action],
             "stored action"
         );

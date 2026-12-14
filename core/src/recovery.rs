@@ -1317,6 +1317,27 @@ impl RecoveryJournal {
         })
         .await
     }
+    /// Read-only retry decision for a full queue. Capture metadata before
+    /// checking publication. A retry must never acknowledge a newer SQL
+    /// decision on the strength of an earlier health observation.
+    pub async fn retry_state(
+        self: &Arc<Self>,
+        kind: &str,
+        id: &str,
+        fingerprint: &str,
+    ) -> Result<Option<AdmissionState>> {
+        let id = id.to_owned();
+        let old = self.db(move |c| lookup_meta(c, &id)).await?;
+        self.ensure_healthy().await?;
+        match old {
+            Some(record) if record.kind != kind || record.fingerprint != fingerprint => {
+                Err(RecoveryError::Conflict)
+            }
+            Some(record) => Ok(Some(record.state)),
+            None => Ok(None),
+        }
+    }
+
     pub async fn admission_state(&self, kind: &str, id: &str) -> Result<Option<AdmissionState>> {
         let (kind, id) = (kind.to_owned(), id.to_owned());
         self.db(move |c| {

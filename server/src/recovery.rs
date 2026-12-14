@@ -81,26 +81,21 @@ async fn retry_admission_with_journal<T: Serialize>(
     id: &str,
     payload: &T,
 ) -> Result<RetryAdmission, EngineError> {
-    journal.ensure_healthy().await.map_err(recovery_error)?;
-    let Some(record) = journal.admission(kind, id).await.map_err(recovery_error)? else {
-        return Ok(RetryAdmission::Missing);
-    };
     let value =
         serde_json::to_value(payload).map_err(|_| internal("Cannot encode recovery retry"))?;
     let fingerprint = recovery::admission_fingerprint(kind, &value).map_err(recovery_error)?;
-    if record.fingerprint != fingerprint {
-        return Err(recovery_error(recovery::RecoveryError::Conflict));
+    match journal
+        .retry_state(kind, id, &fingerprint)
+        .await
+        .map_err(recovery_error)?
+    {
+        None => Ok(RetryAdmission::Missing),
+        Some(recovery::AdmissionState::Admitted) => Ok(RetryAdmission::Active),
+        Some(recovery::AdmissionState::Terminal) => Ok(RetryAdmission::Terminal),
+        Some(recovery::AdmissionState::Quarantined) => Err(recovery_error(
+            recovery::RecoveryError::RecoveryRequired("transaction is quarantined"),
+        )),
     }
-    if record.state == recovery::AdmissionState::Quarantined {
-        return Err(recovery_error(recovery::RecoveryError::RecoveryRequired(
-            "transaction is quarantined",
-        )));
-    }
-    Ok(if record.state == recovery::AdmissionState::Terminal {
-        RetryAdmission::Terminal
-    } else {
-        RetryAdmission::Active
-    })
 }
 
 pub(crate) fn admission_pending(id: &str) -> EngineError {

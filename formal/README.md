@@ -20,6 +20,7 @@ decisions per family with the file loader and reopened journal.
 all 64 distinct public status replies, including quarantine and hidden IDs,
 [256 ordered pages](pools.md#poolstatuspage) and the
 [execution to status projection](pools.md#poolviews) with 784 paired reads.
+[HTTP retry replay](pools.md#poolretry) checks 244 replies to 37 original submissions.
 [Pool restart checks](pools.md#key-requirements-after-execution) cover
 another 900 combinations of execution phases, payer assignments and rosters.
 [Receipt replay](finality.md#replay-finalized-receipts)

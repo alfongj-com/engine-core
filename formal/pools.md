@@ -10,7 +10,7 @@ assertions in temporary source trees.
 
 | Decision | Production code | Independent check |
 |---|---|---|
-| Choose a signer | [routing.rs](../core/src/pools/routing.rs) | A fresh ID uses only eligible buckets. All 64-bit hash values are covered. A retry uses the full installed roster or fails if its pin is absent or invalid. |
+| Choose a signer | [routing.rs](../core/src/pools/routing.rs) | A fresh ID uses only eligible buckets. All 64-bit hash values are covered. Live retries require the original key in the installed roster. Closed rows retain the public pin. |
 | Decode the stored phase | [Row and history decisions](../core/src/recovery/policy.rs) | Each stored state tag and binding bit selects the intended one of six nonempty phases. Every action has the reference result on that phase. |
 | Admit a live history on startup | [History check](../core/src/recovery/inventory.rs) | Across all 64-bit counts, unbound work has zero attempts, bound work has at least one, Solana has at most one and no live work has another replay key or terminal evidence. |
 | Authorize an action | [policy.rs](../core/src/recovery/policy.rs) | [The reference matrix](rust/src/state_table.rs) lists all 7 phases × 13 action variants including flag combinations. Check each result and independently exclude sending after unsigned failure, cancellation or quarantine. |
@@ -131,6 +131,49 @@ all installed and eligible counts through 256. Each interval contains
 either ⌊2⁶⁴ / n⌋ hashes or one more. Exactly `2⁶⁴ mod n` intervals get
 the extra hash. This bounds rounding bias. It does not guarantee equal
 loads for any particular set of IDs or an even cost per transaction.
+
+## PoolRetry
+
+[PoolRetry](tla/PoolRetry.tla) relates the [public row graph](#poolstatus)
+to the [roster rules](#poolrotation) for one existing ID. A handler first
+retrieves the public pin. The authoritative check may see a newer state.
+An EVM replacement can land, a preparation can fail, or a checkpoint can
+lose continuity. A reply can arrive after another state change.
+
+- A different pool or family cannot take over the ID. A changed body must
+  fail the exact intent check. A draining key remains valid for live work.
+- A retry can acknowledge an archived success, revert or preparation
+  failure without recreating work. A quarantined row returns a recovery
+  error, even after retirement. [The Rust rule](../core/src/recovery/policy.rs)
+  for requiring a key is checked against each stored phase with Kani.
+- With a [full EVM queue](../server/src/recovery.rs) and no retained Redis
+  entry, Engine reads only the journal metadata it needs. A continuity
+  check **after** that read waits for publication. A matching live intent
+  reports admission pending. Checking before the read could let a newer
+  SQL change arrive between the check and the reply.
+
+The positive model reached 7,954 states. Eleven faults include a
+health check before the snapshot, reusing the initial pin lookup as a
+decision, requiring a private key for quarantined work and requeuing an
+archived ID. Five witnesses include a pending snapshot that finishes
+publication, an older winning attempt and a quarantine after retirement.
+
+[The observer](PoolRetryObservations.tla) reduces histories to
+[244 decisions](retry-observations.json). [The runner](replay.py) also
+reconstructs that set from PoolStatus and PoolRotation. The
+[HTTP test](../server/tests/pool_retries/mod.rs) posts 37 assignments
+through an initial owner, starts another process with a changed roster
+and an empty Redis, and recovers the SQLite journal. It checks the
+returned pins, response types, actual queue entries and unchanged
+checkpoint, both with and without EVM queue pressure. The test uses
+representative signed-attempt fields and an identity-only RPC. It runs
+no send workers. [A separate test](../core/src/recovery/cancellation_tests.rs)
+holds the publication open, then lets it succeed or removes the marker.
+
+This replay checks the decisions at their authoritative read. It does
+not enumerate every network or thread interleaving. The model assumes
+the original ID exists and validates as a pool request. Fresh requests
+and races between first proposals are covered by PoolAssignment.
 
 ## PoolRotation
 

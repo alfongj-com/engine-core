@@ -38,6 +38,11 @@ INPUTS = ("formal/tla/PooledExecution.tla", "formal/tla/PooledExecution.cfg",
           "formal/tla/PoolStatusPage.tla", "formal/tla/PoolStatusPage.cfg",
           "formal/PoolStatusPageObservations.tla", "formal/page-observations.json",
           "server/src/http/routes/pools/page_observations.rs", "core/src/recovery/policy.rs",
+          "formal/tla/PoolRetry.tla", "formal/tla/PoolRetry.cfg",
+          "formal/PoolRetryObservations.tla", "formal/retry-observations.json",
+          "server/tests/pool_retries/mod.rs", "server/tests/api_safety.rs",
+          "server/src/recovery.rs", "server/src/execution_router/mod.rs",
+          "core/src/recovery.rs", "core/src/recovery/cancellation_tests.rs",
           "formal/tla/PoolStatus.tla", "formal/tla/PoolStatus.cfg", "formal/PoolStatusObservations.tla",
           "formal/pool-status-observations.json", "server/src/http/routes/pools/status_observations.rs",
           "server/src/http/routes/pools/status.rs", "server/src/http/routes/pools.rs",
@@ -332,6 +337,52 @@ PAGE_STATES = 15_616
 VIEW_STATES = 87_312
 
 
+RETRY_STATES = 7_954
+
+
+def check_retries(rows):
+    """Correlate every retry with the public row, roster and queue capacity."""
+    cases = set(map(tuple, rows))
+    count = check_projection(cases, "PoolRetry", "retry-observations.json", 244)
+    visible = json.loads((HERE / "pool-status-observations.json").read_text())
+    decisions = {(a, x): allowed for a, b, x, y, allowed in
+                 json.loads((HERE / "rotation-observations.json").read_text()) if b == 0 and y == 2}
+    expected = set()
+    for family, row, _, own, state, *_ in visible:
+        if not own or state == "missing":
+            continue
+        closed = state in {"terminal", "quarantined"}
+        for code, mode in enumerate(("absent", "draining", "eligible")):
+            if not decisions[(3 if closed else 1, code)]:
+                continue
+            for full in range(2 if family == "evm" else 1):
+                exact = {"terminal": "archived", "quarantined": "held"}.get(
+                    state, "pending" if full else "resume")
+                for request in ("same", "changed", "otherPool", "otherFamily"):
+                    expected.add((family, row, mode, request, full, exact if request == "same" else "conflict"))
+    if cases != expected:
+        raise RuntimeError("Retry, roster and public status decisions disagree")
+    return count
+
+
+def replay_retries(directory, binary):
+    rows = observe(directory, "PoolRetry", "PoolRetryObservations", RETRY_STATES,
+                   imports=("PoolStatus", "PoolRotation"))
+    count = check_retries(rows)
+    os.environ["ENGINE_TLC_RETRY_RESULTS"] = str(directory)
+    os.environ.pop("ENGINE_TEST_RETRY_OWNER", None)
+    local_redis_tests.run(binary, [
+        ["cargo", "test", "--locked", "-p", "thirdweb-engine", "--test", "api_safety",
+         "pool_retries::projected_retries", "--", "--exact", "--ignored"],
+        ["cargo", "test", "--locked", "-p", "engine-core", "--lib",
+         "recovery::cancellation_tests::full_queue_retry_checks_continuity_after_reading_terminal_metadata",
+         "--", "--ignored", "--exact"],
+    ])
+    if (directory / "retries").read_text() != f"37 {count}":
+        raise RuntimeError("Rust did not confirm every PoolRetry decision")
+    return dict(model="PoolRetry", states=RETRY_STATES, intents=37, observations=count)
+
+
 def check_status_views(rows):
     """All coexisting row pairs inferred independently from the single-ID model."""
     visible = defaultdict(set)
@@ -556,6 +607,8 @@ def main():
         print(f"{hydrated} EOA request observations and all repaired reads matched Redis", flush=True)
         restarts = replay_rotation(directory, binary)
         print(f"{restarts} restart decisions matched for each family", flush=True)
+        retries = replay_retries(directory, binary)
+        print(f"{retries['observations']} HTTP retries matched after roster change and recovery", flush=True)
         replies, pages, views = replay_pool_status(directory, binary)
         print(f"{replies} pool replies, {pages} pages and {views['executions']} ordered pairs "
               f"matched through HTTP, Redis and SQLite, plus {views['restarts']} roster checks", flush=True)
@@ -599,7 +652,7 @@ def main():
                              "observations": hydrated, "executions": 269},
                   rotation={"model": "PoolRotation", "states": ROTATION_STATES,
                             "observations": restarts, "executions": restarts * 2},
-                  views=views, pages={"model": "PoolStatusPage", "states": PAGE_STATES, "observations": pages},
+                  retries=retries, views=views, pages={"model": "PoolStatusPage", "states": PAGE_STATES, "observations": pages},
                   pool_status={"model": "PoolStatus", "states": POOL_STATUS_STATES, "observations": replies},
                   solana={"model": "SolanaRecovery", "config": "SolanaRecoveryRounds",
                           "states": SOLANA_ROUND_STATES, "observations": rounds},

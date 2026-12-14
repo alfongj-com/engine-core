@@ -120,7 +120,25 @@ async fn state_with_solana_endpoint(
     fallback_rpc_host: &str,
     solana_url: &str,
 ) -> EngineServerState {
-    let config = queue_config();
+    state_with_config(
+        client,
+        evm_rpc,
+        fallback_rpc_host,
+        solana_url,
+        queue_config(),
+    )
+    .await
+}
+
+mod pool_retries;
+
+async fn state_with_config(
+    client: twmq::redis::Client,
+    evm_rpc: thirdweb_engine::EvmRpcConfig,
+    fallback_rpc_host: &str,
+    solana_url: &str,
+    config: QueueConfig,
+) -> EngineServerState {
     // Port 1 has no test RPC service. An accidental network dependency must fail.
     let rpc_url = "http://127.0.0.1:1";
     let chains = Arc::new(

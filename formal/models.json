@@ -3358,5 +3358,107 @@
     "config": "PoolViews_released.cfg",
     "expected": "invariant:NoSplitHold",
     "kind": "witness"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_early.cfg",
+    "expected": "invariant:ReadOnce",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_halt.cfg",
+    "expected": "invariant:ReadOnce",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_pending.cfg",
+    "expected": "invariant:ReadOnce",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_rehash.cfg",
+    "expected": "invariant:Pinned",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_stale.cfg",
+    "expected": "invariant:CurrentRow",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_body.cfg",
+    "expected": "invariant:Compare",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_key.cfg",
+    "expected": "invariant:Retired",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_release.cfg",
+    "expected": "invariant:Quarantine",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_again.cfg",
+    "expected": "invariant:Terminal",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_deny.cfg",
+    "expected": "invariant:Terminal",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_saturated.cfg",
+    "expected": "invariant:Live",
+    "kind": "fault"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_Pause.cfg",
+    "expected": "invariant:NoPause",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_EarlySnapshot.cfg",
+    "expected": "invariant:NoEarlySnapshot",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_NewWinner.cfg",
+    "expected": "invariant:NoNewWinner",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_LateWinner.cfg",
+    "expected": "invariant:NoLateWinner",
+    "kind": "witness"
+  },
+  {
+    "module": "PoolRetry",
+    "config": "PoolRetry_RemovedHold.cfg",
+    "expected": "invariant:NoRemovedHold",
+    "kind": "witness"
   }
 ]
