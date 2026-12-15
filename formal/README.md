@@ -147,11 +147,16 @@ and implementation checks, then update its SHA-256 in `source-map.json` using
 
 ## Scope of the result
 
-**This does not prove the whole service correct.** TLC exhausts the configurations
-in the manifest, using 64-bit state fingerprints with the collision estimates
-recorded in its logs. It is not an unbounded inductive theorem. The models have
-small, explicit populations and budgets; no state constraint silently discards
-violations. The EVM progress case checks conditional transaction liveness.
+**The checks cover finite models.** TLC explores the explicit populations and
+budgets in the manifest. Its logs include collision estimates for the 64-bit
+state fingerprints. A positive case must finish with an empty work queue.
+For an expected liveness failure, the runner first explores the full graph
+and checks safety invariants. It then requires a counterexample that repeats
+a state forever or returns to an earlier state. A partial search or a truncated
+trace fails the check. A test for a specific invariant violation can stop as
+soon as TLC reaches it.
+
+The EVM progress case checks conditional transaction liveness.
 [Queue shutdown](queue.md#shutdown-correspondence), [SQL dispatch](group-commit.md#sqldispatch), [journal scheduling](group-commit.md#journallanes)
 and [status batching](shared-reads.md#statusfanout) check completion of
 their own bounded operations under the stated fairness and availability

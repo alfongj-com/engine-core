@@ -60,7 +60,11 @@ def classify_output(output, code, expected):
                 and "State 1:" in output and "Error: The behavior up to this point is:" in output)
     if expected == "liveness":
         return (code == 13 and "Error: Temporal properties were violated." in output
-                and "State 1:" in output)
+                and "Error: The following behavior constitutes a counter-example:" in output
+                and "State 1:" in output
+                and re.search(r"^(?:State [1-9]\d*: Stuttering$|Back to state [1-9]\d*:)", output,
+                              re.MULTILINE) is not None
+                and state_counts(output)[2] == 0)
     raise ValueError(f"Unknown expected result: {expected}")
 
 
@@ -154,9 +158,12 @@ def run_model(case, java, jar, results, timeout):
     model_hash = sha256(HERE / "tla" / (case["module"] + ".tla"))
     config_hash = sha256(HERE / "tla" / case["config"])
     with tempfile.TemporaryDirectory(prefix="engine-tlc-") as tmp:
+        # A periodic liveness check can find the expected cycle before TLC has
+        # explored the remaining transitions and checked their safety invariants.
+        liveness = ["-lncheck", "final"] if case["expected"] == "liveness" else []
         command = [java, "-XX:+UseParallelGC", "-Xmx2g", "-cp", str(jar), "tlc2.TLC",
                    "-workers", "1", "-seed", "1", "-fp", "0", "-cleanup",
-                   "-metadir", tmp, "-coverage", "999",
+                   "-metadir", tmp, "-coverage", "999", *liveness,
                    "-config", case["config"], case["module"] + ".tla"]
         try:
             proc = subprocess.run(command, cwd=HERE / "tla", text=True, stdout=subprocess.PIPE,

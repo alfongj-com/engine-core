@@ -31,9 +31,19 @@ class ResultClassification(unittest.TestCase):
         self.assertFalse(classify_output("Error: Invariant Fence is violated.", 12, "invariant:Fence"))
 
     def test_liveness_requires_temporal_counterexample(self):
-        trace = "Error: Temporal properties were violated.\nState 1:"
-        self.assertTrue(classify_output(trace, 13, "liveness"))
-        self.assertFalse(classify_output(trace, 12, "liveness"))
+        prefix = ("Error: Temporal properties were violated.\n"
+                  "Error: The following behavior constitutes a counter-example:\n"
+                  "State 1: <Initial predicate>\nState 2: <Submit>\n")
+        summary = "8 states generated, 3 distinct states found, 0 states left on queue.\n"
+        for loop in ("State 3: Stuttering\n", "Back to state 1: <Restart>\n"):
+            trace = prefix + loop
+            with self.subTest(loop=loop):
+                self.assertTrue(classify_output(trace + summary, 13, "liveness"))
+                self.assertFalse(classify_output(trace + summary, 12, "liveness"))
+                self.assertFalse(classify_output(trace, 13, "liveness"))
+                self.assertFalse(classify_output(trace + summary.replace("0 states left", "1 states left"),
+                                                 13, "liveness"))
+        self.assertFalse(classify_output(prefix + summary, 13, "liveness"))
         self.assertFalse(classify_output("Out of memory", 13, "liveness"))
 
 
