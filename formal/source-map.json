@@ -755,7 +755,7 @@
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "f8daf27d20af948a12ff9d38a20b14b0313c8348a4062262956380cfdbf1d872",
+      "sha256": "b9279f6691e8f7039c6dacdc3a9f2bc22b1f1782d859dc9f00c7437cbe05f64a",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
@@ -767,7 +767,7 @@
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "3b74b3be75cd3b0ed7e06adc5dcd510b13545848d5bdf8de8218ba9c7fb14e2b",
+      "sha256": "00ecdbca02e0780a59ca687c433fc0689b832148a45621acccf266d702ba826e",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
@@ -906,7 +906,7 @@
     },
     {
       "path": "twmq/src/shutdown_tests.rs",
-      "sha256": "743263a4abeebb162de3ad92fb684c4e4f579935175ec0cfd60d51cdd29352f2",
+      "sha256": "c3b6a93b852b72318137ec0517438a45531d56c5830e689bb3a58cd0657a2588",
       "models": [
         "QueueLease",
         "WorkerSlots",
@@ -963,7 +963,7 @@
         "SolanaProcessingLease",
         "QueueLease"
       ],
-      "sha256": "afc618e5c0d44cb37472602a464e340021d59566290351c6a073de4ef321c001"
+      "sha256": "a6f439797c1e82c781cdb4f229c72c1862c919272c8484a284a468e2c3dc9ea8"
     },
     {
       "path": "server/src/execution_router/cancellation_tests.rs",
@@ -1802,7 +1802,7 @@
     },
     {
       "path": "twmq/src/worker.rs",
-      "sha256": "39678c0fe186d01c578a6d47e07a364ddd7f93bc0f098562d80510b506b446a5",
+      "sha256": "ad76041527ed3c6c7fa8cae38c6dbf9ce47f86cf7e2ea16c352f040472907eb1",
       "models": [
         "WorkerSlots"
       ]
@@ -1824,7 +1824,7 @@
     },
     {
       "path": "twmq/src/deadline_observations.rs",
-      "sha256": "b70f937e2f7d4a3c4ee99a56e06d19df552a3b606bcd667710281ec9c2260155",
+      "sha256": "412c0135b02bdab925033521e12d10c0ec4fa854c41b0deedb704e26ee68b312",
       "models": [
         "QueueDeadline"
       ]
@@ -1899,6 +1899,14 @@
       "sha256": "a0e069735de39a5329567ea9d61a767d4b57a9da96593bcad8c0398887b32ef7",
       "models": [
         "SolanaPreparation"
+      ]
+    },
+    {
+      "path": "twmq/src/cancellation.rs",
+      "sha256": "696964c2e7a9519af99e00c1e3d1da21ab755fb9b1a3ccaaa2b32e05acf3d053",
+      "models": [
+        "QueueLease",
+        "WorkerSlots"
       ]
     }
   ],

@@ -540,3 +540,241 @@ async fn maximum_lease_round_trips_as_exact_integer_seconds() {
     cleanup(&mut single.redis.clone(), &format!("twmq:{name}")).await;
     cleanup(&mut multi.redis.clone(), &format!("twmq_multilane:{name}")).await;
 }
+
+struct GatedErrors(Arc<Gate>);
+impl GatedErrors {
+    async fn hold(&self) {
+        let current = self.0.current.fetch_add(1, Ordering::SeqCst) + 1;
+        self.0.peak.fetch_max(current, Ordering::SeqCst);
+        self.0.started.fetch_add(1, Ordering::SeqCst);
+        self.0.releases.acquire().await.unwrap().forget();
+        self.0.current.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+impl DurableExecution for GatedErrors {
+    type JobData = u64;
+    type Output = u64;
+    type ErrorData = crate::lease_tests::TestError;
+    async fn process(&self, _: &BorrowedJob<u64>) -> JobResult<u64, Self::ErrorData> {
+        panic!("exceptional jobs must never be dispatched normally")
+    }
+    async fn on_fail(
+        &self,
+        job: &BorrowedJob<u64>,
+        _: FailHookData<'_, Self::ErrorData>,
+        _: &mut TransactionContext<'_>,
+    ) {
+        assert_eq!(*job.data(), 42);
+        self.hold().await;
+    }
+    async fn on_queue_error(
+        &self,
+        job: &Job<Option<u64>>,
+        _: QueueInternalErrorHookData<'_>,
+        _: &mut TransactionContext<'_>,
+    ) {
+        assert!(job.data.is_none());
+        self.hold().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn exceptional_hooks_share_worker_slots_and_drain_before_shutdown() {
+    for lanes in [false, true] {
+        for cancelled in [false, true] {
+            let name = format!("exceptional:{}", nanoid::nanoid!());
+            let gate = Gate::new();
+            let opts = QueueOptions {
+                local_concurrency: 1,
+                always_poll: true,
+                polling_interval: Duration::from_millis(2),
+                max_failed: 0,
+                idempotency_mode: IdempotencyMode::Active,
+                ..Default::default()
+            };
+            let single = Arc::new(
+                Queue::new(
+                    &redis_url(),
+                    &name,
+                    Some(opts.clone()),
+                    GatedErrors(gate.clone()),
+                )
+                .await
+                .unwrap(),
+            );
+            let multi = Arc::new(
+                MultilaneQueue::new(&redis_url(), &name, Some(opts), GatedErrors(gate.clone()))
+                    .await
+                    .unwrap(),
+            );
+            let (data, requests, failed, dedup, polls, prefix) = if lanes {
+                (
+                    multi.job_data_hash_name(),
+                    multi.pending_cancellation_set_name(),
+                    multi.failed_list_name(),
+                    multi.dedupe_set_name(),
+                    &multi.poll_count,
+                    "twmq_multilane",
+                )
+            } else {
+                (
+                    single.job_data_hash_name(),
+                    single.pending_cancellation_set_name(),
+                    single.failed_list_name(),
+                    single.dedupe_set_name(),
+                    &single.poll_count,
+                    "twmq",
+                )
+            };
+            let mut conn = single.redis.clone();
+            for id in ["first", "second", "third"] {
+                let opts = JobOptions::new(42).with_id(id);
+                if lanes {
+                    multi.push_to_lane("one", opts).await.unwrap();
+                } else {
+                    single.push(opts).await.unwrap();
+                }
+                if cancelled {
+                    // The state reached after a deferred cancellation and a NACK.
+                    let _: () = conn.sadd(&requests, id).await.unwrap();
+                } else {
+                    let _: () = conn.hset(&data, id, "invalid-json").await.unwrap();
+                }
+            }
+            let (stop, join) = if lanes {
+                let h = multi.work();
+                (h.shutdown_tx, h.join_handle)
+            } else {
+                let h = single.work();
+                (h.shutdown_tx, h.join_handle)
+            };
+            gate.wait_for_started(1).await;
+            // Exercise zero-slot housekeeping while the first hook is blocked.
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while polls.load(Ordering::Relaxed) < 4 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            stop.send(()).unwrap();
+            assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+            if cancelled {
+                assert_eq!(conn.scard::<_, usize>(&requests).await.unwrap(), 2);
+                assert_eq!(conn.scard::<_, usize>(&dedup).await.unwrap(), 2);
+            }
+            gate.releases.add_permits(1);
+            tokio::time::timeout(Duration::from_secs(3), join)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(gate.current.load(Ordering::SeqCst), 0);
+            assert_eq!(gate.peak.load(Ordering::SeqCst), 1);
+            assert_eq!(conn.llen::<_, usize>(&failed).await.unwrap(), 0);
+            assert_eq!(conn.hlen::<_, usize>(&data).await.unwrap(), 2);
+            cleanup(&mut conn, &format!("{prefix}:{name}")).await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn immediate_cancellation_releases_only_active_ids_and_applies_failed_retention() {
+    for mode in [IdempotencyMode::Active, IdempotencyMode::Permanent] {
+        let name = format!("cancel-retention:{}", nanoid::nanoid!());
+        let opts = QueueOptions {
+            max_failed: 1,
+            idempotency_mode: mode.clone(),
+            ..Default::default()
+        };
+        let handler = || Handler {
+            counter: name.clone(),
+        };
+        let single = Queue::new(&redis_url(), &name, Some(opts.clone()), handler())
+            .await
+            .unwrap();
+        let multi = MultilaneQueue::new(&redis_url(), &name, Some(opts), handler())
+            .await
+            .unwrap();
+        for id in ["discard", "keep"] {
+            single.push(JobOptions::new(1).with_id(id)).await.unwrap();
+            multi
+                .push_to_lane("one", JobOptions::new(1).with_id(id))
+                .await
+                .unwrap();
+            assert!(matches!(
+                single.cancel_job(id).await.unwrap(),
+                CancelResult::CancelledImmediately
+            ));
+            assert!(matches!(
+                multi.cancel_job(id).await.unwrap(),
+                CancelResult::CancelledImmediately
+            ));
+        }
+        assert!(single.get_job("discard").await.unwrap().is_none());
+        assert!(multi.get_job("discard").await.unwrap().is_none());
+        assert_eq!(single.count(JobStatus::Failed).await.unwrap(), 1);
+        assert_eq!(multi.count(JobStatus::Failed, None).await.unwrap(), 1);
+        single
+            .push(JobOptions::new(2).with_id("keep"))
+            .await
+            .unwrap();
+        multi
+            .push_to_lane("two", JobOptions::new(2).with_id("keep"))
+            .await
+            .unwrap();
+        let expected = if mode == IdempotencyMode::Active {
+            2
+        } else {
+            1
+        };
+        assert_eq!(
+            single.get_job("keep").await.unwrap().unwrap().data,
+            expected
+        );
+        assert_eq!(multi.get_job("keep").await.unwrap().unwrap().data, expected);
+        cleanup(&mut single.redis.clone(), &format!("twmq:{name}")).await;
+        cleanup(&mut multi.redis.clone(), &format!("twmq_multilane:{name}")).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn cancellation_hook_uses_its_own_snapshot_even_after_reuse() {
+    let name = format!("hook-snapshot:{}", nanoid::nanoid!());
+    let gate = Gate::new();
+    let single = Arc::new(
+        Queue::new(
+            &redis_url(),
+            &name,
+            Some(QueueOptions {
+                max_failed: 0,
+                idempotency_mode: IdempotencyMode::Active,
+                ..Default::default()
+            }),
+            GatedErrors(gate.clone()),
+        )
+        .await
+        .unwrap(),
+    );
+    let mut redis = single.redis.clone();
+    single
+        .push(JobOptions::new(42).with_id("id"))
+        .await
+        .unwrap();
+    let _: () = redis
+        .sadd(single.pending_cancellation_set_name(), "id")
+        .await
+        .unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let batch = single.acquire_batch(1, now).await.unwrap();
+    single.push(JobOptions::new(7).with_id("id")).await.unwrap();
+    gate.releases.add_permits(1);
+    assert!(batch.finish().await.is_empty());
+    assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+    assert_eq!(single.get_job("id").await.unwrap().unwrap().data, 7);
+    assert_eq!(single.count(JobStatus::Pending).await.unwrap(), 1);
+    cleanup(&mut redis, &format!("twmq:{name}")).await;
+}

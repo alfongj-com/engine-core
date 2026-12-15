@@ -225,6 +225,14 @@ the Rust push methods still echoes the submission. Use `get_job` to read
 the payload that won. This internal queue policy is distinct from the
 client-facing durable intent check.
 
+Pending and delayed cancellations release active-only deduplication in
+the same script that captures the original job for its failure hook.
+Permanent IDs follow normal failed-history retention. An earlier hook
+never reloads a replacement payload. A sweep consumes one worker slot
+per cancellation. With no free slot it can reap expired leases and promote
+due work, and leaves pending cancellations for a later borrow. Hooks are
+best effort if the process or the Redis reply is lost after cancellation.
+
 A cancelled borrow can still finish before the next poll. There are three
 possible outcomes.
 
@@ -270,6 +278,11 @@ model checks the two queue projections separately and abstracts the payload.
 ## Shutdown correspondence
 
 ### WorkerSlots
+
+Each item in a reply is a normal lease, a malformed lease requiring an
+error hook or a swept cancellation. All three use the same slot and drain
+rules. The loan recovery invariant applies to actual leases. A cancellation
+has already transitioned to failed when its notification is scheduled.
 
 Both queue types use the same [scheduler](../twmq/src/worker.rs). One
 scheduler may have one outstanding batch request. The number of slots it
@@ -394,7 +407,8 @@ lease, and call budgets. This does not suppress invariant checking.
 | Config (`formal/tla/`) | Expected result |
 | --- | --- |
 | `QueueLease.cfg` | All twelve type and safety checks pass for one admission with concurrent callers. |
-| `QueueLease_reuse.cfg` | Pass; two admissions, one caller/session, cancellation and pruning. |
+| `QueueLease_reuse.cfg` | Two admissions, one caller, cancellation, active ID release and pruning. |
+| `QueueLease_sticky.cfg`, `QueueLease_sweep.cfg` | Both must violate `ActiveRelease` if cancellation leaves a stale deduplication entry. |
 | `QueueLease_combined.cfg` | Pass with reuse, cancellation, pruning, guarded resets and concurrent callers. |
 | `QueueLease_permanent.cfg` | Pass; dedup persists until pruning, then ID reuse is permitted. |
 | `QueueLease_retry_race.cfg` | Witness a direct retry invalidating a competing watch. |

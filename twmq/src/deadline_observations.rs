@@ -122,7 +122,8 @@ async fn projected_deadlines() {
                     }
                 }
                 let _: () = stage.query_async(&mut conn).await.unwrap();
-                // Zero slots isolate expiry, cancellation and promotion.
+                // Exactly enough slots for cancellations. No leases can be issued.
+                let cancel_slots = cases.len() / 2;
                 let _: redis::Value = crate::POP_BATCH_SCRIPT
                     .key(one.name())
                     .key(&keys.delayed_zset)
@@ -131,11 +132,13 @@ async fn projected_deadlines() {
                     .key(&keys.job_data_hash)
                     .key(&keys.pending_cancellation_set)
                     .key(&keys.failed_list)
+                    .key(&keys.dedupe_set)
                     .arg(&cutoff)
                     .arg("poll")
-                    .arg(0)
+                    .arg(cancel_slots)
                     .arg(60)
                     .arg("1")
+                    .arg(0)
                     .invoke_async(&mut conn)
                     .await
                     .unwrap();
@@ -144,12 +147,14 @@ async fn projected_deadlines() {
                     .key(lanes.job_data_hash_name())
                     .key(&lane_cancel)
                     .key(&lane_failed)
+                    .key(&lanes.keys.dedupe_set)
                     .arg(lanes.queue_id())
                     .arg(reader.as_secs())
-                    .arg(0)
+                    .arg(cancel_slots)
                     .arg(60)
                     .arg("poll")
                     .arg(&cutoff)
+                    .arg(0)
                     .invoke_async(&mut conn)
                     .await
                     .unwrap();

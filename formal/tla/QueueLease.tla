@@ -97,11 +97,11 @@ Expire(t) ==
    reap -> pending cancellation -> due delay -> optional borrow. No action
    can interleave inside this macrostep. Optional borrow abstracts the batch
    being filled by another ID; due=FALSE abstracts a future delayed score. *)
-Poll(borrow, due) ==
+Poll(borrow, due, slot) ==
     LET expired == active /\ LeaseKey(activeToken) \notin leaseLive
         a == active /\ ~expired
         p == pending \/ expired
-        settle == cancel /\ ~a
+        settle == cancel /\ ~a /\ slot
         runnable == p \/ delayed
         kill == /\ settle
                 /\ IF FaultHistoricalSuccess THEN successes = {}
@@ -109,7 +109,7 @@ Poll(borrow, due) ==
                    ELSE runnable
         p2 == (p /\ ~kill) \/ (delayed /\ due /\ ~kill)
         d2 == delayed /\ ~due /\ ~kill
-        take == borrow /\ p2 /\ data
+        take == slot /\ borrow /\ p2 /\ data
         t == Cardinality(issued) + 1
     IN /\ (~take \/ (t \in Tokens))
        /\ (expired \/ settle \/ (delayed /\ due) \/ take)
@@ -127,19 +127,21 @@ Poll(borrow, due) ==
        /\ lateCancel' = (lateCancel \/ (kill /\ ~runnable))
        /\ dirty' = IF take THEN [s \in Sessions |-> dirty[s] \/ LeaseKey(t) \in watched[s]]
                     ELSE dirty
-       /\ UNCHANGED <<generation, data, meta, dedup, successes, starts,
+       /\ dedup' = (dedup /\ ~(kill /\ ActiveIdempotency /\ AdmissionFault # "sweep"))
+       /\ UNCHANGED <<generation, data, meta, successes, starts,
                       pc, callToken, callKind, connection, owners, watched,
                       commits, falseCommit>>
 
-(* cancel_job Lua: active cancellation is deferred; immediate pending/delayed
-   cancellation keeps dedup even in Active mode, as the implementation does. *)
+(* Active leases defer cancellation. A ready cancellation atomically
+   snapshots its generation and releases only active-mode deduplication. *)
 Cancel ==
     /\ EnableCancel /\ Live
     /\ pending' = FALSE /\ delayed' = FALSE
     /\ failures' = IF pending \/ delayed THEN failures \cup {generation} ELSE failures
-    /\ cancelOwner' = IF active THEN generation ELSE cancelOwner
+    /\ cancelOwner' = IF active THEN generation ELSE 0
+    /\ dedup' = (dedup /\ ~(~active /\ ActiveIdempotency /\ AdmissionFault # "sticky"))
     /\ UNCHANGED <<generation, issued, tokenGeneration, leaseLive, activeToken,
-                   active, data, meta, dedup, successes, starts, pc, callToken,
+                   active, data, meta, successes, starts, pc, callToken,
                    callKind, connection, owners, watched, dirty, commits,
                    falseCommit, cancelReborrow, lateCancel>>
 
@@ -289,7 +291,7 @@ Prune(g) ==
 
 Next == \/ \E delay \in BOOLEAN : Push(delay)
         \/ \E t \in Tokens : Expire(t)
-        \/ \E b,d \in BOOLEAN : Poll(b,d)
+        \/ \E b,d,slot \in BOOLEAN : Poll(b,d,slot)
         \/ Cancel \/ ResetDedup
         \/ \E c \in Callers, t \in Tokens, k \in Kinds, s \in Sessions : Begin(c,t,k,s)
         \/ \E c \in Callers : Watch(c) \/ Read(c) \/ ExecAbort(c) \/ ExecCommit(c) \/ DropConnection(c)
@@ -324,6 +326,7 @@ ExclusiveLiveIndex == Cardinality({x \in {"p","d","a"} :
 CancellationNoReborrow == ~cancelReborrow
 CancellationScoped == cancel => cancelOwner = generation /\ data /\ meta
 CancellationOnce == ~lateCancel
+ActiveRelease == ActiveIdempotency /\ ~Live => ~dedup
 
 (* The witness disables pruning and active-only dedup. A second generation
    after failure therefore requires a deliberate administrative release. *)

@@ -17,6 +17,34 @@ use crate::{
     shutdown::{QueueIdentifier, WorkerHandle},
 };
 
+/// Successful leases and exceptional hooks share the same slot budget.
+/// Only exceptional paths allocate a boxed task.
+pub(super) struct Batch<T> {
+    pub jobs: Vec<T>,
+    hooks: Vec<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
+
+impl<T> Batch<T> {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            jobs: Vec::with_capacity(capacity),
+            hooks: Vec::new(),
+        }
+    }
+
+    pub fn hook(&mut self, task: impl Future<Output = ()> + Send + 'static) {
+        self.hooks.push(Box::pin(task));
+    }
+
+    // Manual borrowers have no supervisor. Finish their hooks inline.
+    pub async fn finish(self) -> Vec<T> {
+        for task in self.hooks {
+            task.await;
+        }
+        self.jobs
+    }
+}
+
 pub(super) async fn execute<H, F>(
     kind: QueueType,
     dispatch: Timer,
@@ -58,7 +86,7 @@ pub(super) fn start<Q, T, Pop, Task>(
 where
     Q: QueueIdentifier + Send + Sync + 'static,
     T: Send + 'static,
-    Pop: Future<Output = redis::RedisResult<Vec<T>>> + Send,
+    Pop: Future<Output = redis::RedisResult<Batch<T>>> + Send,
     Task: Future<Output = ()> + Send + 'static,
 {
     let (shutdown_tx, mut stop) = oneshot::channel();
@@ -98,18 +126,22 @@ where
             };
             match response {
                 Ok(batch) => {
-                    if batch.len() > available {
+                    let returned = batch.jobs.len() + batch.hooks.len();
+                    if returned > available {
                         // Reject an inconsistent reply without starting
                         // unaccounted work or consuming the returned leases.
                         tracing::error!(
                             queue = name,
                             available,
-                            returned = batch.len(),
+                            returned,
                             "Queue returned too many jobs"
                         );
                         continue;
                     }
-                    for item in batch {
+                    for hook in batch.hooks {
+                        active.spawn(hook);
+                    }
+                    for item in batch.jobs {
                         let timer = Timer::start(kind, Phase::DispatchWait);
                         active.spawn(handle(worker.clone(), item, timer));
                     }

@@ -198,9 +198,8 @@ pub struct Job<T: Clone> {
     pub finished_at: Option<u64>,
 }
 
-// Redis returns jobs, cancellation IDs and expired IDs. Multilane rows also
-// carry a lane identifier in each of those three lists.
-pub(super) type PopReply<Row, Id> = (Vec<Row>, Vec<Id>, Vec<Id>);
+// Cancellation snapshots outlive the ID's next use. Expiries are diagnostic.
+pub(super) type PopReply<Row, Id> = (Vec<Row>, Vec<crate::cancellation::Row>, Vec<Id>);
 
 impl<T: Clone + DeserializeOwned> Job<T> {
     /// Diagnostic lookup. Keep the historical defaults for absent metadata.

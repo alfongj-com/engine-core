@@ -3790,5 +3790,17 @@
     "config": "PrivatePublication_done.cfg",
     "expected": "invariant:NoComplete",
     "kind": "witness"
+  },
+  {
+    "module": "QueueLease",
+    "config": "QueueLease_sticky.cfg",
+    "expected": "invariant:ActiveRelease",
+    "kind": "fault"
+  },
+  {
+    "module": "QueueLease",
+    "config": "QueueLease_sweep.cfg",
+    "expected": "invariant:ActiveRelease",
+    "kind": "fault"
   }
 ]
