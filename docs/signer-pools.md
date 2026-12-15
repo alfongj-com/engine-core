@@ -326,7 +326,9 @@ provider availability and journal health before requesting another check.
   Use 1–128 ASCII characters matching `[A-Za-z0-9][A-Za-z0-9._:-]*`.
   `noop` is reserved. A random UUID or opaque outbox ID works well.
 - After a timeout, lost response, HTTP 429 or 5xx, check the original ID.
-  Retry the identical request with bounded exponential backoff and jitter.
+  For transient failures, retry the identical request with bounded
+  exponential backoff and jitter. Investigate configuration errors and
+  unsupported features before resubmitting.
   Honor `Retry-After`. Engine adds a one-second minimum on local overload.
   Apply jitter **after** that wait. A 404 can race an in-flight admission.
   Reusing the same ID closes that race. An admission pending response can
@@ -342,7 +344,8 @@ provider availability and journal health before requesting another check.
 
 The [Node.js 22 example](../examples/submit-pool.mjs) uses built-in `fetch`.
 Run it on a trusted server. Keep the signing token and Engine origin under
-your control. Take a small page of independent, **already persisted** request
+your control. Disable Node environment proxies and use the default fetch
+dispatcher. Take a small page of independent, **already persisted** request
 bodies. Use the same EVM and Solana JSON shapes as above.
 
 ```js
@@ -356,9 +359,9 @@ const config = {
 }
 const replies = await submitPool(config, rowsFromYourOutbox)
 
-for (const { id, assignment, status } of replies) {
+for (const { id, assignment, status, type, diagnostic, skipped } of replies) {
   if (assignment) console.log(id, assignment.signerAddress)
-  else console.warn(id, status ?? "unknown")
+  else console.warn(id, skipped ? "unsent" : status ?? "unknown", type ?? diagnostic)
 }
 
 // On a later sweep, read one page of outstanding IDs.
@@ -380,8 +383,14 @@ chain and signer to the saved assignment before updating your records.
 Keep rows without an assignment for reconciliation, including when the
 process exits before recording replies. The example makes up to
 four identical attempts with jitter, a ten-second timeout per attempt and
-no redirects. A long `Retry-After` goes back to the caller. Respect it before
-replaying. Investigate conflicts and recovery halts first.
+no redirects. Both methods stop reading at 1 MiB of decoded data. A long
+`Retry-After` goes back to the caller. Respect it before replaying.
+
+Transport errors, unreadable acceptance replies and HTTP 408, 429, 502,
+503 and 504 can trigger a retry. Configuration errors and oversized
+responses require investigation. On `RECOVERY_REQUIRED` the batch stops new
+requests and retries. It still records in-flight replies. Only rows with
+`skipped: true` are known to have had no attempts in this invocation.
 
 ## 4. Size the pool
 

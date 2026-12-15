@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import http from "node:http"
 import { once } from "node:events"
+import { gzipSync } from "node:zlib"
 import { test } from "node:test"
 import { readPoolPage, submitPool } from "./submit-pool.mjs"
 
@@ -82,7 +83,7 @@ test("keeps uncertain rows separate and never follows a redirect with the signin
     calls.push(id)
     switch (id) {
       case "redirect": return res.writeHead(307, { Location: "/somewhere" }).end()
-      case "halt": return res.writeHead(503).end('{"error":{"details":{"type":"RECOVERY_REQUIRED"}}}')
+      case "config": return res.writeHead(500).end('{"error":{"details":{"type":"RPC_CONFIG_ERROR"}}}')
       case "busy": return res.writeHead(429, { "Retry-After": "600" }).end()
       case "edge": return res.writeHead(429, { "Retry-After": "10" }).end()
       case "conflict": return res.writeHead(400).end()
@@ -92,11 +93,12 @@ test("keeps uncertain rows separate and never follows a redirect with the signin
     }
     res.writeHead(202).end(JSON.stringify({ result }))
   })
-  const ids = ["ok", "redirect", "halt", "busy", "conflict", "transactionId", "chainId", "pool", "signerAddress", "retry", "edge"]
+  const ids = ["ok", "redirect", "config", "busy", "conflict", "transactionId", "chainId", "pool", "signerAddress", "retry", "edge"]
   const answers = await submitPool(config, ids.map(id => row(id)))
   assert.equal(answers[0].assignment.transactionId, "ok")
   assert.ok(answers.slice(1).every(x => x.assignment === null))
   assert.deepEqual(calls.sort(), [...ids, "retry", "retry", "retry"].sort())
+  assert.equal(answers[2].type, "RPC_CONFIG_ERROR")
   assert.equal(answers[3].retryAfter, "600")
   // The server interval alone reaches the local limit. Jitter would exceed it.
   assert.equal(answers.at(-1).retryAfter, "10")
@@ -181,9 +183,13 @@ test("stops immediately on a recovery halt from either the gate or a route", asy
       { details: { type: "RECOVERY_REQUIRED" } }
     res.writeHead(503).end(JSON.stringify({ error }))
   })
-  const outcomes = await submitPool(config, [row("gate"), row("route")])
-  assert.deepEqual(calls.sort(), ["gate", "route"])
-  assert.ok(outcomes.every(a => a.type === "RECOVERY_REQUIRED" && a.assignment === null))
+  for (const id of ["gate", "route"]) {
+    const outcomes = await submitPool({ ...config, concurrency: 1 }, [row(id), row("next")])
+    assert.ok(outcomes.every(a => a.type === "RECOVERY_REQUIRED" && a.assignment === null))
+    assert.equal(outcomes[0].skipped, undefined)
+    assert.equal(outcomes[1].skipped, true)
+  }
+  assert.deepEqual(calls, ["gate", "route"])
 })
 
 test("requires consistent repeated positions in one snapshot", async t => {
@@ -241,5 +247,89 @@ test("only reports settlement with evidence for the right family", async t => {
   for (const id of ["unknown", "unsigned", "incomplete", "mixed", "falseFailure", "early", "invalid", "noSlot",
     "wrongSender", "negativeDepth", "solDepth", "earlyDepth"]) {
     await assert.rejects(readPoolPage(config, [id]), /Inconsistent/)
+  }
+})
+
+test("a halt stops pending retries and new sends while preserving in-flight results", { timeout: 5000 }, async t => {
+  const calls = []
+  const started = Promise.withResolvers()
+  const config = await fixture(t, async (res, _, result) => {
+    calls.push(result.transactionId)
+    if (calls.length === 3) started.resolve()
+    await started.promise
+    switch (result.transactionId) {
+      case "retry": return res.writeHead(503, { "Retry-After": "8" }).end('{"error":"RECOVERY_BUSY"}')
+      case "halt": return res.writeHead(503).end('{"error":"RECOVERY_REQUIRED"}')
+      case "ok":
+        await new Promise(resolve => setTimeout(resolve, 50))
+        return res.writeHead(202).end(JSON.stringify({ result }))
+      default: assert.fail("sent after halt")
+    }
+  })
+  const rows = ["retry", "halt", "ok", "later", "last"].map(id => row(id))
+  const results = await submitPool({ ...config, concurrency: 3 }, rows)
+  assert.deepEqual(calls.sort(), ["halt", "ok", "retry"])
+  assert.deepEqual(results.map(r => r.id), rows.map(r => r.idempotencyKey))
+  assert.equal(results[0].type, "RECOVERY_BUSY")
+  assert.equal(results[0].skipped, undefined)
+  assert.equal(results[2].assignment.transactionId, "ok")
+  assert.ok(results.slice(3).every(r => r.skipped && r.type === "RECOVERY_REQUIRED"))
+})
+
+test("surfaces machine errors and limits retries to transient responses", async t => {
+  const calls = []
+  const config = await fixture(t, (res, _, { transactionId: id }) => {
+    calls.push(id)
+    if (id === "network") return res.destroy()
+    if (id === "config") return res.writeHead(503).end('{"error":"RPC_CONFIG_ERROR"}')
+    if (id === "pending") return res.writeHead(503, { "Retry-After": "60" }).end('{"error":"RECOVERY_PENDING"}')
+    res.writeHead(Number(id)).end('{"error":"server text with test-token"}')
+  })
+  const ids = ["500", "501", "network", "pending", "config"]
+  const result = await submitPool(config, ids.map(id => row(id)))
+  assert.deepEqual(calls.sort(), [...ids, "network", "network", "network"].sort())
+  assert.ok(["UND_ERR_SOCKET", "ECONNRESET", "TypeError"].includes(result[2].diagnostic))
+  assert.equal(result[3].type, "RECOVERY_PENDING")
+  assert.equal(result[4].type, "RPC_CONFIG_ERROR")
+  assert.ok(!JSON.stringify(result).includes("test-token"))
+})
+
+test("caps announced, chunked and decompressed response bytes on both paths", async t => {
+  let calls = 0
+  const config = await fixture(t, (res, bytes, result) => {
+    calls++
+    const id = result?.transactionId ?? JSON.parse(bytes).transactionIds[0]
+    const body = JSON.stringify({ result: result ?? [null], padding: "x".repeat(1024 * 1024) })
+    res.statusCode = result ? 202 : 200
+    if (id === "chunked") {
+      res.write(body.slice(0, 4096))
+      res.end(body.slice(4096))
+    } else if (id === "gzip") {
+      res.setHeader("Content-Encoding", "gzip")
+      res.end(gzipSync(body))
+    } else {
+      res.setHeader("Content-Length", Buffer.byteLength(body))
+      res.end(body)
+    }
+  })
+  const ids = ["announced", "chunked", "gzip"]
+  for (const id of ids) await assert.rejects(readPoolPage(config, [id]), /exceeds 1 MiB/)
+  const results = await submitPool(config, ids.map(id => row(id)))
+  assert.ok(results.every(r => r.assignment === null && r.diagnostic === "RESPONSE_TOO_LARGE"))
+  assert.equal(calls, 6)
+})
+
+test("refuses Node environment proxy mode before sending the token", async t => {
+  const config = await fixture(t, () => assert.fail("sent via proxy"))
+  for (const [key, value] of [["NODE_USE_ENV_PROXY", "1"], ["NODE_OPTIONS", "--use-env-proxy"]]) {
+    const old = process.env[key]
+    try {
+      process.env[key] = value
+      await assert.rejects(submitPool(config, [row("one")]), /proxies/)
+      await assert.rejects(readPoolPage(config, ["one"]), /proxies/)
+    } finally {
+      if (old === undefined) delete process.env[key]
+      else process.env[key] = old
+    }
   }
 })

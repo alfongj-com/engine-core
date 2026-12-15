@@ -35,7 +35,58 @@ function retryDelay(header) {
   return /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now()
 }
 
+const maxReplyBytes = 1024 * 1024
+
+class ResponseTooLarge extends Error {
+  constructor() { super("Engine response exceeds 1 MiB") }
+}
+
+async function readJson(response) {
+  if (Number(response.headers.get("content-length")) > maxReplyBytes) {
+    await response.body?.cancel()
+    throw new ResponseTooLarge()
+  }
+  // Fetch can decompress a response and the peer can omit Content-Length.
+  // Throwing from for-await cancels the stream, including chunked bodies.
+  let length = 0
+  const chunks = []
+  for await (const chunk of response.body ?? []) {
+    length += chunk.byteLength
+    if (length > maxReplyBytes) throw new ResponseTooLarge()
+    chunks.push(chunk)
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, length))
+  try {
+    return JSON.parse(text, (_, value) => {
+      if (typeof value === "number" && !Number.isSafeInteger(value)) throw new RangeError("Unsafe integer in response")
+      return value
+    })
+  } catch (error) {
+    if (error instanceof RangeError) throw error
+    throw new SyntaxError("Invalid Engine JSON response")
+  }
+}
+
+// Never include the URL, token, raw body, exception message or stack.
+function diagnostic(error) {
+  if (error instanceof ResponseTooLarge) return "RESPONSE_TOO_LARGE"
+  const code = error?.cause?.code
+  if (["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EAI_AGAIN", "ENOTFOUND", "EHOSTUNREACH",
+       "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "UND_ERR_HEADERS_TIMEOUT",
+       "UND_ERR_BODY_TIMEOUT", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID",
+       "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "SELF_SIGNED_CERT_IN_CHAIN",
+       "DEPTH_ZERO_SELF_SIGNED_CERT"].includes(code)) return code
+  const name = error?.name
+  return ["TimeoutError", "AbortError", "TypeError", "RangeError", "SyntaxError"].includes(name)
+    ? name : "TRANSPORT_ERROR"
+}
+
 function connection(origin, token, pool) {
+  if (process.env.NODE_USE_ENV_PROXY === "1" ||
+      process.execArgv.some(arg => /^--use[-_]env[-_]proxy(?:=|$)/.test(arg)) ||
+      /--use[-_]env[-_]proxy/.test(process.env.NODE_OPTIONS ?? "")) {
+    throw new Error("Disable Node environment proxies before using a signing token")
+  }
   const url = new URL(origin)
   const local = ["127.0.0.1", "[::1]"].includes(url.hostname)
   if (url.href !== url.origin + "/" ||
@@ -103,10 +154,7 @@ export async function readPoolPage({ origin, token, pool }, transactionIds) {
     throw Object.assign(new Error(`Engine status page returned ${response.status}`),
       { status: response.status, retryAfter: response.headers.get("retry-after") })
   }
-  const { result } = JSON.parse(await response.text(), (_, value) => {
-    if (typeof value === "number" && !Number.isSafeInteger(value)) throw new RangeError("Unsafe integer in response")
-    return value
-  })
+  const { result } = await readJson(response)
   if (!Array.isArray(result) || result.length !== ids.length ||
       result.some((row, i) => !consistent(row, ids[i], pool) ||
         !isDeepStrictEqual(row, result[ids.indexOf(ids[i])]))) {
@@ -124,40 +172,53 @@ export async function submitPool({ origin, token, pool, concurrency = 16 }, requ
   const rows = Array.from(requests, prepare)
   if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Repeated outbox ID")
   const outcomes = new Array(rows.length)
+  const halt = new AbortController()
 
   async function submit({ id, body, family, network }) {
     for (let attempt = 0; ; attempt++) {
-      let response, payload
+      let response, payload, diagnosticCode
       try {
         response = await fetch(`${endpoint}/${family}`, {
           method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(10_000),
         })
-        payload = await response.json()
-      } catch {
+        payload = await readJson(response)
+      } catch (error) {
         // A lost response may hide a commit. Reuse the serialized body.
+        diagnosticCode = diagnostic(error)
       }
       const status = response?.status
       const result = payload?.result
-      if (status === 202 && result?.transactionId === id && result.pool === pool &&
+      const reason = typeof payload?.error === "string" ? payload.error : payload?.error?.details?.type
+      const type = typeof reason === "string" && /^[a-z][a-z0-9_]{0,95}$/i.test(reason) ? reason : undefined
+      if (type === "RECOVERY_REQUIRED") halt.abort()
+      if (status === 202 && payload?.error === undefined && result?.transactionId === id && result.pool === pool &&
           result.chainId === network && senderShape(result.signerAddress, family === "evm")) {
         return { id, assignment: result }
       }
-      const type = payload?.error === "RECOVERY_REQUIRED" ? payload.error : payload?.error?.details?.type
       const retryAfter = response?.headers.get("retry-after") ?? null
       // Keep callers spread out even when they see the same Retry-After.
       const delay = Math.max(0, retryDelay(retryAfter)) + (1 + Math.random()) * 100 * 2 ** attempt
-      const retry = !response || status === 408 || status === 429 || status >= 500 ||
-        (status === 202 && !payload)
-      if (!retry || type === "RECOVERY_REQUIRED" || attempt === 3 || !(delay <= 10_000)) {
-        return { id, assignment: null, status, type, retryAfter }
+      const failure = { id, assignment: null, status, type, retryAfter, diagnostic: diagnosticCode }
+      const retry = !response || [408, 429, 502, 503, 504].includes(status) || (status === 202 && !payload)
+      if (!retry || type === "RPC_CONFIG_ERROR" || diagnosticCode === "RESPONSE_TOO_LARGE" ||
+          halt.signal.aborted || attempt === 3 || !(delay <= 10_000)) return failure
+      try {
+        await sleep(delay, undefined, { signal: halt.signal })
+      } catch (error) {
+        if (!halt.signal.aborted) throw error
       }
-      await sleep(delay)
+      // Retain the actual failure for a row already sent. It may have committed.
+      if (halt.signal.aborted) return failure
     }
   }
 
   const queue = rows.entries()
   async function worker() {
-    for (const [i, row] of queue) outcomes[i] = await submit(row)
+    for (const [i, row] of queue) {
+      outcomes[i] = halt.signal.aborted
+        ? { id: row.id, assignment: null, type: "RECOVERY_REQUIRED", skipped: true }
+        : await submit(row)
+    }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, worker))
   return outcomes
