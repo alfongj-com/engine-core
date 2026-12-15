@@ -141,6 +141,42 @@ confirmation or a successful smoke check. Code 2 means no match or invalid
 arguments. A failed trial audit or exhausted trial limit returns 1.
 Check the console and available evidence before changing the offer.
 
+## What the tuner caught on one machine
+
+The window estimate is a starting point. On one Apple M4, the
+[benchmark build](benchmarks/README.md#builds-and-verification) ran
+the following search with two-second Anvil blocks, depth two and
+64 client slots. No extra RPC delay was configured.
+
+```sh
+just tune evm 10 --rates 20 40 80 120 --signers 1 2 5 --max-window 128
+```
+
+One sender passed the screens at 20 and 40 TPS. Two passed at 80.
+The remaining trials all offered 120 TPS.
+
+| Senders | Pending per sender | Screen | Repeat | Five-minute hold | Decision |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 2 | 128 | 113.3 | — | — | Below the 114 TPS floor |
+| 5 | 50 | 121.8 | 122.0 | 120.6 | Unsigned backlog grew from 60 to 83 with a fitted trend of 0.347/s |
+| 5 | 128 | 123.0 | 123.6 | 122.2 | Confirmed at 120 TPS with worst admission p99 of 75.5 ms |
+
+Each rate is **settlements/s during the last minute**. Earlier arrivals
+can settle in that minute, so a reading above 120 does not increase the
+recommended offer. All 160,800 transfers across ten trials eventually
+settled. The final settlement count alone would have hidden both misses.
+
+On the same machine, `just tune solana local --target-tps 200 --signers 1 2`
+kept **one payer**. With 100 workers, two polling configurations passed
+both short trials but fell to 186.3 and 175.1 settlements/s during the
+last minute of the hold. With 256 workers, one-second polling and 5 ms
+collection, the last minute reached 199.9/s. The unsigned queue started
+and ended that minute at 22. All 324,000 transfers settled across nine trials.
+
+[All 19 trials](benchmarks/tuning.csv) include missed offers, queue growth,
+per-signer counts and the runs behind each recommendation. Run the search
+on your own hardware before choosing a deployment size.
+
 ## Apply the result
 
 1. Review the recommended member count against your funding and permission

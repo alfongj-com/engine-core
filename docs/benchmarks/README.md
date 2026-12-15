@@ -48,6 +48,15 @@ For a quick test of your own machine, run `just benchmark` from the repository r
   `order` gives the chronological
   position in this comparison. `run` counts repetitions at one setting, size
   and offer. Rows include missed offers. All transfers use one recipient.
+- [tuning.csv](tuning.csv) records the [two tuner examples](../tuning.md#what-the-tuner-caught-on-one-machine)
+  from 15 December 2026 UTC. These separate runs use the same release
+  binary, 64 clients and one recipient. EVM simulates chain 10 with two-second
+  blocks, a 100 million gas limit and depth two. Solana uses local finalized
+  history. The four stage rates cover the last minute of load. Queue growth
+  and trend are in transfers/s. `passed` is the individual verdict.
+  `selected` identifies the screen, repeat and hold behind each recommendation.
+  The default EVM preparation and broadcast limits were both 32. The
+  [selector test](../../scripts/test_tune.py) replays the trial order and results.
 - [reading.csv](reading.csv) compares polling each ID separately with reading
   up to 32 at a time. Six [development experiments](#evm-latency-at-low-traffic)
   isolate wakeup, polling, receipt checks, status collection, EVM worker limits

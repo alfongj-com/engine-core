@@ -1,5 +1,6 @@
 """Check the tuner with loopback read probes and deterministic signed-trial stand-ins."""
 from contextlib import redirect_stderr, redirect_stdout
+import csv
 import io
 import json
 import os
@@ -366,3 +367,33 @@ class Campaign(unittest.TestCase):
         self.assertEqual(self.summary()['status'], 'aborted')
         self.assertFalse((self.out / 'recommendation.env').exists())
         self.assertNotIn('APP__QUEUE__', (self.out / 'report.html').read_text())
+
+
+class RecordedTuning(unittest.TestCase):
+    def test_replay_the_documented_searches(self):
+        path = Path(__file__).resolve().parents[1] / 'docs/benchmarks/tuning.csv'
+        with path.open() as f:
+            evidence = list(csv.DictReader(f))
+        campaigns = [evm('--rates', '20', '40', '80', '120', '--signers', '1', '2', '5', '--max-window', '128'),
+                     tune.arguments('--chain solana --chain-id local --target-tps 200 --signers 1 2'.split())]
+        self.assertEqual({r['chain'] for r in evidence}, {a.target for a in campaigns})
+        for args in campaigns:
+            rows = [r for r in evidence if r['chain'] == args.target]
+            order = iter(rows)
+
+            def replay(setting, rate, phase):
+                row = next(order)
+                self.assertEqual((int(row['offer_tps']), row['phase']), (rate, phase))
+                self.assertEqual(int(row['load_s']), args.hold_seconds if phase == 'hold' else args.seconds)
+                self.assertEqual(int(row['scheduled']), rate * int(row['load_s']))
+                self.assertEqual(sum(map(int, row['per_signer'].split())), int(row['settled']))
+                self.assertEqual(int(row['settled']), int(row['accepted']))
+                self.assertEqual(setting, Setting(int(row['signers']), window=int(row['window'] or 0),
+                                                 workers=int(row['workers']), concurrency=int(row['concurrency'] or 32),
+                                                 poll_seconds=int(row['poll_s'] or 1),
+                                                 status_batch_ms=int(row['status_batch_ms'] or 5)))
+                return dict(passed=row['passed'] == 'True', trial=row['trial'])
+
+            _, _, picked = tune.search(args.rates, settings(args), tune.chain_profile(args), replay)
+            self.assertIsNone(next(order, None))
+            self.assertEqual([p['trial'] for p in picked], [r['trial'] for r in rows if r['selected'] == 'True'])
