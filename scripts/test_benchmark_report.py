@@ -74,6 +74,25 @@ class BenchmarkReader(unittest.TestCase):
                 values = [f"{12_800 / report.med(trials, 'settled_s'):.1f}" for trials in batches[k].values()]
                 self.assertIn('| ' + ' | '.join(values) + ' |', text, (doc, k))
 
+    def test_paced_comparison_uses_final_minute_of_three_runs_at_one_offer(self):
+        rows = report.load('signers')
+        timed = [r for r in rows if r['mode'] == 'open_loop' and r['load_s'] == 120]
+        self.assertEqual(len(timed), 104)
+        self.assertEqual(sum(r['qualified'] for r in timed), 81)
+        rates = report.paced_results(rows)
+        text = (report.DATA.parent / 'performance.md').read_text(encoding='utf-8')
+        for k in report.OVERVIEW:
+            cells = []
+            for n in report.SIZES:
+                group = [r for r in timed if r['workload'] == k and r['members'] == n]
+                offer = rates[k][n]
+                chosen = [r for r in group if r['offered_tps'] == offer]
+                self.assertEqual(len(chosen), 3)
+                self.assertTrue(all(r['qualified'] for r in chosen))
+                self.assertTrue(any(r['offered_tps'] > offer and not r['qualified'] for r in group))
+                cells.append(f"{report.med(chosen, 'terminal_tps'):.1f} / {offer}")
+            self.assertIn('| ' + ' | '.join(cells) + ' |', text, k)
+
     def test_old_batch_medians_exclude_paced_traffic_and_use_final_settlement(self):
         document = report.report(self.data)
         first = document.split('</section>')[0]

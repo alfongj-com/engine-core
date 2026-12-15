@@ -450,7 +450,7 @@ Use the same nonce window when comparing EVM address counts.</p>
 {focus}</section>
 <section id="traffic"><div class="eyebrow">Paced traffic</div><h2>Which rates held under load?</h2>
 <p>These tests schedule a fixed number of requests each second. Late TPS counts final decisions per second during the last minute of traffic.
-A run can settle every request later and still miss the target.</p>
+Earlier work can finish in that minute, briefly pushing settlements above the offer. A run can settle every request later and still miss the target.</p>
 {traffic}
 <p class="note">In the earlier tests, eight EVM senders sustained 240/s for five minutes in all three runs.
 Four Solana payers at the tuned settings sustained 300/s for two minutes in all three runs.</p>
@@ -476,13 +476,14 @@ Tuned Solana uses 256 workers, five-second polling and 25 ms status collection.<
 cryptography and a trustworthy RPC remain assumptions. These measurements do not establish mainnet capacity.</p></section>'''
     raw = json.dumps(source, allow_nan=False, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
     css = (HERE / 'report.css').read_text(encoding='utf-8')
+    dates = '14–15 Dec 2026 UTC' if traffic else '14 Dec 2026 UTC'
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Engine Core | Local throughput by signer count</title><style>{css}</style></head><body>
 <header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
 <rect width="32" height="32" rx="8" fill="#112f3d"/><path d="M7 9h18M7 16h11M7 23h15" stroke="#9eead4" stroke-width="3" stroke-linecap="round"/></svg>
-Engine Core</div><span>Benchmark report <span class="date">14 Dec 2026</span></span></header>
+Engine Core</div><span>Benchmark report <span class="date">{dates}</span></span></header>
 <main>{body}</main><footer>Engine Core · Local measurements · Apple M4<br>
 Main <code>002440f</code> · Measured server <code>bd59900</code> · Tables in <code>docs/benchmarks/</code>
 <br>All charts and tables are stored in this file. No JavaScript or network access required.</footer>

@@ -8,7 +8,7 @@ disabled. The main results are also below.
 | --- | --- |
 | What improved over the previous server? | [Same endpoint and client on both builds](#single-signer-comparison) |
 | How many addresses should I use? | [1, 5, 10 and 256 signers](#throughput-by-signer-count) · [Earlier pool sizes](#same-work-different-numbers-of-addresses) |
-| Does the server keep up as traffic grows? | [Rising demand](#increasing-demand-with-the-pool) · [Higher rates](#how-much-load-did-the-same-setup-handle-repeatedly) |
+| Does the server keep up as traffic grows? | [Paced traffic by signer count](#what-rate-passed-three-times) · [Rising demand](#increasing-demand-with-the-pool) · [Earlier rate checks](#how-much-load-did-the-same-setup-handle-repeatedly) |
 | Can EVM and Solana share one server? | [Mixed tests and one-hour run](#both-chains-on-one-server) |
 | What happens when a process dies? | [Recovery checks](#recovery-under-load) · [Models and proofs](benchmarks/README.md#builds-and-verification) |
 | How do I reproduce the results? | [Settings, commands and pass criteria](benchmarks/README.md) · [Single-signer data](benchmarks/single.csv) · [Pool data](benchmarks/pools.csv) |
@@ -65,6 +65,42 @@ stayed between 347.7 and 351.9 TPS across all four payer counts.
 
 [Every trial](benchmarks/signers.csv) ·
 [Settings and commands](benchmarks/README.md#compare-one-signer-with-5-10-or-256)
+
+### What rate passed three times?
+
+Each cell gives **measured TPS / offered TPS**. The first number is the
+median settlement rate during the final minute of three two-minute runs.
+The second is the highest scheduled rate we tested that passed all three
+times. Settlements can briefly outpace arrivals as earlier transfers finish.
+Drain time contributes nothing to these rates.
+
+| Setup | 1 address | 5 | 10 | 256 |
+| --- | ---: | ---: | ---: | ---: |
+| EVM · default | 44.3 / 45 | 177.6 / 175 | 302.4 / 300 | 199.9 / 200 |
+| EVM · 1,024 per sender | 125.0 / 125 | 298.3 / 300 | 248.6 / 250 | 149.2 / 150 |
+| Solana · default | 175.0 / 175 | 200.1 / 200 | 200.0 / 200 | 199.8 / 200 |
+| Solana · tuned | 325.1 / 325 | 299.9 / 300 | 274.9 / 275 | 274.9 / 275 |
+
+**The fastest batch can give a poor estimate of a continuous rate.**
+One EVM sender with a window of 1,024 cleared the short batch at
+402.4 TPS. Offering it 300/s for two minutes grew the unsigned queue
+from 6,220 to 12,695 during the final minute. It settled all 36,000
+transfers eventually, with only 209.1 settlements/s in that last minute.
+
+We stopped testing each rate at its first miss. The next higher offer
+in every configuration missed at least once. For example, ten default
+EVM senders passed twice at 350/s. In the third trial, the unsigned queue
+grew from 145 to 239, so the highest three-pass offer was 300/s. A
+small difference between two reported offers can reflect the chosen
+increments, the client or the [queue and timing checks](benchmarks/README.md#when-a-rate-qualifies).
+Treat the table as tested operating points on this host.
+
+Of 104 two-minute trials, 81 qualified. The client scheduled 2,722,200
+arrivals. With ten wide-window EVM senders it skipped 18 late starts
+at 300/s and had no free slot for four more arrivals at 350/s.
+All **2,722,178 admitted transfers passed the settlement audit**.
+The observer checked 8,166,534 journal rows without a forbidden transition.
+The [CSV](benchmarks/signers.csv) retains every miss and the stage rates.
 
 ## Earlier comparisons
 

@@ -42,7 +42,8 @@ For a quick test of your own machine, run `just benchmark` from the repository r
   two alternatives. On Solana, `solbatch` and `solmany` compare batches
   with one and 16 recipients. `fixed` and `split` compare the same two
   arrangements under a constant offered rate.
-- [signers.csv](signers.csv) uses the same columns for the follow-up at
+- [signers.csv](signers.csv) uses the same columns for the 14–15 December
+  2026 UTC follow-up at
   one, five, ten and 256 addresses per chain. `order` gives the chronological
   position in this comparison. `run` counts repetitions at one setting, size
   and offer. Rows include missed offers. All transfers use one recipient.
