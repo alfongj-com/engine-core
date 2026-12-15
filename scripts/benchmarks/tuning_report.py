@@ -113,7 +113,7 @@ bounded backlogs and complete observations. Draining after the load ends cannot 
     css = Path(__file__).with_name('report.css').read_text(encoding='utf-8')
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Engine Core | Tuning {network}</title><style>{css}
 h1{{text-wrap:balance}}
 .lead+.card{{margin-top:18px}}

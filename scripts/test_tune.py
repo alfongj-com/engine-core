@@ -33,7 +33,8 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(Invalid):
             network('solana', 'testnet')
         self.assertEqual(tune.chain_profile(sol())['execution_chain'], 'solana:local')
-        for parser, flags in [(sol, '--windows 1'), (sol, '--concurrency 8'), (evm, '--workers 2'),
+        for parser, flags in [(sol, '--windows 1'), (sol, '--concurrency 8'), (evm, '--workers 0'),
+                              (evm, '--workers 1001'), (evm, '--solana-recipients 2'),
                               (evm, '--probe-rpc --rpc-delay-ms 0'), (evm, '--block-seconds nan'),
                               (evm, '--target-tps 0'), (sol, '--rates 10 5'), (evm, '--signers 1 1'),
                               (sol, '--signers 257'), (sol, '--smoke --target-tps 10'),
@@ -90,6 +91,17 @@ class Profiles(unittest.TestCase):
         limited = tune.arguments('--chain evm --chain-id 1628 --windows 5 25 80'.split())
         self.assertEqual({s.window for s in settings(limited)}, {5, 20})
         self.assertEqual(len(settings(sol())), 16)
+
+    def test_evm_grid_defaults_cover_signers_and_explicit_workers_are_searchable(self):
+        args = evm('--plan', '--signers', '1', '128', '256', '--windows', '50')
+        self.assertEqual([s.workers for s in settings(args)], [100, 128, 256])
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(tune.run(args), 0)
+        self.assertIn('256 signers, window 50, concurrency 32, 256 workers', output.getvalue())
+        grid = settings(evm('--signers', '1', '256', '--windows', '50', '128', '--workers', '64', '256'))
+        self.assertEqual([(s.members, s.window, s.workers) for s in grid],
+                         [(n, w, k) for n in (1, 256) for w in (50, 128) for k in (64, 256)])
+        self.assertEqual(grid[-1].environment()['APP__QUEUE__EOA_EXECUTOR_WORKERS'], '256')
 
     def test_a_short_id_prefix_does_not_exclude_higher_rates_for_large_pools(self):
         for parser in (evm, sol):
@@ -306,6 +318,17 @@ class Campaign(unittest.TestCase):
         self.assertTrue(all('secret' not in f.read_text() for f in self.out.iterdir()))
         with self.assertRaisesRegex(Invalid, 'new directory'):
             self.execute(evm('--target-tps', '5'))
+
+    def test_recommendation_records_the_evm_worker_count_that_passed(self):
+        args = evm('--signers', '256', '--target-tps', '100', '--workers', '100', '256')
+        self.script = [outcome('evm', 256, 100, 120, drops=1)]
+        self.assertEqual(self.execute(args), 0)
+        data = self.summary()
+        self.assertEqual([t['setting']['workers'] for t in data['trials']], [100, 256, 256, 256])
+        self.assertIn('APP__QUEUE__EOA_EXECUTOR_WORKERS=256', tune.env_text(data))
+        html = (self.out / 'report.html').read_text()
+        self.assertIn('256 workers', html)
+        self.assertIn("form-action 'none'", html)
 
     def test_fallback_repeats_a_fresh_solana_profile_at_the_requested_rate(self):
         self.script = [None, outcome('solana', drops=1)]

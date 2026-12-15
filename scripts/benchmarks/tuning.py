@@ -97,7 +97,8 @@ class Setting:
     def label(self):
         plural = '' if self.members == 1 else 's'
         if self.window:
-            return f'{self.members} signer{plural}, window {self.window}, concurrency {self.concurrency}'
+            return (f'{self.members} signer{plural}, window {self.window}, concurrency {self.concurrency}, '
+                    f'{self.workers} workers')
         return (f'{self.members} payer{plural}, {self.workers} workers, '
                 f'{self.poll_seconds}s poll, {self.status_batch_ms}ms collection')
 
@@ -124,8 +125,11 @@ def settings(args):
         if args.max_window is not None:
             ceiling = min(ceiling, args.max_window)
         windows = sorted({min(n, ceiling) for n in (args.windows or [50, 256, 1024])})
-        return [Setting(n, window=w, concurrency=c)
-                for n in args.signers for w in windows for c in args.concurrency]
+        # One worker can service one active (wallet, chain) pair at a time.
+        # Keep the small-pool default. Honor explicit underprovisioning for comparisons.
+        return [Setting(n, window=w, concurrency=c, workers=k)
+                for n in args.signers for w in windows for c in args.concurrency
+                for k in (args.workers or [max(100, n)])]
     return [Setting(n, workers=w, poll_seconds=p, status_batch_ms=b)
             for n in args.signers for w in args.workers for p, b in ((1, 5), (5, 25))]
 

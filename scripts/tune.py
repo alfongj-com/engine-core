@@ -36,6 +36,8 @@ def arguments(argv=None):
     load.add_argument('--target-tps', type=int, help='require this offer, no slower fallback')
     load.add_argument('--rates', nargs='+', type=int, help='ascending offers in TPS (1–2,000)')
     p.add_argument('--signers', type=int, nargs='+', default=[1, 2, 5, 10], help='pool sizes to try, 1–256')
+    p.add_argument('--workers', type=int, nargs='+',
+                   help='executor counts 1–1000. EVM defaults to max(100, signers), Solana to 100 256')
     p.add_argument('--clients', type=int, default=64, help='concurrent submissions, 1–256')
     p.add_argument('--seconds', type=int, default=120, help='seconds per screen and repeat, 90–900 (default 120)')
     p.add_argument('--hold-seconds', type=int, help='seconds for the last check (default at least 300)')
@@ -54,7 +56,6 @@ def arguments(argv=None):
     evm.add_argument('--gas-limit', type=int, help='override simulated block gas limit')
     evm.add_argument('--depth', type=int, help='local confirmation depth (default 2)')
     sol = p.add_argument_group('Solana')
-    sol.add_argument('--workers', type=int, nargs='+', help='executor worker counts, default 100 256')
     sol.add_argument('--solana-recipients', type=int, help='independent writable destinations, default 1')
     p.add_argument('--out', type=Path, help='new output directory (default a fresh temporary directory)')
     p.add_argument('--bin-dir', type=Path, help='use prebuilt binaries instead of building release')
@@ -68,13 +69,13 @@ def arguments(argv=None):
         if any(x is not None for x in (args.windows, args.max_window, args.concurrency,
                                        args.gas_limit, args.depth, args.block_seconds)):
             p.error('Use EVM windows and block settings only with --chain evm')
-    elif args.workers is not None or args.solana_recipients is not None:
-        p.error('Use --workers and --solana-recipients only with --chain solana')
+        args.workers = args.workers or [100, 256]
+    elif args.solana_recipients is not None:
+        p.error('Use --solana-recipients only with --chain solana')
     if args.smoke and any(x is not None for x in (args.rates, args.target_tps, args.max_p99_ms, args.max_rpc_rps)):
         p.error('--smoke audits a fixed batch and takes no throughput or latency budget')
     args.rates = ([args.target_tps] if args.target_tps is not None else
                   args.rates or [5, 10, 25, 50, 100, 150, 200, 250, 300, 350, 400])
-    args.workers = args.workers or [100, 256]
     args.concurrency = args.concurrency or [32]
     if args.hold_seconds is None:
         args.hold_seconds = max(300, args.seconds)

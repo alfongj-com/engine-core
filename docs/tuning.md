@@ -47,6 +47,7 @@ Use `--target-tps` to answer one capacity question quickly.
 | Limit funding | `--signers 1 2 4 8` | Try these pool sizes, in order. Default 1, 2, 5 and 10. Maximum 256 per chain. |
 | Respect an EVM sender queue | `--max-window 64` | Cap every candidate at the provider's pending transaction limit per sender. Supply the limit yourself. |
 | Explore EVM width | `--windows 16 50 128 --concurrency 8 32` | Pending nonces per sender, then parallel preparation and broadcast per worker. Defaults are 50, 256 and 1,024 pending with both concurrency limits at 32. |
+| Size EVM workers | `--workers 100 128 256` | Try each count for every signer and window setting. By default each trial has at least 100 workers and at least one per signer. Each active wallet and chain pair needs a worker for independent progress. |
 | Model a different EVM chain | `--block-seconds 2 --gas-limit 30000000 --depth 3` | Simulated block interval, block gas limit and confirmation depth. Manual values take precedence over calibration. |
 | Explore Solana width | `--workers 64 100 256 --solana-recipients 16` | Test executor counts with 1 s polling and 5 ms status collection, then 5 s and 25 ms. Defaults are 100 and 256 workers and one shared destination. |
 | Model the RPC connection | `--rpc-delay-ms 20` | Add 20 ms per Engine HTTP request through a local proxy. The independent audit uses a direct connection. |
