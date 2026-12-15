@@ -544,6 +544,14 @@ impl AtomicEoaExecutorStore {
         }
 
         let requested = failures.len();
+        let mut distinct = std::collections::HashSet::with_capacity(requested);
+        for (pending, _) in &failures {
+            if !distinct.insert(&pending.transaction_id) {
+                return Err(TransactionStoreError::TransactionConflict {
+                    transaction_id: pending.transaction_id.clone(),
+                });
+            }
+        }
         self.ensure_eoa_lock_owned().await?;
         let mut terminal_cleanup = Vec::new();
         if let Some(journal) = engine_core::recovery::global() {
@@ -647,33 +655,25 @@ impl AtomicEoaExecutorStore {
         }
 
         let mut pipeline = twmq::redis::pipe();
-        pipeline.atomic();
-
-        let pending_key = self.pending_transactions_zset_name();
         let now_str = crate::clock::current_timestamp_ms().to_string();
         let ttl_seconds = self.completed_transaction_ttl_seconds as i64;
 
-        // Remove all transaction IDs from pending state in a single ZREM operation
+        // Terminal entries need only scheduler removal, with no failure effects.
         let transaction_ids: Vec<&str> = failures
             .iter()
             .map(|(p, _)| p.transaction_id.as_str())
             .chain(terminal_cleanup)
             .collect();
-        pipeline.zrem(&pending_key, &transaction_ids);
 
         // Update transaction data with failure for each transaction
         for (pending_transaction, error) in &failures {
             let tx_data_key = self.transaction_data_key_name(&pending_transaction.transaction_id);
             let failure_reason = error.to_string();
 
-            pipeline.hset_multiple(
-                &tx_data_key,
-                &[
-                    ("completed_at", now_str.as_str()),
-                    ("failure_reason", failure_reason.as_str()),
-                    ("status", "failed"),
-                ],
-            );
+            pipeline
+                .hset(&tx_data_key, "completed_at", &now_str)
+                .hset(&tx_data_key, "failure_reason", &failure_reason)
+                .hset(&tx_data_key, "status", "failed");
 
             // Add TTL expiration
             pipeline.expire(&tx_data_key, ttl_seconds);
@@ -692,27 +692,20 @@ impl AtomicEoaExecutorStore {
                     address: pending_transaction.user_request.from,
                 };
                 let fail_envelope = event.transaction_failed_envelope(error.clone(), 1);
-                if let Err(e) = queue_webhook_envelopes(
+                queue_webhook_envelopes(
                     fail_envelope,
                     pending_transaction.user_request.webhook_options.clone(),
                     &mut tx_context,
                     webhook_queue.clone(),
-                ) {
-                    tracing::error!(
-                        transaction_id = %pending_transaction.transaction_id,
-                        error = ?e,
-                        "Failed to queue webhook for batch fail"
-                    );
-                }
+                )
+                .map_err(|error| TransactionStoreError::InternalError {
+                    message: error.to_string(),
+                })?;
             }
         }
 
-        self.execute_with_watch_and_retry(&CommitPendingCleanup {
-            keys: &self.keys,
-            transaction_ids,
-            pipeline,
-        })
-        .await?;
+        self.commit_pending_cleanup(&transaction_ids, &pipeline)
+            .await?;
 
         tracing::info!(
             published = report.published,
@@ -725,6 +718,47 @@ impl AtomicEoaExecutorStore {
         );
 
         Ok(report)
+    }
+
+    async fn commit_pending_cleanup(
+        &self,
+        members: &[&str],
+        effects: &Pipeline,
+    ) -> Result<(), TransactionStoreError> {
+        use twmq::hooks::{PendingRemoval, remove_pending};
+
+        let wait = OperationTimer::start(
+            ExecutorFamily::Eoa,
+            MetricChain::Evm(self.chain_id),
+            ExecutorOperation::RedisConnectionWait,
+        );
+        let mut connection = self.transaction_connection.lock().await;
+        wait.finish(OperationOutcome::Success);
+        measure_eoa(self.chain_id, ExecutorOperation::RedisCommit, async {
+            let outcome = remove_pending(
+                &mut connection,
+                (&self.eoa_lock_key_name(), self.worker_id()),
+                &self.pending_transactions_zset_name(),
+                &self.borrowed_transactions_hashmap_name(),
+                members,
+                effects,
+            )
+            .await
+            .map_err(|error| TransactionStoreError::RedisError {
+                message: error.to_string(),
+            })?;
+            match outcome {
+                PendingRemoval::Committed => Ok(()),
+                PendingRemoval::OwnerChanged => Err(self.eoa_lock_lost_error()),
+                PendingRemoval::Missing(transaction_id) => {
+                    Err(TransactionStoreError::TransactionNotInPendingQueue { transaction_id })
+                }
+                PendingRemoval::Reserved(transaction_id) => {
+                    Err(TransactionStoreError::TransactionConflict { transaction_id })
+                }
+            }
+        })
+        .await
     }
 
     pub async fn clean_submitted_transactions(
@@ -892,54 +926,6 @@ impl SafeRedisTransaction for ResetNoncesTransaction<'_> {
 
         // Delete the manual reset key
         pipeline.del(&manual_reset_key);
-    }
-}
-
-/// Failing a pending request must not overwrite a reservation created while RPC
-/// preparation was in flight. Membership and the owner token are checked together.
-struct CommitPendingCleanup<'a> {
-    keys: &'a EoaExecutorStoreKeys,
-    transaction_ids: Vec<&'a str>,
-    pipeline: Pipeline,
-}
-
-impl SafeRedisTransaction for CommitPendingCleanup<'_> {
-    type ValidationData = ();
-    type OperationResult = ();
-
-    fn name(&self) -> &str {
-        "publish pending failures and remove terminal scheduling"
-    }
-
-    fn watch_keys(&self) -> Vec<String> {
-        vec![self.keys.pending_transactions_zset_name()]
-    }
-
-    async fn validation(
-        &self,
-        conn: &mut MultiplexedConnection,
-        _store: &EoaExecutorStore,
-    ) -> Result<(), TransactionStoreError> {
-        let mut zmscore = twmq::redis::cmd("ZMSCORE");
-        zmscore.arg(self.keys.pending_transactions_zset_name());
-        for id in &self.transaction_ids {
-            zmscore.arg(*id);
-        }
-        let scores: Vec<Option<u64>> = zmscore.query_async(conn).await?;
-        for (id, score) in self.transaction_ids.iter().zip(scores) {
-            if score.is_none() {
-                return Err(TransactionStoreError::TransactionNotInPendingQueue {
-                    transaction_id: (*id).to_owned(),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn operation(&self, pipeline: &mut Pipeline, (): ()) {
-        for command in self.pipeline.cmd_iter() {
-            pipeline.add_command(command.clone());
-        }
     }
 }
 

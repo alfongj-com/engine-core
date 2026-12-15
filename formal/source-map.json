@@ -150,7 +150,7 @@
     },
     {
       "path": "executors/src/eoa/store/atomic.rs",
-      "sha256": "a75837331a4eee795bcf52292eaa7c2b9d63e976887d53562c405a8aca9010ae",
+      "sha256": "91ed83d9522c6caeaeb6964757539c1f7351b03bbfb20c4a3a55b06e97aaa513",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -158,7 +158,8 @@
         "EoaClaim",
         "EoaPoll",
         "NonceAllocator",
-        "Replacement"
+        "Replacement",
+        "PendingRemoval"
       ]
     },
     {
@@ -215,7 +216,7 @@
     },
     {
       "path": "executors/src/eoa/store/tests.rs",
-      "sha256": "70797092f11f458dcfc5e964e5d65215c3a0be90035d3dc37110dfc35ebd945d",
+      "sha256": "8f0dd9fec8404afee4900405db2c35b5ed939e19ec679ceb9d1daa915ba4fa58",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -223,7 +224,8 @@
         "NonceAllocator",
         "EoaWake",
         "EoaClaim",
-        "EoaHydration"
+        "EoaHydration",
+        "PendingRemoval"
       ]
     },
     {
@@ -803,10 +805,11 @@
     },
     {
       "path": "twmq/src/transaction.rs",
-      "sha256": "e3a5d7c86fda05d8a69454b735147b11f184b6d8dbc7a8d7bf0f047141440b4d",
+      "sha256": "0434b7251ed6f5bd2ff12accc5edc90aee9de58d7ce4bee2eae2f06ec0188df1",
       "models": [
         "QueueLease",
-        "HookCommit"
+        "HookCommit",
+        "PendingRemoval"
       ]
     },
     {
@@ -1470,10 +1473,11 @@
     },
     {
       "path": "twmq/src/hooks.rs",
-      "sha256": "c6e6f882796da01b1194cbd06c936b906d3c27a681fdf38c4ca0af74dcd4065e",
+      "sha256": "92140e780105142e11f5a607c70eb4b69c4632d49d0e5ac9b8f67c0d018d0732",
       "models": [
         "QueueLease",
-        "HookCommit"
+        "HookCommit",
+        "PendingRemoval"
       ]
     },
     {
@@ -1923,10 +1927,11 @@
     },
     {
       "path": "twmq/src/transaction.lua",
-      "sha256": "5b686f690efc463dcb7437f4311e91a2c5a1df0b67f011142f551e04c0c91a25",
+      "sha256": "af2a623a47308e3f014b5ff3028587713fe81e5a419883488777a81a49d0069f",
       "models": [
         "QueueLease",
-        "HookCommit"
+        "HookCommit",
+        "PendingRemoval"
       ]
     }
   ],

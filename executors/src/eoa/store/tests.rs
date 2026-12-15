@@ -396,6 +396,115 @@ async fn pending_failure_commits_status_removal_and_retention() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn pending_cleanup_rejects_any_borrow_or_bad_destination_before_removing_a_prefix() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut requests = [pending("first"), pending("second")];
+    requests[0]
+        .user_request
+        .webhook_options
+        .push(engine_core::execution_options::WebhookOptions {
+            url: "https://example.invalid/ignored".into(),
+            secret: None,
+            user_metadata: None,
+        });
+    let pending = owner.pending_transactions_zset_name();
+    let borrowed = owner.borrowed_transactions_hashmap_name();
+    let first = owner.transaction_data_key_name("first");
+    let second = owner.transaction_data_key_name("second");
+    let mut redis = fixture.shared.clone();
+    let _: () = redis
+        .zadd_multiple(&pending, &[(1, "first"), (2, "second")])
+        .await
+        .unwrap();
+    let _: () = redis.hset(&borrowed, "second", "signed").await.unwrap();
+    let queue = fixture.webhook_queue().await;
+    let run = || {
+        owner.fail_pending_transactions_batch(
+            requests
+                .iter()
+                .map(|r| (r, EoaExecutorWorkerError::UserCancelled))
+                .collect(),
+            queue.clone(),
+        )
+    };
+    assert!(matches!(
+        run().await,
+        Err(TransactionStoreError::TransactionConflict { .. })
+    ));
+    assert_eq!(redis.zcard::<_, usize>(&pending).await.unwrap(), 2);
+    assert!(!redis.exists::<_, bool>(&first).await.unwrap());
+
+    let _: () = redis.del(&borrowed).await.unwrap();
+    let _: () = redis.set(&second, "wrong type").await.unwrap();
+    assert!(run().await.is_err());
+    assert_eq!(redis.zcard::<_, usize>(&pending).await.unwrap(), 2);
+    assert!(!redis.exists::<_, bool>(&first).await.unwrap());
+    assert_eq!(redis.ttl::<_, i64>(&second).await.unwrap(), -1);
+
+    let _: () = redis.del(&second).await.unwrap();
+    let webhooks = queue.pending_list_name();
+    let _: () = redis.set(&webhooks, "wrong type").await.unwrap();
+    assert!(run().await.is_err());
+    assert_eq!(redis.zcard::<_, usize>(&pending).await.unwrap(), 2);
+    assert!(!redis.exists::<_, bool>(&first).await.unwrap());
+    let _: () = redis.del(&webhooks).await.unwrap();
+
+    let _: () = redis
+        .set(owner.eoa_lock_key_name(), "owner-b")
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner
+            .commit_pending_cleanup(&["first"], &twmq::redis::pipe())
+            .await,
+        Err(TransactionStoreError::LockLost { .. })
+    ));
+    let _: () = redis
+        .set(owner.eoa_lock_key_name(), "owner-a")
+        .await
+        .unwrap();
+    for members in [&["first", "first"], &["first", "absent"]] {
+        assert!(
+            owner
+                .commit_pending_cleanup(members, &twmq::redis::pipe())
+                .await
+                .is_err()
+        );
+    }
+    for ttl in [0, -1, i64::MAX] {
+        let mut pipeline = twmq::redis::pipe();
+        pipeline
+            .hset(&first, "status", "failed")
+            .expire(&first, ttl);
+        assert!(
+            owner
+                .commit_pending_cleanup(&["first"], &pipeline)
+                .await
+                .is_err()
+        );
+    }
+    assert!(!redis.exists::<_, bool>(&first).await.unwrap());
+    assert_eq!(redis.zcard::<_, usize>(&pending).await.unwrap(), 2);
+    let _: () = redis.zadd(&pending, "unrelated", 3).await.unwrap();
+    assert_eq!(run().await.unwrap().published, 2);
+    assert_eq!(redis.llen::<_, usize>(&webhooks).await.unwrap(), 1);
+    assert_eq!(
+        redis
+            .zrange::<_, Vec<String>>(&pending, 0, -1)
+            .await
+            .unwrap(),
+        ["unrelated"]
+    );
+    assert!(matches!(
+        run().await,
+        Err(TransactionStoreError::TransactionNotInPendingQueue { .. })
+    ));
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn command_errors_are_not_retried_as_watch_conflicts() {
     let fixture = Fixture::new().await;
     let owner = fixture.owner().await;

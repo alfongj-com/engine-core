@@ -76,6 +76,7 @@ fn append(call: &mut ScriptInvocation<'_>, op: &redis::Cmd) -> Result<(), TwmqEr
                 | b"SADD"
                 | b"SREM"
                 | b"DEL"
+                | b"EXPIRE"
                 | b"SET"
                 | b"INCR"
                 | b"INCRBY"
@@ -118,6 +119,50 @@ fn prepare(
         append(&mut call, command)?;
     }
     Ok(call)
+}
+
+/// Result of a conditional pending-set removal and its queued effects.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PendingRemoval {
+    Committed,
+    OwnerChanged,
+    Missing(String),
+    Reserved(String),
+}
+
+/// Remove only these pending members and publish the prepared effects in one
+/// Redis turn. The owner token must still match and no member may already have
+/// an active reservation. Unrelated arrivals do not invalidate the operation.
+pub async fn remove_pending(
+    connection: &mut redis::aio::MultiplexedConnection,
+    owner: (&str, &str),
+    pending: &str,
+    reserved: &str,
+    members: &[&str],
+    effects: &Pipeline,
+) -> Result<PendingRemoval, TwmqError> {
+    if members.is_empty() {
+        return Err(invalid());
+    }
+    let mut call = COMMIT.prepare_invoke();
+    call.key(owner.0)
+        .key(pending)
+        .key(reserved)
+        .arg("pending")
+        .arg(owner.1)
+        .arg(members.len())
+        .arg(members);
+    for command in effects.cmd_iter() {
+        append(&mut call, command)?;
+    }
+    let (status, id): (String, String) = call.invoke_async(connection).await?;
+    match status.as_str() {
+        "ok" => Ok(PendingRemoval::Committed),
+        "owner" => Ok(PendingRemoval::OwnerChanged),
+        "missing" => Ok(PendingRemoval::Missing(id)),
+        "reserved" => Ok(PendingRemoval::Reserved(id)),
+        _ => Err(invalid()),
+    }
 }
 
 impl Lease<'_> {

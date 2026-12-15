@@ -142,7 +142,9 @@ followed by repair and two retries.
 
 Hook authors should use `queue_job` for admission. The raw hook API
 accepts single-key `HSET`, `HDEL`, `LPUSH`, `RPUSH`, `LTRIM`, `SREM`,
-`SADD`, `SET` and `DEL` with one field, member or value where applicable.
+`SADD`, `SET`, `DEL` and `EXPIRE` with one field, member or value where
+applicable. Expiry requires a positive integer in seconds in Lua's exact
+range.
 `INCR`, `INCRBY` and `HINCRBY` require one counter operation per key and
 exact Lua integers. Only the fixed queue, admission and lock scripts
 are recognized. Unsupported commands are refused before writing.

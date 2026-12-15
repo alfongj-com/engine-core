@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+pub use crate::transaction::{PendingRemoval, remove_pending};
+
 use crate::{DurableExecution, enqueue::Prepared, error::TwmqError, job::PushableJob};
 
 // A minimal transaction context that hooks can use

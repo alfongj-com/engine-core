@@ -3844,5 +3844,59 @@
     "config": "HookCommit_recover.cfg",
     "expected": "invariant:NeverRetried",
     "kind": "witness"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval_owner.cfg",
+    "expected": "invariant:Fenced",
+    "kind": "fault"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval_missing.cfg",
+    "expected": "invariant:Fenced",
+    "kind": "fault"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval_borrowed.cfg",
+    "expected": "invariant:Fenced",
+    "kind": "fault"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval_partial.cfg",
+    "expected": "invariant:AllOrNothing",
+    "kind": "fault"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval_clear.cfg",
+    "expected": "invariant:RetainArrivals",
+    "kind": "fault"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval_watch.cfg",
+    "expected": "invariant:ReadyProgress",
+    "kind": "fault"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval_duplicate.cfg",
+    "expected": "invariant:AtMostOnce",
+    "kind": "fault"
+  },
+  {
+    "module": "PendingRemoval",
+    "config": "PendingRemoval_retry.cfg",
+    "expected": "invariant:NoCommitAfterArrival",
+    "kind": "witness"
   }
 ]

@@ -17,6 +17,23 @@ never later execute, preparation-rejected
 intents never gain an attempt, prior attempts are never reported failed, and
 failure reports carry the original payload's authoritative witness.
 
+## Redis cleanup under load
+
+After the journal check, [PendingRemoval](tla/PendingRemoval.tla) explores
+two invocations with the same targets. One member has a failure to report.
+The other has already reached a terminal state and needs only removal.
+The model varies ownership, a missing target, an existing reservation,
+an invalid destination and an unrelated arrival before the Redis turn.
+Controls detect stale or partial effects, dropped arrivals, a duplicate
+hook and the old dependency on a quiet pending set. A witness reaches
+one publication after an arrival and an ambiguous retry.
+
+[The Redis test](../executors/src/eoa/store/tests.rs) checks those guards
+including a wrong-type webhook list, invalid expiry and a fresh lease.
+The progress check applies to one executed script with valid inputs. It
+assumes adequate Redis memory and permissions and makes no delivery
+guarantee for external webhooks.
+
 ## Configurations
 
 - Positive cases explore offline reconstruction, same-ID intake retry and a

@@ -13,6 +13,22 @@ if ARGV[1] == '1' then
         return redis.error_reply('missing queue completion owner')
     end
     k, a = 5, 5
+elseif ARGV[1] == 'pending' then
+    if redis.call('GET', KEYS[1]) ~= ARGV[2] then return {'owner',''} end
+    k, a = 4, 4 + tonumber(ARGV[3])
+    local seen = {}
+    for i=4,a-1 do
+        local id = ARGV[i]
+        if seen[id] then error('duplicate pending member') end
+        seen[id] = true
+        if not redis.call('ZSCORE', KEYS[2], id) then return {'missing',id} end
+        if redis.call('HEXISTS', KEYS[3], id) == 1 then return {'reserved',id} end
+    end
+    for i=k,#KEYS do
+        if KEYS[i] == KEYS[1] or KEYS[i] == KEYS[2] or KEYS[i] == KEYS[3] then
+            error('effect overlaps pending guard')
+        end
+    end
 end
 
 local types, counters, changed = {}, {}, {}
@@ -39,7 +55,7 @@ end
 local raw = {
     HSET={'hash',2}, HDEL={'hash',1}, LPUSH={'list',1}, RPUSH={'list',1},
     LTRIM={'list',2}, SADD={'set',1}, SREM={'set',1}, DEL={'*',0}, SET={'string',1},
-    INCR={'string',0}, INCRBY={'string',1}, HINCRBY={'hash',2}
+    EXPIRE={'*',1}, INCR={'string',0}, INCRBY={'string',1}, HINCRBY={'hash',2}
 }
 local fixed = {
     push={'set','zset','list','hash','hash','set'},
@@ -53,6 +69,10 @@ local function validate(name, keys, args)
         changed[key] = true
         local prior = types[key]
         expect(key,op[1])
+        if name == 'EXPIRE' then
+            integer(args[1])
+            if tonumber(args[1]) <= 0 then error('nonpositive retention') end
+        end
         if name == 'LTRIM' then integer(args[1]); integer(args[2]) end
         if name == 'INCR' or name == 'INCRBY' or name == 'HINCRBY' then
             if prior then error('overlapping queue counter') end
@@ -98,6 +118,10 @@ while a <= #ARGV do
     operations[#operations+1] = {name, keys, args}
 end
 
+if ARGV[1] == 'pending' then
+    -- Avoid unpack's stack limit for large batches.
+    for i=4,3+tonumber(ARGV[3]) do redis.call('ZREM', KEYS[2], ARGV[i]) end
+end
 for _,op in ipairs(operations) do
     local name, keys, args = unpack(op)
     if raw[name] then
@@ -107,4 +131,5 @@ for _,op in ipairs(operations) do
         if type(result) == 'table' and result.err then return result end
     end
 end
+if ARGV[1] == 'pending' then return {'ok',''} end
 return 1
