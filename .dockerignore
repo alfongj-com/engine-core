@@ -10,6 +10,7 @@
 !*/examples/**/*.rs
 !*/benches/**/*.rs
 !test-support/redis_reply_loss.rs
+!twmq/src/transaction.lua
 !server/configuration/server_base.yaml
 !server/configuration/server_development.yaml
 !server/configuration/server_production.yaml
