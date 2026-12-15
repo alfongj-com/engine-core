@@ -377,6 +377,11 @@ replaying. Investigate conflicts and recovery halts first.
 
 ## 4. Size the pool
 
+Run the [chain tuner](tuning.md) before funding real keys. For example,
+`just tune evm 10 --target-tps 100 --max-window 64` tests signer counts
+with at most 64 fresh transactions in flight per sender. Use your
+provider's actual per-sender limit.
+
 **EVM** gives each sender an independent nonce sequence. Estimate how many
 transactions will be waiting for a nonce advance at the same time. Divide
 that number by the usable per-sender window and round up.

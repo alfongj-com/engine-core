@@ -1,5 +1,8 @@
 # Benchmark local transactions
 
+To choose a configuration for a chain and rate, run
+`just tune evm 8453 --target-tps 100` or see the [tuning guide](../../docs/tuning.md).
+
 **[View the chart](../../docs/benchmarks/signers.svg)** for a comparison
 of 1, 5, 10 and 256 signers. No setup required.
 

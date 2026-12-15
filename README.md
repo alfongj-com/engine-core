@@ -11,7 +11,7 @@ attempts as long as you retain its journal. A conflicting request under
 that ID is rejected.
 
 [Run locally](#try-it-locally) · [Deploy a signer pool](docs/signer-pools.md) ·
-[How fast is it?](#how-fast-is-it) · [Recovery](docs/operations.md) ·
+[Throughput](#how-fast-is-it) · [Tuning](#size-a-pool-for-your-chain) · [Recovery](docs/operations.md) ·
 [Verification](formal/README.md) · [All guides](docs/README.md)
 
 ## Try it locally
@@ -64,12 +64,27 @@ at **325/s**. [Compare two-minute runs](docs/performance.md#what-rate-passed-thr
 
 [View the chart](docs/benchmarks/signers.svg) or run
 `python3 scripts/benchmarks/report.py` and open the printed HTML path for
-the interactive report. Both work offline. Use `just benchmark` to test
-your own machine.
+the interactive report. Both work offline.
 
 [Compare settings and rate checks](docs/performance.md#throughput-by-signer-count)
 · [Compare with the previous build](docs/performance.md#single-signer-comparison)
 · [Reproduce the trials](docs/benchmarks/README.md#compare-one-signer-with-5-10-or-256)
+
+## Size a pool for your chain
+
+With the [local tools](LOCAL_TESTING.md#tools) installed, pick a chain ID
+and a target rate. Omit `--target-tps` to search a range of rates.
+
+```sh
+python3 scripts/tune.py --chain evm --chain-id 8453 --target-tps 100
+python3 scripts/tune.py --chain solana --chain-id local --target-tps 200
+```
+
+The [tuner](docs/tuning.md) sends signed transfers to disposable local
+validators. After three passing runs it recommends the smallest pool it
+confirmed, the EVM nonce window or Solana worker settings, and writes
+an offline chart and a configuration file. Add `--plan` to preview the
+search or [calibrate it with read-only RPC calls](docs/tuning.md#use-your-rpc).
 
 ## One pool, multiple addresses
 

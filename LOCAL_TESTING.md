@@ -87,6 +87,10 @@ let the original work finish without another client submission. Use
 
 ## Tools
 
+The [chain tuner](docs/tuning.md) uses the same local tools as the demo.
+Check the setup with `python3 scripts/tune.py --chain evm --chain-id 8453 --smoke`
+or preview a Solana search with `python3 scripts/tune.py --chain solana --chain-id local --plan`.
+
 | Tool | Needed for |
 | --- | --- |
 | Rust through rustup | [Pinned toolchain](rust-toolchain.toml) and locked builds. On Debian/Ubuntu install `pkg-config libssl-dev cmake` and a C/C++ build toolchain. |

@@ -142,6 +142,17 @@ jobs:
         run: python3 scripts/local_solana_throughput.py --engine-bin "$PWD/target/debug/thirdweb-engine" --solana-bin-dir /tmp/engine-solana/solana-release/bin --rate 50 --seconds 20 --redis-fsync everysec --drain-seconds 120 --report /tmp/local-solana-throughput.json
       - name: Sharded EVM and Solana contracts, restart, rotation and isolation
         run: ANVIL_BIN=/tmp/engine-foundry/anvil python3 scripts/local_pool.py --bin-dir target/debug --chain both --solana-bin-dir /tmp/engine-solana/solana-release/bin --check-rebuild
+      - name: Audit local tuning fixtures without issuing deployment settings
+        env:
+          ANVIL_BIN: /tmp/engine-foundry/anvil
+          SOLANA_BIN_DIR: /tmp/engine-solana/solana-release/bin
+        run: |
+          python3 scripts/tune.py --chain evm --chain-id 8453 --smoke --bin-dir target/debug --rpc-delay-ms 5 --out "$RUNNER_TEMP/tune-evm"
+          python3 scripts/tune.py --chain solana --chain-id local --smoke --bin-dir target/debug --out "$RUNNER_TEMP/tune-solana"
+          for family in evm solana; do
+            test -s "$RUNNER_TEMP/tune-$family/report.html"
+            test ! -e "$RUNNER_TEMP/tune-$family/recommendation.env"
+          done
       - name: Preserve local-chain scenario reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

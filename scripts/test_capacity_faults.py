@@ -122,6 +122,23 @@ class ProxyTests(unittest.TestCase):
         self.proxies.append(proxy)
         return proxy
 
+    def test_tuning_meter_counts_methods_and_expires_a_sliding_second(self):
+        with self.assertRaises(FaultError):
+            FaultPlan(http_delay_ms=-1)
+        proxy = self.proxy(FaultPlan(http_delay_ms=0))
+        batch = [{"jsonrpc": "2.0", "id": n, "method": "eth_blockNumber", "params": []} for n in range(3)]
+        with urllib.request.urlopen(proxy.url, json.dumps(batch).encode(), timeout=3) as response:
+            self.assertEqual(len(json.load(response)), 3)
+        snapshot = proxy.snapshot()
+        self.assertEqual(snapshot["http_requests"], 1)
+        self.assertEqual(snapshot["peak_calls_per_second"], 3)
+        start = int(time.monotonic()) + 2.75
+        proxy.meter(start, 2)
+        proxy.meter(start + .5, 4)
+        proxy.meter(start + 1, 1)
+        self.assertEqual(proxy.window_calls, 5)
+        self.assertEqual(proxy.snapshot()["peak_calls_per_second"], 6)
+
     def test_lost_response_requires_actual_acceptance_and_retries_same_wire(self):
         proxy = self.proxy(FaultPlan(drop_accepted_sends=1))
         with self.assertRaises(Exception):

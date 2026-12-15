@@ -502,7 +502,7 @@
     },
     {
       "path": "scripts/capacity_faults.py",
-      "sha256": "59e2bc4d90bceca2682c27e35c5871ee538d4878a795f990fa90e6d5f90afa13",
+      "sha256": "8c6734f7bdd9b54f58e09f13d735b8a560ea35b3391661abf77d71e65e1f07d6",
       "models": [
         "Finality",
         "EoaRecovery",
@@ -1327,7 +1327,7 @@
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "d3bbe42b127e0a9ed3961acf6e80225f425276af9fb4cb68459466721e19c9c9",
+      "sha256": "bffd9baadca1e5c57f6367780aa9085e89acff8f376c53bee49139fc6d949a27",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -2173,6 +2173,7 @@
     "durable_groups_and_pools": "JournalGroup, JournalPacking and HealthSnapshot cover grouped authority and observation boundaries. EoaWake covers the completion race. PoolAssignment, PooledExecution and EoaDispatch cover assignment, send and receipt authority. See formal/group-commit.md and formal/pools.md for source correspondence, fault injections, named witnesses and limits. The queue builder, hook pipelines, errors, shutdown and transaction registry are review dependencies for the scheduling and lease abstraction. RPC authorization checks and disabled bundled execution remain concrete tests.",
     "nonce_and_shared_reads": "NonceAllocator and the imported Rust nonce policy protect the consumed and outstanding floors and exact Redis/Lua range. Legacy recycled overlap and member checks use real Redis tests. SharedRead covers fixed-scope overlapping read generations, cancellation and fanout. SDK query matching, bounded decoding, connection identity and fee application are tested in Rust. See formal/nonce-allocator.md and formal/shared-reads.md.",
     "pool_rotation_and_receipts": "PoolRotation models active and proposed key sets separately. A stopped process loses outstanding proposals. Startup rejects missing live signers. Fresh IDs index only eligible keys and retries validate the full roster. CLI-only changes do not replace journal checks. ReceiptProbe covers one operator observation of existing Solana evidence racing an ordinary worker. The probe has no grant, lease reset or signing path. Authentication, private file handling, cancellation, timing and signature validation remain implementation checks.",
-    "confirmed_polling": "A provider count on a confirmed signature may extend the base interval up to 16 seconds. This replaces the ten-second estimate in the earlier polling review. The Kani reference works in half seconds and checks every input, including arbitrary fractional base intervals. Pending or absent history, recovery counters and the requirement for finalized status plus a matching finalized receipt remain separate."
+    "confirmed_polling": "A provider count on a confirmed signature may extend the base interval up to 16 seconds. This replaces the ten-second estimate in the earlier polling review. The Kani reference works in half seconds and checks every input, including arbitrary fractional base intervals. Pending or absent history, recovery counters and the requirement for finalized status plus a matching finalized receipt remain separate.",
+    "pool_tuning": "The optional local RPC meter counts individual methods and delays a request before the existing forwarder. Fault injection and custody checks are unchanged. The local EVM fixture binds the same configurable numeric ID to Anvil, requests, assignment, checked transaction and replay key. Solana stays on its local genesis. The tuner uses the existing journal and settlement audit. formal/test_tuning.py exhausts the selection policy over a bounded grid. No protocol transition, timing or service capacity claim follows from that check."
   }
 }

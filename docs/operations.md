@@ -132,8 +132,9 @@ and completed record TTLs must also be positive and fit in Redis. The old
 global `LOCAL_CONCURRENCY`, `ALWAYS_POLL`, `MAX_SUCCESS` and `MAX_FAILED`
 settings did not tune these workers. Use the queue-specific controls.
 
-Estimate the [pool size](signer-pools.md#4-size-the-pool) and measure each
-setting with [the benchmark](performance.md). Keep the finality
+Start with the [chain tuner](tuning.md) for a recommended pool size and
+queue settings. Check the [pool size](signer-pools.md#4-size-the-pool)
+against your own workload with [the benchmark](performance.md). Keep the finality
 policy, offered workload, durability and node cadence fixed. A larger address
 pool cannot remove a saturated RPC, storage or chain limit.
 

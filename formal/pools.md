@@ -626,6 +626,22 @@ driver can rotate through independent Solana recipients. These choices
 change the fixture workload and resource cost of the audit. They leave
 the authority and replay rules in the models unchanged.
 
+The [chain tuner](../docs/tuning.md) uses the same checks. Its EVM
+fixture uses the selected chain ID for the node, request, assignment hash,
+signed transaction check and replay key. Solana always executes against
+the local genesis. Optional RPC calibration only reads public chain data.
+Only the Engine connection goes through the delay and rate meter.
+
+The [bounded selection check](test_tuning.py) executes the Python policy
+for all 4,096 outcome assignments over two configurations and three
+offers. Each pair can miss its screen, repeat or hold, or pass all three.
+It checks that every recommendation uses three distinct passing trials
+for the same pair. Every preferable pair needs an observed miss at the
+same or a lower offer. Stopping at any reachable measurement boundary
+must propagate the abort. The check assumes eligible candidates and
+accurate trial verdicts. [Separate tests](../scripts/test_tune.py)
+exercise pruning, auditing, measurement errors and interrupted writes.
+
 The models assume collision-resistant identities, exclusive signers, one
 journal owner, trusted chain evidence and retained durable storage. They
 abstract cryptography, RPC parsing, OS file permissions, SQLite, Redis command

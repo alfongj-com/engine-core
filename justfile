@@ -16,6 +16,10 @@ benchmark chain="evm" seconds="90":
 batch chain="evm" transfers="3200":
     sh scripts/benchmarks/run.sh "$1" --batch "$2"
 
+# Tune one chain with local transfers, e.g. just tune evm 8453 --target-tps 100
+tune chain chain_id *options:
+    @chain="$1"; id="$2"; shift 2; python3 scripts/tune.py --chain "$chain" --chain-id "$id" "$@"
+
 # Render the checked-in benchmark results as an offline HTML file.
 report:
     @python3 scripts/benchmarks/report.py

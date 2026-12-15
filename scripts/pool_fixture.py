@@ -20,6 +20,8 @@ from local_solana_recovery import ROOT, port, stop
 
 EVM_RECIPIENT = "0x1111111111111111111111111111111111111111"
 EVM_FUNDS = 10**24
+DEFAULT_EVM_ID = 31337
+DEFAULT_GAS_LIMIT = 100_000_000
 SOL_FUNDS = 100_000_000_000
 SOL_AMOUNT = 1_000
 PREFIX = "/v1/pools/payments"
@@ -105,11 +107,17 @@ class Fixture:
     def __init__(self, directory, binaries, families, members, *, solana_bin_dir=None,
                  window=50, workers=100, block_seconds=1, depth=2, poll_seconds=1, lease_seconds=600,
                  solana_recipients=1, queue_poll_ms=20, broadcast_concurrency=32, status_batch_ms=5,
-                 preparation_concurrency=32, ledger_shred_limit=None):
+                 preparation_concurrency=32, ledger_shred_limit=None, evm_chain_id=DEFAULT_EVM_ID,
+                 gas_limit=DEFAULT_GAS_LIMIT, rpc_delay_ms=None):
         self.dir = Path(directory).resolve()
         self.bins = binaries
         self.families = tuple(families)
         self.members = members
+        require(type(evm_chain_id) is int and 0 < evm_chain_id < 2**64, "Invalid EVM chain ID")
+        require(type(gas_limit) is int and 21000 <= gas_limit < 2**64, "Invalid block gas limit")
+        self.evm_chain_id, self.gas_limit = evm_chain_id, gas_limit
+        self.rpc_delay_ms = rpc_delay_ms
+        self.proxy = None
         self.window, self.workers = window, workers
         self.queue_poll_ms, self.broadcast_concurrency = queue_poll_ms, broadcast_concurrency
         self.block_seconds, self.depth = block_seconds, depth
@@ -186,16 +194,32 @@ class Fixture:
                         APP__QUEUE__POLLING_INTERVAL_MS=str(self.queue_poll_ms),
                         APP__QUEUE__LEASE_DURATION_SECONDS=str(self.lease_seconds), APP__QUEUE__EOA_MAX_INFLIGHT=str(self.window),
                         APP__QUEUE__SOLANA_CONFIRMATION_POLL_INTERVAL_SECONDS=str(self.poll_seconds))
+        # The observer and the final receipt audit always use the node directly.
+        # Only Engine traffic sees the optional loopback RPC delay and meter.
+        evm_url = f"http://127.0.0.1:{self.evm.number}"
+        sol_url = f"http://127.0.0.1:{self.sol.number}"
+        if self.rpc_delay_ms is not None:
+            from capacity_faults import FaultPlan, RpcFaultProxy
+            require(len(self.families) == 1, "Meter one chain per trial")
+            plan = FaultPlan(http_delay_ms=self.rpc_delay_ms, max_inflight=512)
+            if "evm" in self.families:
+                self.proxy = RpcFaultProxy(evm_url, plan)
+                evm_url = self.proxy.url
+            else:
+                self.proxy = RpcFaultProxy(sol_url, plan)
+                sol_url = self.proxy.url
         if "evm" in self.families:
             self.env["APP__QUEUE__EOA_PREPARATION_CONCURRENCY"] = str(self.preparation_concurrency)
-            self.env.update(APP__QUEUE__EOA_BROADCAST_CONCURRENCY=str(self.broadcast_concurrency),
-                            APP__EVM_RPC__ENDPOINTS__31337__URL=f"http://127.0.0.1:{self.evm.number}",
-                            APP__EVM_RPC__ENDPOINTS__31337__FINALITY__MODE="depth",
-                            APP__EVM_RPC__ENDPOINTS__31337__FINALITY__CONFIRMATIONS=str(self.depth))
+            self.env["APP__QUEUE__EOA_BROADCAST_CONCURRENCY"] = str(self.broadcast_concurrency)
+            prefix = f"APP__EVM_RPC__ENDPOINTS__{self.evm_chain_id}"
+            self.env[prefix + "__URL"] = evm_url
+            self.env[prefix + "__FINALITY__MODE"] = "depth"
+            self.env[prefix + "__FINALITY__CONFIRMATIONS"] = str(self.depth)
         if "solana" in self.families:
+            self.env["APP__SOLANA__STATUS_BATCHING_ENABLED"] = "true"
             self.env["APP__SOLANA__STATUS_BATCH_WINDOW_MS"] = str(self.status_batch_ms)
         for network in ("LOCAL", "DEVNET", "MAINNET"):
-            self.env[f"APP__SOLANA__{network}__HTTP_URL"] = f"http://127.0.0.1:{self.sol.number}"
+            self.env[f"APP__SOLANA__{network}__HTTP_URL"] = sol_url
             self.env[f"APP__SOLANA__{network}__WS_URL"] = f"ws://127.0.0.1:{self.sol.number + 1}"
         for queue in ("WEBHOOK", "EXTERNAL_BUNDLER_SEND", "USEROP_CONFIRM", "EOA_EXECUTOR", "SOLANA_EXECUTOR"):
             concurrency = {"EOA_EXECUTOR": self.workers if "evm" in self.families else 1,
@@ -206,9 +230,9 @@ class Fixture:
 
     def start_evm(self):
         self.spawn("anvil", [tool("anvil", os.environ.get("ANVIL_BIN")), "--port", self.evm.number,
-                             "--host", "127.0.0.1", "--chain-id", "31337", "--block-time", self.block_seconds,
-                             "--gas-limit", "100000000", "--silent"])
-        self.wait(lambda: self.evm.rpc("eth_chainId", []) == "0x7a69", "disposable Anvil")
+                             "--host", "127.0.0.1", "--chain-id", self.evm_chain_id, "--block-time", self.block_seconds,
+                             "--gas-limit", self.gas_limit, "--silent"])
+        self.wait(lambda: self.evm.rpc("eth_chainId", []) == hex(self.evm_chain_id), "disposable Anvil")
         self.version["anvil"] = self.evm.rpc("web3_clientVersion", [])
         for address in self.public["evm"]:
             self.evm.rpc("anvil_setBalance", [address, hex(EVM_FUNDS)])
@@ -291,7 +315,7 @@ class Fixture:
 
     def body(self, family, identifier):
         if family == "evm":
-            return {"chainId": 31337, "idempotencyKey": identifier,
+            return {"chainId": self.evm_chain_id, "idempotencyKey": identifier,
                     "transaction": {"to": EVM_RECIPIENT, "value": "0x1", "gasLimit": 21000}}
         return {"chainId": "solana:local", "idempotencyKey": identifier,
                 "transfer": {"to": self.sol_destination(identifier), "lamports": SOL_AMOUNT}}
@@ -351,6 +375,8 @@ class Fixture:
             client.close()
         for _, child in reversed(self.children):
             stop(child)
+        if self.proxy is not None:
+            self.proxy.close()
         for stream in self.logs:
             stream.close()
 
@@ -366,10 +392,10 @@ def local_fixture(*args, **kwargs):
             fixture.close()
 
 
-def expected_member(original, family, identifier):
+def expected_member(original, family, identifier, evm_chain_id=DEFAULT_EVM_ID):
     """Compute the bucket independently, using the membership at first admission."""
     digest = hashlib.sha256(b"engine-core/pool/v1")
-    chain = "evm:31337" if family == "evm" else "solana:local"
+    chain = f"evm:{evm_chain_id}" if family == "evm" else "solana:local"
     for component in (original["name"], chain, identifier):
         encoded = component.encode()
         digest.update(len(encoded).to_bytes(8, "big") + encoded)
@@ -439,7 +465,8 @@ def settlement_rows(fixture, assignments, all_statuses):
             require(proof["outcome"] == "success", "Unexpected terminal failure")
             require(kind in ("eoa", "solana"), "Unexpected admission family")
             family = "evm" if kind == "eoa" else "solana"
-            require(wallet == expected_member(fixture.funded, family, identifier), "Incorrect signer bucket")
+            require(wallet == expected_member(fixture.funded, family, identifier, fixture.evm_chain_id),
+                    "Incorrect signer bucket")
             identity = proof["transactionHash" if family == "evm" else "signature"]
             require((replay, identity) in attempts,
                     "Winning receipt is not bound to the original replay identity")
@@ -472,10 +499,10 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
             require(fixture.evm.rpc("eth_getRawTransactionByHash", [identity]) == wire,
                     "EVM receipt winner differs from its retained signed bytes")
             require(result["status"] == "0x1" and tx["from"].lower() == wallet.lower()
-                    and int(tx["chainId"], 16) == 31337 and tx["input"] == "0x"
+                    and int(tx["chainId"], 16) == fixture.evm_chain_id and tx["input"] == "0x"
                     and tx["to"].lower() == EVM_RECIPIENT and int(tx["value"], 16) == 1
                     and tx["hash"] == result["transactionHash"] == identity
-                    and replay == f"evm:31337:{wallet.lower()}:{nonce}"
+                    and replay == f"evm:{fixture.evm_chain_id}:{wallet.lower()}:{nonce}"
                     and result["blockHash"] == proof["finality"]["blockHash"]
                     and int(result["blockNumber"], 16) == proof["finality"]["blockNumber"],
                     "Invalid EVM receipt, amount, nonce or sender")
