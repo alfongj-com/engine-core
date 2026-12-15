@@ -4,9 +4,12 @@
 Redis primary. Three named volumes hold the private keys, the independent
 SQLite journal and Redis AOF data. The server can only read the keys. A
 separate provisioning command runs without a network. Only the API port is
-published, on host loopback.
+published, on host loopback. All three containers drop capabilities,
+disallow privilege escalation and run with read-only root filesystems.
+Each gets 32 MiB of temporary scratch space. The production target omits
+the validator and demo tools.
 
-You need Docker with Compose, OpenSSL, curl 7.76+ and your own RPC endpoints. For a
+You need Docker with Compose 2.24+, OpenSSL, curl 7.76+ and your own RPC endpoints. For a
 disposable chain with automatic test funding, use the
 [isolated Compose demo](../LOCAL_TESTING.md#fastest-end-to-end-check).
 The demo image includes Anvil, Redis and Python. This deployment uses the
@@ -15,7 +18,7 @@ Run the commands below from the repository root. Keep the same Compose
 project name and storage on every restart. Changing the project name
 selects different volumes.
 
-## 1. Set up a new private environment file
+## 1. Create private settings for Engine and Redis
 
 ```sh
 export COMPOSE_PROJECT_NAME=engine-payments
@@ -24,20 +27,50 @@ umask 077
 mkdir -p "$(dirname "$ENGINE_ENV_FILE")"
 (
   set -Ce
+  test ! -e "$ENGINE_ENV_FILE" && test ! -e "$ENGINE_ENV_FILE.redis" || exit 1
+  redis_password="$(openssl rand -hex 32)"
   signing_token="$(openssl rand -hex 32)"
   diagnostic_password="$(openssl rand -hex 32)"
   {
     printf 'ENGINE_SIGNING_TOKEN=%s\n' "$signing_token"
+    printf 'APP__REDIS__URL=redis://:%s@redis:6379/0\n' "$redis_password"
     printf 'APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=%s\n' "$diagnostic_password"
     echo 'APP__QUEUE__EXECUTION_NAMESPACE=payments'
     echo 'ENGINE_SIGNER_POOLS_FILE=/app/keys/payments.pool.json'
   } > "$ENGINE_ENV_FILE"
+  printf 'REDIS_PASSWORD=%s\n' "$redis_password" > "$ENGINE_ENV_FILE.redis"
 )
 ```
 
-Run this block once. It refuses to overwrite an existing file. Protect the
-file, Docker socket and container metadata. The signing token authorizes
-spending from every member. Use a secret manager in production.
+Run this block once. It refuses to overwrite existing files. Keep both
+files private. The companion `.redis` file gives only the password to
+Redis. The bundled primary refuses to start without a 64-digit hexadecimal
+password. Compose configuration output and container metadata may contain
+credentials. Restrict access to both and to the Docker socket. The signing
+token authorizes spending from every member. Use a secret manager in production.
+
+**External Redis** can replace the bundled service. Set `APP__REDIS__URL` in
+`ENGINE_ENV_FILE` to the authenticated endpoint. Use a dedicated primary
+with durable AOF and no eviction. Keep the link private and encrypted
+outside the host. Omit the companion file and Redis start commands in that
+case. Use the Engine commands below with `--no-deps`. Changing endpoints
+on an existing deployment requires [recovery](../docs/operations.md#restart-and-recovery).
+
+**Bundled Redis** uses AOF with a sync on every write, `noeviction` and
+512 MiB of dataset memory inside a 2 GiB container by default. Set
+`ENGINE_REDIS_MAXMEMORY_MB` (positive integer) and
+`ENGINE_REDIS_CONTAINER_MEMORY` (for example `4g`) in the Compose shell
+to resize both. Leave room for buffers and AOF rewrites. Monitor used
+memory, rejected writes, disk space and container memory. Stop intake
+before reaching the limit. Memory pressure can reject writes, including
+queue transitions. Reconcile any uncertain IDs and preserve both stores
+before restarting. See [Redis memory policy](https://redis.io/docs/latest/develop/reference/eviction/).
+
+**Upgrading an existing installation** requires adding the same fresh
+password to the URL and companion file. Drain traffic, stop Engine, back up
+all volumes and check the data volume is writable by the image's `redis` user.
+Recreating Redis changes its process identity. Follow the reattachment
+procedure below before starting Engine. Do not reinitialize the journal.
 
 Edit the file to add reachable endpoints. For example, the following settings
 assume local test services named `anvil` and `validator` attached to the
@@ -79,7 +112,7 @@ docker compose up -d --wait redis
 # Only on a fresh deployment with a new journal and empty namespace.
 docker compose run --rm --no-deps engine --initialize-recovery
 
-docker compose up -d --no-deps engine
+docker compose up -d --wait --no-deps engine
 curl --fail --retry 25 --retry-delay 1 --retry-all-errors --max-time 5 \
   --retry-max-time 40 http://127.0.0.1:8080/health
 ```
@@ -117,7 +150,7 @@ incoming traffic, stop Engine, rebuild and use `up` to recreate it.
 ```sh
 docker compose stop engine
 docker compose build engine
-docker compose up -d --no-deps engine
+docker compose up -d --wait --no-deps engine
 ```
 
 To rotate `ENGINE_SIGNING_TOKEN`, stop traffic and Engine, replace the

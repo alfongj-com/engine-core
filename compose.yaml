@@ -1,13 +1,24 @@
 # One owner, one independent journal and one private Redis primary.
 # Provision the signer volume and initialize the journal once. See server/DOCKER.md.
+x-hardened: &hardened
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+
 services:
   engine:
+    <<: *hardened
     image: engine-core:local
     # Retry the same owner after a crash. Never initialize or reattach on startup.
     restart: "on-failure:3"
     build:
       context: .
       dockerfile: server/Dockerfile
+      target: production
     depends_on:
       redis:
         condition: service_healthy
@@ -17,8 +28,21 @@ services:
       APP_ENVIRONMENT: production
       APP__SERVER__HOST: 0.0.0.0
       APP__SERVER__PORT: "3069"
-      APP__REDIS__URL: redis://redis:6379/
       APP__RECOVERY__JOURNAL_PATH: /app/data/recovery.sqlite
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/3069
+          printf 'GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r protocol status rest <&3
+          test "$$status" = 200
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 6
     ports:
       - "127.0.0.1:${ENGINE_HOST_PORT:-8080}:3069"
     volumes:
@@ -28,13 +52,37 @@ services:
     stop_grace_period: 120s
 
   redis:
-    image: redis:7.4.2-alpine
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    <<: *hardened
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    user: redis
+    # Only the bundled primary needs the companion file. External deployments
+    # set APP__REDIS__URL in ENGINE_ENV_FILE and start Engine with --no-deps.
+    env_file:
+      - path: ${ENGINE_ENV_FILE}.redis
+        required: false
+    environment:
+      REDIS_MEMORY_MB: "${ENGINE_REDIS_MAXMEMORY_MB:-512}"
+    mem_limit: ${ENGINE_REDIS_CONTAINER_MEMORY:-2g}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$REDIS_PASSWORD" in
+          ''|*[!0-9a-fA-F]*) echo 'Set REDIS_PASSWORD in the private Redis file' >&2; exit 1 ;;
+        esac
+        test "$${#REDIS_PASSWORD}" -eq 64 || { echo 'Expected 64 hex digits for Redis' >&2; exit 1; }
+        case "$$REDIS_MEMORY_MB" in
+          ''|0*|*[!0-9]*) echo 'Expected a positive Redis memory limit in MB' >&2; exit 1 ;;
+        esac
+        umask 077
+        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+        unset REDIS_PASSWORD
+        exec redis-server /tmp/redis.conf --dir /data --appendonly yes --appendfsync always \
+          --maxmemory "$${REDIS_MEMORY_MB}mb" --maxmemory-policy noeviction
     volumes:
       - redis-data:/data
     networks: [backend]
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
       interval: 2s
       timeout: 2s
       retries: 30
@@ -42,6 +90,7 @@ services:
 
   # Only explicit 'run --rm pool ...' calls get write access to the keys.
   pool:
+    <<: *hardened
     profiles: [tools]
     image: engine-core:local
     entrypoint: ["/app/engine-pool"]

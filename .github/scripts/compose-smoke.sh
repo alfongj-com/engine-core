@@ -9,11 +9,14 @@ export ENGINE_ENV_FILE="$scratch/engine.env"
 export ENGINE_HOST_PORT=18609
 export COMPOSE_FILE="$PWD/compose.yaml"
 token="$(openssl rand -hex 32)"
+redis_password="$(openssl rand -hex 32)"
+export ENGINE_REDIS_MAXMEMORY_MB=384
 {
   printf 'ENGINE_SIGNING_TOKEN=%s\n' "$token"
   printf 'APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=%s\n' "$(openssl rand -hex 32)"
   echo 'ENGINE_SIGNER_POOLS_FILE=/app/keys/payments.pool.json'
   echo 'APP__QUEUE__EXECUTION_NAMESPACE=payments'
+  printf 'APP__REDIS__URL=redis://:%s@redis:6379/0\n' "$redis_password"
 } > "$ENGINE_ENV_FILE"
 
 cleanup_compose_check() {
@@ -39,7 +42,24 @@ check_engine() {
     test -r "$ENGINE_SIGNER_POOLS_FILE" && test "$(stat -c %a "$ENGINE_SIGNER_POOLS_FILE")" = 600'
 }
 
-docker compose --profile tools config --quiet
+# External deployments can omit the bundled Redis password file.
+echo 'APP__REDIS__URL=redis://external.invalid:6380/4' > "$scratch/external.env"
+ENGINE_ENV_FILE="$scratch/external.env" docker compose --profile tools config --format json |
+  jq -e '.services.engine.environment.APP__REDIS__URL=="redis://external.invalid:6380/4"'
+printf 'REDIS_PASSWORD=%s\n' "$redis_password" > "$ENGINE_ENV_FILE.redis"
+unset redis_password
+docker compose --profile tools config --format json | jq -e '
+  .services as $s |
+  ($s.engine.build.target == "production") and
+  ($s.pool.network_mode == "none") and
+  ($s.redis.ports == null) and
+  ($s.redis.environment.ENGINE_SIGNING_TOKEN == null) and
+  ($s.engine.environment.REDIS_PASSWORD == null) and
+  ([$s.engine,$s.pool,$s.redis] | all(
+    .read_only and .init and .cap_drop == ["ALL"] and
+    (.security_opt | index("no-new-privileges:true") != null) and
+    (.tmpfs | any(contains("noexec") and contains("size=")))))'
+
 docker compose run --rm --no-deps engine --help
 docker compose run --rm --no-deps --entrypoint /app/engine-recovery engine --help
 docker compose run --rm pool generate --name payments --evm 4 --solana 4 \
@@ -48,8 +68,20 @@ jq -e 'length == 1 and (.[0].evm | length == 4) and (.[0].solana | length == 4)'
 docker compose run --rm pool inspect --file /app/keys/payments.pool.json | cmp "$scratch/roster" -
 
 docker compose up -d --wait redis
+docker compose exec -T redis /bin/sh -ec '
+  test "$(id -u)" != 0
+  test -w /data
+  test "$(stat -c %a /tmp/redis.conf)" = 600
+  redis-cli PING | grep -q NOAUTH
+  export REDISCLI_AUTH="$REDIS_PASSWORD"
+  redis-cli PING | grep -qx PONG
+  redis-cli CONFIG GET maxmemory | grep -qx 402653184
+  redis-cli CONFIG GET maxmemory-policy | grep -qx noeviction
+  redis-cli CONFIG GET appendfsync | grep -qx always
+  redis-cli CONFIG GET appendonly | grep -qx yes
+'
 docker compose run --rm --no-deps engine --initialize-recovery
-docker compose up -d --no-deps --no-build engine
+docker compose up -d --wait --wait-timeout 90 --no-deps --no-build engine
 check_engine
 test "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}' \
   "$(docker compose ps -q engine)")" = on-failure:3
@@ -65,12 +97,12 @@ jq -e --slurpfile old "$scratch/roster" '
 docker compose stop engine
 mv "$scratch/next" "$scratch/roster"
 sed -i 's|payments.pool.json|next.pool.json|' "$ENGINE_ENV_FILE"
-docker compose up -d --no-deps --no-build --force-recreate engine
+docker compose up -d --wait --wait-timeout 90 --no-deps --no-build --force-recreate engine
 check_engine
 
 docker compose stop engine
 docker compose restart redis
 docker compose up -d --wait redis
 docker compose run --rm --no-deps engine --reattach-recovery
-docker compose up -d --no-deps --no-build engine
+docker compose up -d --wait --wait-timeout 90 --no-deps --no-build engine
 check_engine
