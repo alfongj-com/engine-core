@@ -3754,5 +3754,41 @@
     "config": "StatusReaders_mixed.cfg",
     "expected": "invariant:NoMix",
     "kind": "witness"
+  },
+  {
+    "module": "PrivatePublication",
+    "config": "PrivatePublication.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "PrivatePublication",
+    "config": "PrivatePublication_partial.cfg",
+    "expected": "invariant:Complete",
+    "kind": "fault"
+  },
+  {
+    "module": "PrivatePublication",
+    "config": "PrivatePublication_skip.cfg",
+    "expected": "invariant:Verified",
+    "kind": "fault"
+  },
+  {
+    "module": "PrivatePublication",
+    "config": "PrivatePublication_dir.cfg",
+    "expected": "invariant:Stable",
+    "kind": "fault"
+  },
+  {
+    "module": "PrivatePublication",
+    "config": "PrivatePublication_clobber.cfg",
+    "expected": "invariant:NoOverwrite",
+    "kind": "fault"
+  },
+  {
+    "module": "PrivatePublication",
+    "config": "PrivatePublication_done.cfg",
+    "expected": "invariant:NoComplete",
+    "kind": "witness"
   }
 ]

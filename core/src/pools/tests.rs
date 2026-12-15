@@ -366,3 +366,38 @@ async fn type_four_never_uses_or_authorizes_an_installed_pool_member() {
         matches!(result,Err(EngineError::ValidationError{message}) if message.contains("type-4"))
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn key_publication_requires_a_private_parent_and_has_exactly_one_winner() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = Temp::new();
+    let output = dir.0.join("keys.pool.json");
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(SignerPools::generate(&output, "pay", 1, 1, None).is_err());
+    assert!(!output.exists());
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let other = Temp::new();
+    let link = other.0.join("link");
+    symlink(&dir.0, &link).unwrap();
+    assert!(SignerPools::generate(&link.join("keys.pool.json"), "pay", 1, 1, None).is_err());
+    assert!(!output.exists());
+    let barrier = std::sync::Barrier::new(4);
+    let winners = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    SignerPools::generate(&output, "pay", 1, 1, None)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .filter_map(|w| w.join().unwrap().ok())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(winners.len(), 1);
+    assert_eq!(SignerPools::read(&output).unwrap().addresses(), winners[0]);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}

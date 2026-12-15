@@ -22,3 +22,4 @@ __pycache__/
 /formal/tla/*_TTrace_*.bin
 # Private signer pool manifests
 *.pool.json
+.engine-recovery-export-*.tmp

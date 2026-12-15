@@ -5,7 +5,7 @@ use serde::Deserialize;
 use solana_signer::Signer;
 use std::{
     collections::{BTreeSet, HashSet},
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::{Read, Write},
     path::Path,
 };
@@ -146,6 +146,9 @@ impl Keys {
 
 impl Config {
     fn read(path: &Path) -> Result<Self, EngineError> {
+        if !cfg!(unix) {
+            return Err(invalid("Pool files require a supported Unix filesystem"));
+        }
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -240,44 +243,31 @@ impl Config {
 
     fn publish(&self, path: &Path) -> Result<Vec<PoolAddresses>, EngineError> {
         let public = self.load()?.addresses();
-        self.write_new(path)?;
-        // Only return addresses for funding after the persisted keys roundtrip.
-        if SignerPools::read(path)?.addresses() != public {
-            return Err(invalid("Pool verification failed. Do not fund the output"));
-        }
+        self.write_new(path, &public)?;
         Ok(public)
     }
 
-    fn write_new(&self, path: &Path) -> Result<(), EngineError> {
+    fn write_new(&self, path: &Path, expected: &[PoolAddresses]) -> Result<(), EngineError> {
         let bytes = Zeroizing::new(serde_json::to_vec(self).map_err(|_| invalid_file())?);
         if bytes.len() as u64 >= MAX_FILE_BYTES {
             return Err(invalid_file());
         }
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path).map_err(|_| {
-            invalid("Cannot create pool file. Use a new path in an existing private directory")
-        })?;
-        let failed = |_| invalid("Pool file write or sync failed. Do not fund the output");
-        file.write_all(&bytes).map_err(failed)?;
-        file.write_all(b"\n").map_err(failed)?;
-        file.sync_all().map_err(failed)?;
-        #[cfg(unix)]
-        {
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            File::open(parent)
-                .and_then(|directory| directory.sync_all())
-                .map_err(failed)?;
-        }
-        Ok(())
+        // A bare CLI filename refers to the current directory, which must
+        // pass the same private-directory check as an absolute parent.
+        let output = Path::new(".").join(path);
+        crate::recovery::publish_private_path(&output, |staged, file| {
+            file.write_all(&bytes)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            let verified = SignerPools::read(staged)
+                .map_err(|_| crate::recovery::RecoveryError::Storage)?;
+            if verified.addresses() != expected {
+                return Err(crate::recovery::RecoveryError::Storage);
+            }
+            Ok(())
+        }).map_err(|_| invalid(
+            "Cannot publish pool file. Use a new path in a private 0700 directory on a local Unix filesystem. Do not fund an unverified output",
+        ))
     }
 }
 
@@ -350,11 +340,12 @@ impl SignerPools {
         check_counts(keys.evm.len() + evm, keys.solana.len() + solana)?;
         for _ in 0..evm {
             let signer = Secp256k1Signer::random();
-            keys.evm
-                .push(alloy::hex::encode_prefixed(signer.to_bytes()));
+            let secret = Zeroizing::new(signer.to_bytes().0);
+            keys.evm.push(alloy::hex::encode_prefixed(&secret[..]));
         }
         for _ in 0..solana {
-            keys.solana.push(Keypair::new().to_bytes().to_vec());
+            let secret = Zeroizing::new(Keypair::new().to_bytes());
+            keys.solana.push(secret.to_vec());
         }
         config.publish(path)
     }
@@ -379,4 +370,20 @@ impl SignerPools {
         keys.change(members, action, addresses)?;
         config.publish(path)
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn failed_staging_verification_never_publishes_keys() {
+    let dir = std::env::temp_dir().join(format!("verify-{}", uuid::Uuid::new_v4()));
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let path = dir.join("original.pool.json");
+    SignerPools::generate(&path, "pay", 1, 1, None).unwrap();
+    let config = Config::read(&path).unwrap();
+    let output = dir.join("rejected.pool.json");
+    assert!(config.write_new(&output, &[]).is_err());
+    assert!(!output.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
 }

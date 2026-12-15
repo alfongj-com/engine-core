@@ -1,5 +1,15 @@
 # Signer pools and execution authority
 
+## Private file publication
+
+[PrivatePublication](tla/PrivatePublication.tla) interleaves two creators
+targeting one filename. A writer can stop between stages. A visible name
+must refer to synced and verified bytes, the first link wins, and funding
+addresses can only be printed after directory sync. The model assumes
+local Unix hard-link and sync semantics and a trusted private parent.
+The Rust tests exercise a mismatched read-back, a full-device write failure,
+directory permissions, symlinks and four concurrent publishers.
+
 ## What the Rust checks cover
 
 [The proof crate](rust/src/lib.rs) imports the production rules by path.

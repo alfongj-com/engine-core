@@ -1880,6 +1880,7 @@ mod benchmark;
 
 #[path = "recovery/export.rs"]
 mod export;
+pub(crate) use export::publish_private_path;
 
 #[cfg(test)]
 #[path = "recovery/history_index_tests.rs"]

@@ -46,7 +46,7 @@
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "ae6e5be628f1264c6125fc9ba6589fb13e8fd31de6d177adbf34ec9006b5d7c6",
+      "sha256": "da4feb62dfaeedb85fcba9a823759035a83000af732010251a9e513c0454b454",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -90,9 +90,10 @@
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
-        "SolanaRetainedAttempt"
+        "SolanaRetainedAttempt",
+        "PrivatePublication"
       ],
-      "sha256": "985972b45b768f775d2e8b3cc51bf7de2c69991b74199f5471b0c48a22a712c9"
+      "sha256": "4ced5e790f89db99b15627642fc876347b5ad04d52aa932f770199da1b57d5c8"
     },
     {
       "path": "core/src/recovery/history_index_tests.rs",
@@ -1207,11 +1208,12 @@
     },
     {
       "path": "core/src/pools/file.rs",
-      "sha256": "4dcb166fb5b96bebde28bc4ccc254bae0cdf597a38808475e33ea60dab8cf309",
+      "sha256": "cdb82e6a30928681b080616e1c2b2d520445479b587859bdeaa89fee3eff85cb",
       "models": [
         "PoolAssignment",
         "PoolRotation",
-        "PoolViews"
+        "PoolViews",
+        "PrivatePublication"
       ]
     },
     {
@@ -1224,7 +1226,7 @@
     },
     {
       "path": "core/src/pools/tests.rs",
-      "sha256": "d40f5611d1f67dc22ed1b77001d15b038eb3d8064d9f992fca849307cfdeddcc",
+      "sha256": "f275f5365594409b7dcc81b1bf41a888e8c5ff9aba041b0dd38a759b38c765d1",
       "models": [
         "PoolAssignment",
         "PoolNetwork",
@@ -1249,10 +1251,11 @@
     },
     {
       "path": "server/src/bin/engine-pool.rs",
-      "sha256": "4b7634584dc5192f3f5c26e22dee90b6aea950acb06319be63b0a712504dd3e4",
+      "sha256": "22af2bab3837e88f9ff9ac11035635016123623e527962b6a528dc6f7f7b5327",
       "models": [
         "PoolAssignment",
-        "PoolRotation"
+        "PoolRotation",
+        "PrivatePublication"
       ]
     },
     {

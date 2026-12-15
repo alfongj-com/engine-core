@@ -39,10 +39,13 @@ export ENGINE_SIGNER_POOLS_FILE="$ENGINE_HOME/keys/payments.pool.json"
 ```
 
 Omit a family you don't use. Both commands print **public addresses only**.
-The CLI creates a new file, syncs it and reads it back before printing. It
-refuses to overwrite an existing path. Keep the private JSON file outside the
-checkout and container image, in a private directory with mode 0600 or 0400
-on the file. Keep an independently protected backup and check that you can
+Use a real private directory (0700) on a local Unix filesystem supporting hard
+links. The CLI writes a hidden 0600 file, syncs and verifies the roster, then
+publishes the complete file without overwriting an existing path. It syncs
+the directory before printing addresses. After a power loss, inspect the
+requested output before funding. Protect stray `.engine-recovery-export-*.tmp`
+files as private keys. Keep the JSON file outside the checkout and container
+image with mode 0600 or 0400. Keep an independently protected backup and check that you can
 recover the same public roster before funding it. The file is plaintext.
 
 Each member needs its own gas or SOL balance and any application privileges

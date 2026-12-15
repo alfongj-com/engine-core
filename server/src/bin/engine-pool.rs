@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, path::Path};
 const HELP: &str =
     "Manage local signer pools offline. Keep each private file backed up.
 Only public addresses are printed. Every output path must be new.
+Use a private directory (0700) on a local Unix filesystem.
 
   engine-pool generate --name payments --evm 4 --solana 4 --out payments.pool.json
   engine-pool inspect --file payments.pool.json
