@@ -55,7 +55,8 @@ def tool(name, override=None):
     binary = shutil.which(str(override or name))
     if not binary:
         raise SystemExit(f"Cannot find {name}. Install it on PATH or check the configured path.")
-    return str(Path(binary).resolve())
+    # Keep the executable name for multi-call programs such as Ubuntu's redis-server.
+    return str(Path(binary).absolute())
 
 
 def preflight(families, solana_bin_dir):

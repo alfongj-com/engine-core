@@ -32,15 +32,16 @@ def run(binary, commands):
     with tempfile.TemporaryDirectory(prefix="engine-redis-") as directory:
         number = port()
         with Path(directory, "redis.log").open("wb") as log:
+            # Redis selects its mode by argv[0]. Ubuntu links redis-server to redis-check-rdb.
             child = subprocess.Popen(
-                [str(Path(binary).resolve()), "--bind", "127.0.0.1", "--port", str(number),
+                [str(Path(binary).absolute()), "--bind", "127.0.0.1", "--port", str(number),
                  "--dir", directory, "--save", "", "--appendonly", "yes", "--appendfsync", "always"],
                 cwd=directory, stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 if child.poll() is not None:
-                    raise RuntimeError("Disposable Redis exited before startup")
+                    raise RuntimeError(f"Disposable Redis exited before startup (status {child.returncode})")
                 try:
                     if child_ready(number, child.pid):
                         break

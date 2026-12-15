@@ -10,12 +10,12 @@ import threading
 import unittest
 from unittest import mock
 
-from local_redis_tests import child_ready
+from local_redis_tests import child_ready, run as run_with_redis
 from capacity_campaign import Offer, rate_assessment
 from pool_benchmark import (JournalProgress, arguments, fixed_batch, journal_counts, main,
                             qualification_failures, trial)
 from pool_fixture import (SOL_AMOUNT, SOL_FUNDS, AdmissionOverloaded, Fixture, check_sol_wire, expected_member,
-                          preflight, settlement_rows)
+                          preflight, settlement_rows, tool)
 
 
 def report():
@@ -598,6 +598,20 @@ class PoolBenchmark(unittest.TestCase):
                     audit.assert_called_once_with(fixture, {"evm-0": "evm-key", "solana-0": "solana-key"})
                 else:
                     audit.assert_not_called()
+
+    def test_redis_launchers_preserve_the_server_symlink(self):
+        # Ubuntu packages the server and RDB checker as a single multi-call binary.
+        with tempfile.TemporaryDirectory() as directory:
+            checker = Path(directory, "redis-check-rdb")
+            checker.touch(mode=0o700)
+            server = checker.with_name("redis-server")
+            server.symlink_to(checker.name)
+            self.assertEqual(tool("redis-server", server), str(server.absolute()))
+            with mock.patch("local_redis_tests.subprocess.Popen") as spawn, \
+                    mock.patch("local_redis_tests.child_ready", return_value=True):
+                spawn.return_value.poll.return_value = None
+                run_with_redis(server, [])
+            self.assertEqual(spawn.call_args.args[0][0], str(server.absolute()))
 
     def test_redis_probe_rejects_foreign_process_or_incomplete_response(self):
         body = b"# Server\r\nprocess_id:12345\r\n"
