@@ -27,6 +27,9 @@ use crate::{
     webhook::{WebhookJobHandler, queue_webhook_envelopes},
 };
 
+#[path = "replacement.rs"]
+mod replacement;
+
 const MAX_RETRIES: u32 = 10;
 const RETRY_BASE_DELAY_MS: u64 = 10;
 
@@ -452,45 +455,30 @@ impl AtomicEoaExecutorStore {
         .await
     }
 
-    /// Add a gas bump attempt (new hash) to submitted transactions
+    /// Add an authorized replacement once, regardless of delivery timestamp.
     pub async fn add_gas_bump_attempt(
         &self,
-        submitted_transaction: &SubmittedTransactionDehydrated,
-        signed_transaction: Signed<TypedTransaction>,
-    ) -> Result<(), TransactionStoreError> {
-        let new_hash = signed_transaction.hash().to_string();
-
-        // Create new attempt
-        let new_attempt = TransactionAttempt {
-            transaction_id: submitted_transaction.transaction_id.clone(),
-            details: signed_transaction,
-            sent_at: crate::clock::current_timestamp_ms(),
-            attempt_number: 0, // Will be set correctly when reading all attempts
+        submitted: &SubmittedTransactionDehydrated,
+        signed: Signed<TypedTransaction>,
+    ) -> Result<bool, TransactionStoreError> {
+        use alloy::consensus::Transaction;
+        if signed.hash().to_string() != submitted.transaction_hash
+            || signed.nonce() != submitted.nonce
+        {
+            return Err(TransactionStoreError::TransactionConflict {
+                transaction_id: submitted.transaction_id.clone(),
+            });
+        }
+        let attempt = TransactionAttempt {
+            transaction_id: submitted.transaction_id.clone(),
+            details: signed,
+            sent_at: submitted.submitted_at,
+            attempt_number: 0,
         };
-
-        // Serialize the new attempt
-        let attempt_json = serde_json::to_string(&new_attempt)?;
-
-        // Get key names
-        let attempts_list_key =
-            self.transaction_attempts_list_name(&submitted_transaction.transaction_id);
-        let submitted_key = self.submitted_transactions_zset_name();
-
-        let hash_to_id_key = self.transaction_hash_to_id_key_name(&new_hash);
-
-        let (submitted_transaction_string, nonce) =
-            submitted_transaction.to_redis_string_with_nonce();
-
-        // Now perform the atomic update
-        self.with_lock_check(|pipeline| {
-            // Add new hash:id to submitted (keeping old ones)
-            pipeline.zadd(&submitted_key, &submitted_transaction_string, nonce);
-
-            // Still maintain separate hash-to-ID mapping for backward compatibility
-            pipeline.set(&hash_to_id_key, &submitted_transaction.transaction_id);
-
-            // Simply push the new attempt to the attempts list
-            pipeline.lpush(&attempts_list_key, &attempt_json);
+        self.execute_with_watch_and_retry(&replacement::Project {
+            keys: &self.keys,
+            submitted,
+            attempt: serde_json::to_string(&attempt)?,
         })
         .await
     }

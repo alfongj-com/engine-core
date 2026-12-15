@@ -379,28 +379,22 @@ impl<C: Chain> EoaExecutorWorker<C> {
             if recycled_nonces.is_empty() {
                 return Ok((total_sent as u32, true));
             }
-            // send_noop_transaction already commits each NOOP to Redis via
-            // process_noop_transactions before broadcasting.
-            let build_tasks = recycled_nonces
-                .into_iter()
-                .map(|nonce| self.send_noop_transaction(nonce));
-
-            let _send_results = futures::stream::iter(build_tasks)
-                .buffered(self.preparation_limit(true)?)
-                .collect::<Vec<_>>()
-                .await;
+            // Legacy holes are exceptional. Stop at the first uncertain
+            // identity so no higher NOOP or fresh send crosses the gap.
+            for nonce in recycled_nonces {
+                if let Err(error) = self.send_noop_transaction(nonce).await {
+                    tracing::warn!(nonce, "NOOP gap fill stopped before higher nonces");
+                    return Err(error);
+                }
+            }
         }
 
         Ok((total_sent as u32, false))
     }
 
-    fn preparation_limit(&self, noop: bool) -> Result<usize, EoaExecutorWorkerError> {
-        dispatch::preparation_limit(
-            self.preparation_concurrency,
-            self.broadcast_concurrency,
-            noop,
-        )
-        .ok_or_else(|| crate::recovery::eoa_required("Invalid EVM worker concurrency"))
+    fn preparation_limit(&self) -> Result<usize, EoaExecutorWorkerError> {
+        dispatch::preparation_limit(self.preparation_concurrency, self.broadcast_concurrency)
+            .ok_or_else(|| crate::recovery::eoa_required("Invalid EVM worker concurrency"))
     }
 
     /// Quote requests may overlap. Nonces, gas checks, retry budgets and
@@ -418,7 +412,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .map(|(tx, nonce)| self.prepare(tx, nonce, &fees))
             .collect::<Vec<_>>();
         let prepared = futures::stream::iter(builds)
-            .buffered(self.preparation_limit(false)?)
+            .buffered(self.preparation_limit()?)
             .collect::<Vec<_>>()
             .await;
         let retryable = prepared.iter().any(|result| {

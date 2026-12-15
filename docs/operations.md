@@ -117,7 +117,7 @@ Read [the attribution requirements](design/confirmation-identity.md).
 | Queue setting under `APP__QUEUE__` | Default | Trade-off |
 | --- | ---: | --- |
 | `EOA_MAX_INFLIGHT` | 50 | Fresh nonce window per address and chain, 1–4096. Chain 1628 caps it at 20. Delegated senders or failed delegation reads cap it at one. Stay within the provider's sender queue and your fee budget. |
-| `EOA_PREPARATION_CONCURRENCY` | 32 | 1–128 gas checks, builds and signatures per worker. Size for RPC and signer capacity. NOOPs use the smaller of both concurrency settings and 32. |
+| `EOA_PREPARATION_CONCURRENCY` | 32 | 1–128 gas checks, builds and signatures per worker. Size for RPC and signer capacity. Legacy NOOPs run one at a time and stop on an uncertain response. |
 | `EOA_BROADCAST_CONCURRENCY` | 32 | 1–128 per worker. Initial grants cover up to 64 transactions, recovery grants up to 32. Higher values can increase provider pressure. |
 | `EOA_EXECUTOR_WORKERS` | 100 | Enough workers for independent wallet and chain pairs. |
 | `SOLANA_EXECUTOR_WORKERS` | 100 | Covers initial submissions and subsequent reconciliation work. |

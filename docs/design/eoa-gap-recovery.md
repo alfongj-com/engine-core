@@ -21,15 +21,15 @@ wires; replay itself never signs or changes fees.
    EOA owner. A crash/error consumes the reservation.
 2. Verify prior finality checkpoint continuity. Consider at most 32 consecutive
    nonce slots, starting at the currently observed `latest` nonce.
-3. Resolve one submitted member per nonce. Missing membership or an unsupported
-   NOOP gap stops the round; do not skip it and flood higher nonces.
-4. Read one newest existing EOA attempt from the independent journal. Initial
+3. Resolve one submitted member per nonce. Stop at a missing member. A NOOP
+   uses the reserved ID for this chain, sender and nonce.
+4. Read the newest EOA attempt or the sole NOOP wire from the journal. Initial
    acknowledged wires are not retained in Redis's attempt list. Reject terminal,
    quarantined, wrong-kind/replay-key and halted-chain records.
 5. Decode the journal's EIP-2718 bytes; require complete consumption, identical
    re-encoding and matching nonce/hash. Verify admitted sender/chain/nonce and
-   durable attempt membership. Recheck ownership and existing `before_eoa`
-   authorization immediately before sending those bytes.
+   durable attempt membership. Recheck owner and journal authorization.
+   Repair any missing replacement hash in Redis before sending those bytes.
 6. On any RPC error or wrong returned hash, keep all evidence and stop this round.
    Already-known is still an unknown result. No replay response is a receipt,
    terminal outcome, fresh attempt identity or useful-progress scheduling signal.
@@ -49,7 +49,7 @@ request latencies plus storage work. No lifetime retry limit or global provider
 quota is implied. Existing borrowed recovery has separate bounds.
 
 The journal getter returns one row; database work may still scan/sort that ID's
-replacement history. Missing/corrupt authority, missing projection, NOOP gaps and
+replacement history. Missing/corrupt authority, missing projection and
 permanent rejection can remain unresolved. The feature does not weaken FULL
 journal durability, terminal finality, admission identity, or lease fencing.
 

@@ -4,6 +4,12 @@ use std::time::Duration;
 const MAX_RECOVERY_GROUP: usize = 32;
 const MAX_FRESH_GROUP: usize = 64;
 
+/// Wait one minute after the original submission, then back off to
+/// sixteen minutes. Exact-wire recovery has its own shorter cadence.
+pub(super) fn replacement_delay_ms(attempts: usize) -> u64 {
+    60_000 << attempts.saturating_sub(1).min(4)
+}
+
 pub(super) const MAX_RECEIPTS_PER_POLL: usize = 1024;
 
 // A fully reconciled busy page earns one early check. Every read still
@@ -74,17 +80,13 @@ pub(super) fn window(configured: u64, chain: u64, delegated: Option<bool>) -> u6
     }
 }
 
-/// Normal preparation is independent of the send window. A gap-filling
-/// NOOP combines both phases and retains its existing ceiling of 32.
-pub(super) fn preparation_limit(preparation: usize, broadcast: usize, noop: bool) -> Option<usize> {
+/// Preparation is independent of the send window. Legacy NOOP holes are
+/// handled in nonce order outside this concurrent preparation path.
+pub(super) fn preparation_limit(preparation: usize, broadcast: usize) -> Option<usize> {
     if !(1..=128).contains(&preparation) || !(1..=128).contains(&broadcast) {
         return None;
     }
-    Some(if noop {
-        preparation.min(broadcast).min(32)
-    } else {
-        preparation
-    })
+    Some(preparation)
 }
 
 pub(super) fn layout(concurrency: usize, fresh: bool) -> Option<(usize, usize)> {

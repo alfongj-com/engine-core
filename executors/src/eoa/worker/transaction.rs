@@ -348,7 +348,19 @@ impl<C: Chain> EoaExecutorWorker<C> {
     ) -> Result<SubmittedNoopTransaction, EoaExecutorWorkerError> {
         self.store.ensure_eoa_lock_owned().await?;
         let recovery_id = crate::recovery::reserve_noop(self.chain_id, self.eoa, nonce).await?;
-        let tx = self.build_and_sign_noop_transaction(nonce).await?;
+        let retained = if let Some(journal) = engine_core::recovery::global() {
+            let replay = format!("evm:{}:{:#x}:{nonce}", self.chain_id, self.eoa);
+            journal
+                .latest_noop_attempt(&recovery_id, &replay)
+                .await
+                .map_err(crate::recovery::eoa_journal_error)?
+        } else {
+            None
+        };
+        let tx = match retained {
+            Some(attempt) => crate::recovery::decode_retained_evm(&attempt, nonce)?,
+            None => self.build_and_sign_noop_transaction(nonce).await?,
+        };
 
         self.authorize_while_owned(crate::recovery::before_noop(
             &recovery_id,
@@ -360,8 +372,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
         // The nonce is durably assigned even if dispatch is rejected or its
         // response is lost. Remove it from recycling before contacting the node.
-        // NOOP has no borrowed retry slot: an absent attempt stays submitted for
-        // finality polling or explicit offline reconciliation using journal bytes.
+        // NOOP has no borrowed retry slot. Gap replay reuses this exact wire.
         let submitted = SubmittedNoopTransaction {
             nonce,
             transaction_hash: tx.hash().to_string(),

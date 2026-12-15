@@ -1,10 +1,5 @@
 //! Bounded replay of retained EOA wires after a nonce rollback or long stall.
 //! Redis holds scheduling hints; the independent journal supplies the only wire.
-use alloy::{
-    consensus::{Transaction, TxEnvelope},
-    eips::eip2718::{Decodable2718, Encodable2718},
-    primitives::B256,
-};
 use engine_core::{chain::Chain, recovery};
 use serde::{Deserialize, Serialize};
 use twmq::redis::AsyncCommands;
@@ -171,55 +166,34 @@ impl<C: Chain> EoaExecutorWorker<C> {
             let Some(member) = members.first() else {
                 break;
             };
-            if member.nonce != nonce
-                || member.transaction_id == crate::eoa::store::NO_OP_TRANSACTION_ID
-            {
-                break; // A missing/unsupported gap must never spray higher nonces.
+            if member.nonce != nonce {
+                return Err(invalid("Gap recovery index changed"));
             }
-            let id = &member.transaction_id;
+            let noop = member.transaction_id == crate::eoa::store::NO_OP_TRANSACTION_ID;
             let expected_key = format!("evm:{}:{:#x}:{nonce}", self.chain_id, self.eoa);
-            let Some(attempt) = journal
-                .latest_eoa_attempt(id, &expected_key)
-                .await
-                .map_err(crate::recovery::eoa_journal_error)?
-            else {
+            let noop_id;
+            let (kind, id, attempt) = if noop {
+                noop_id = format!("__engine_noop:{}:{:#x}:{nonce}", self.chain_id, self.eoa);
+                (
+                    "eoa_noop",
+                    noop_id.as_str(),
+                    journal.latest_noop_attempt(&noop_id, &expected_key).await,
+                )
+            } else {
+                let id = member.transaction_id.as_str();
+                (
+                    "eoa",
+                    id,
+                    journal.latest_eoa_attempt(id, &expected_key).await,
+                )
+            };
+            let Some(attempt) = attempt.map_err(crate::recovery::eoa_journal_error)? else {
                 break;
             };
-            let admission = journal
-                .admission("eoa", id)
-                .await
-                .map_err(crate::recovery::eoa_journal_error)?
-                .ok_or_else(|| invalid("Gap recovery admission disappeared"))?;
-            let request: EoaTransactionRequest =
-                serde_json::from_value(admission.payload).map_err(invalid)?;
-            let wire = attempt
-                .get("signedTransaction")
-                .and_then(|x| x.as_str())
-                .ok_or_else(|| invalid("Gap recovery wire is missing"))?;
-            let wire = hex::decode(
-                wire.strip_prefix("0x")
-                    .ok_or_else(|| invalid("Invalid wire prefix"))?,
-            )
-            .map_err(invalid)?;
-            let mut remaining = wire.as_slice();
-            let envelope = TxEnvelope::decode_2718(&mut remaining).map_err(invalid)?;
-            if !remaining.is_empty() || envelope.encoded_2718() != wire || envelope.nonce() != nonce
-            {
-                return Err(invalid("Gap recovery wire or nonce is inconsistent"));
-            }
-            let signed = envelope.into_signed();
-            let saved_hash: B256 = serde_json::from_value(
-                attempt
-                    .get("transactionHash")
-                    .cloned()
-                    .ok_or_else(|| invalid("Gap recovery hash is missing"))?,
-            )
-            .map_err(invalid)?;
-            if signed.hash() != &saved_hash || request.transaction_id != *id {
-                return Err(invalid("Gap recovery identity is inconsistent"));
-            }
+            let signed = crate::recovery::decode_retained_evm(&attempt, nonce)?;
+            let saved_hash = *signed.hash();
             crate::finality::validate_eoa_confirmation(
-                "eoa",
+                kind,
                 id,
                 self.chain_id,
                 self.eoa,
@@ -237,9 +211,49 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     pipe.set(&key, &encoded);
                 })
                 .await?;
-            self.authorize_while_owned(crate::recovery::before_eoa(&request, &signed))
+            if noop {
+                if member.transaction_hash != saved_hash.to_string() {
+                    return Err(invalid("NOOP projection disagrees with retained identity"));
+                }
+                self.authorize_while_owned(crate::recovery::before_noop(
+                    id,
+                    self.chain_id,
+                    self.eoa,
+                    &signed,
+                ))
                 .await?;
-            match self.broadcast_wire(saved_hash, &wire).await {
+            } else {
+                let admission = journal
+                    .admission(kind, id)
+                    .await
+                    .map_err(crate::recovery::eoa_journal_error)?
+                    .ok_or_else(|| invalid("Gap recovery admission disappeared"))?;
+                let request: EoaTransactionRequest =
+                    serde_json::from_value(admission.payload).map_err(invalid)?;
+                if request.transaction_id != id {
+                    return Err(invalid("Gap recovery identity is inconsistent"));
+                }
+                self.authorize_while_owned(crate::recovery::before_eoa(&request, &signed))
+                    .await?;
+                if member.transaction_hash != saved_hash.to_string() {
+                    // A crash after authorizing a bump may leave only an
+                    // older hash in Redis. Restore receipt visibility before
+                    // dispatch. An existing member is an idempotent no-op.
+                    self.store
+                        .add_gas_bump_attempt(
+                            &SubmittedTransactionDehydrated {
+                                nonce,
+                                transaction_id: id.to_owned(),
+                                transaction_hash: saved_hash.to_string(),
+                                queued_at: member.queued_at,
+                                submitted_at: now,
+                            },
+                            signed.clone(),
+                        )
+                        .await?;
+                }
+            }
+            match self.broadcast_signed(signed).await {
                 Ok(()) => {}
                 Err(error) => {
                     tracing::warn!(nonce, error = %engine_core::error::rpc_error_diagnostic(&error),

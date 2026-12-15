@@ -5,6 +5,7 @@ use alloy::{
     consensus::{Transaction, TxEnvelope},
     eips::eip2718::{Decodable2718, Encodable2718},
 };
+use engine_core::recovery::MAX_REBUILD_ATTEMPTS;
 use serde_json::Value;
 use twmq::redis::Script;
 
@@ -46,8 +47,23 @@ static REBUILD_MISSING_INTENT_SCRIPT: std::sync::LazyLock<Script> = std::sync::L
             local next_nonce = tonumber(ARGV[5])
             local attempts = cjson.decode(ARGV[6])
             local submitted = cjson.decode(ARGV[7])
+            -- Older releases appended timestamp variants of the same
+            -- hash. Recheck the *entire* validated group under the token
+            -- before deleting any duplicates. No unknown row may disappear.
+            local kept = cjson.decode(ARGV[12])
+            local obsolete = cjson.decode(ARGV[13])
+            if next_nonce then
+                local n = next_nonce - 1
+                if redis.call('ZCOUNT',KEYS[5],n,n) ~= #kept + #obsolete then return -1 end
+                for _, rows in ipairs({kept, obsolete}) do
+                    for _, member in ipairs(rows) do
+                        if tonumber(redis.call('ZSCORE',KEYS[5],member)) ~= n then return -1 end
+                    end
+                end
+            end
             local function restore_binding()
-                local changed=missing_alias
+                local changed=missing_alias or #obsolete > 0
+                for _, member in ipairs(obsolete) do redis.call('ZREM',KEYS[5],member) end
                 if not high or tonumber(high)<next_nonce then
                     redis.call('SET',KEYS[6],ARGV[5]);changed=true
                 end
@@ -85,7 +101,7 @@ static REBUILD_MISSING_INTENT_SCRIPT: std::sync::LazyLock<Script> = std::sync::L
                 end
                 return 0
             end
-            if redis.call('EXISTS',KEYS[1]) == 1
+            if redis.call('EXISTS',KEYS[1]) == 1 or #kept > 0
                 or redis.call('ZSCORE',KEYS[2],ARGV[1]) ~= false
                 or redis.call('HEXISTS',KEYS[3],ARGV[1]) == 1
                 or redis.call('EXISTS',KEYS[4]) == 1 then return -1 end
@@ -121,7 +137,10 @@ impl super::atomic::AtomicEoaExecutorStore {
         let conflict = || TransactionStoreError::TransactionConflict {
             transaction_id: request.transaction_id.clone(),
         };
-        if request.from != self.eoa || request.chain_id != self.chain_id {
+        if request.from != self.eoa
+            || request.chain_id != self.chain_id
+            || retained.len() > MAX_REBUILD_ATTEMPTS
+        {
             return Err(conflict());
         }
         let payload = serde_json::to_string(request)?;
@@ -189,40 +208,72 @@ impl super::atomic::AtomicEoaExecutorStore {
                 return Err(conflict());
             }
         }
-        // Initial submissions need not have an attempt-list entry. Read a
-        // bounded literal submitted member, then recheck that exact witness in
-        // Lua under the same EOA owner token; never infer it from nonce progress.
-        let mut submitted_witness = String::new();
+        // Read legacy timestamp duplicates in bounded pages, retaining
+        // one actual member per SQL hash. Require a complete, exact group
+        // before rewriting anything and cap both row count and memory.
+        let mut kept = std::collections::BTreeMap::<String, (u64, String)>::new();
+        let mut obsolete = Vec::new();
         if let Some(nonce) = nonce {
-            let rows: Vec<SubmittedTransactionStringWithNonce> = twmq::redis::cmd("ZRANGEBYSCORE")
-                .arg(self.submitted_transactions_zset_name())
-                .arg(nonce)
-                .arg(nonce)
-                .arg("WITHSCORES")
-                .arg("LIMIT")
-                .arg(0)
-                .arg(129)
-                .query_async(&mut self.redis.clone())
-                .await?;
-            if rows.len() > 128 {
-                return Err(conflict());
-            }
-            for row in rows {
-                let parsed =
-                    SubmittedTransactionDehydrated::from_redis_strings(std::slice::from_ref(&row));
-                let Some(member) = parsed.first() else {
-                    return Err(conflict());
-                };
-                if member.transaction_id != request.transaction_id
-                    || !attempts
-                        .iter()
-                        .any(|a| a.details.hash().to_string() == member.transaction_hash)
-                {
+            let authorized: std::collections::HashSet<_> = attempts
+                .iter()
+                .map(|a| a.details.hash().to_string())
+                .collect();
+            let mut offset = 0usize;
+            let mut bytes = 0usize;
+            const PAGE: usize = 128;
+            loop {
+                let rows: Vec<SubmittedTransactionStringWithNonce> =
+                    twmq::redis::cmd("ZRANGEBYSCORE")
+                        .arg(self.submitted_transactions_zset_name())
+                        .arg(nonce)
+                        .arg(nonce)
+                        .arg("WITHSCORES")
+                        .arg("LIMIT")
+                        .arg(offset)
+                        .arg(PAGE)
+                        .query_async(&mut self.redis.clone())
+                        .await?;
+                let count = rows.len();
+                offset += count;
+                if offset > MAX_UNFINALIZED_ATTEMPTS as usize {
                     return Err(conflict());
                 }
-                submitted_witness = row.0;
+                for row in rows {
+                    bytes = bytes.saturating_add(row.0.len());
+                    if bytes > 32 * 1024 * 1024 {
+                        return Err(conflict());
+                    }
+                    let member = SubmittedTransactionDehydrated::from_redis_strings(
+                        std::slice::from_ref(&row),
+                    )
+                    .pop()
+                    .ok_or_else(conflict)?;
+                    if member.transaction_id != request.transaction_id
+                        || !authorized.contains(&member.transaction_hash)
+                    {
+                        return Err(conflict());
+                    }
+                    let fresh = (member.submitted_at, row.0);
+                    match kept.entry(member.transaction_hash) {
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(fresh);
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut slot) => {
+                            if fresh.0 > slot.get().0 {
+                                obsolete.push(slot.insert(fresh).1);
+                            } else {
+                                obsolete.push(fresh.1);
+                            }
+                        }
+                    }
+                }
+                if count < PAGE {
+                    break;
+                }
             }
         }
+        let kept: Vec<_> = kept.into_values().map(|(_, row)| row).collect();
+        let submitted_witness = kept.first().cloned().unwrap_or_default();
         let borrowed = attempts.last().map(|a| BorrowedTransactionData {
             transaction_id: request.transaction_id.clone(),
             signed_transaction: a.details.clone(),
@@ -278,6 +329,8 @@ impl super::atomic::AtomicEoaExecutorStore {
             .arg(self.worker_id())
             .arg(submitted_witness)
             .arg(borrowed_witness.unwrap_or_default())
+            .arg(serde_json::to_string(&kept)?)
+            .arg(serde_json::to_string(&obsolete)?)
             .invoke_async(&mut self.redis.clone())
             .await?;
         if result == -2 {
@@ -365,6 +418,70 @@ mod tests {
         if !keys.is_empty() {
             let _: usize = store.redis.clone().del(keys).await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+    async fn replayed_hashes_are_idempotent_and_legacy_duplicates_are_repairable() {
+        let (store, request, history, key) = fixture().await;
+        store
+            .rebuild_missing_intent(&request, Some(&key), &history)
+            .await
+            .unwrap();
+        let original = store
+            .peek_borrowed_transactions()
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mut tx: SubmittedTransactionDehydrated = (&original).into();
+        let zset = store.submitted_transactions_zset_name();
+        let mut conn = store.redis.clone();
+        let mut duplicates = Vec::new();
+        for timestamp in 1..=129 {
+            tx.submitted_at = timestamp;
+            assert!(
+                !store
+                    .add_gas_bump_attempt(&tx, original.signed_transaction.clone())
+                    .await
+                    .unwrap()
+            );
+            duplicates.push((tx.nonce, tx.to_redis_string_with_nonce().0));
+        }
+        assert_eq!(store.get_submitted_transactions_count().await.unwrap(), 2);
+        assert_eq!(
+            store
+                .get_transaction_attempts_count(&tx.transaction_id)
+                .await
+                .unwrap(),
+            2
+        );
+        let _: () = conn.zadd_multiple(&zset, &duplicates).await.unwrap();
+        // An invalid member late in the group vetoes the whole repair.
+        let bad = "zzzz:alien:1:2";
+        let _: () = conn.zadd(&zset, bad, tx.nonce).await.unwrap();
+        assert!(
+            store
+                .rebuild_missing_intent(&request, Some(&key), &history)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.get_submitted_transactions_count().await.unwrap(), 132);
+        let _: () = conn.zrem(&zset, bad).await.unwrap();
+        assert!(
+            store
+                .rebuild_missing_intent(&request, Some(&key), &history)
+                .await
+                .unwrap()
+        );
+        assert_eq!(store.get_submitted_transactions_count().await.unwrap(), 2);
+        assert!(
+            !store
+                .rebuild_missing_intent(&request, Some(&key), &history)
+                .await
+                .unwrap()
+        );
+        cleanup(store).await;
     }
 
     #[tokio::test]

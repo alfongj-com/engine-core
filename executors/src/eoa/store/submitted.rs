@@ -202,13 +202,15 @@ static SUBMITTED_NONCE_GROUPS_SCRIPT: std::sync::LazyLock<twmq::redis::Script> =
     std::sync::LazyLock::new(|| {
         twmq::redis::Script::new(
             r#"
+            -- Process a prefix of whole groups. Large pages must make
+            -- progress without dropping any sibling of a winning hash.
             local total = 0
-            for _, nonce in ipairs(ARGV) do
-                total = total + redis.call('ZCOUNT', KEYS[1], nonce, nonce)
-                if total > 4096 then return redis.error_reply('Finality cleanup group budget exceeded') end
-            end
             local rows = {}
             for _, nonce in ipairs(ARGV) do
+                local size = redis.call('ZCOUNT', KEYS[1], nonce, nonce)
+                if size > 4096 then return redis.error_reply('Oversized legacy nonce group requires offline repair') end
+                if total + size > 4096 then break end
+                total = total + size
                 local group = redis.call('ZRANGEBYSCORE', KEYS[1], nonce, nonce, 'WITHSCORES')
                 for _, value in ipairs(group) do rows[#rows + 1] = value end
             end

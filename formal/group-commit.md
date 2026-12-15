@@ -102,8 +102,9 @@ retract a network call. Applying results still requires a fenced Redis write.
 [Three Kani proofs](rust/src/lib.rs) import [the production decisions](../executors/src/eoa/worker/dispatch.rs).
 
 - Gas estimation and signing can use the full preparation limit independently
-  of the broadcast limit. A NOOP combines preparation and broadcast and uses
-  the minimum of both settings and 32. Out-of-range settings are rejected.
+  of the broadcast limit. Out-of-range settings are rejected. Legacy NOOPs
+  run in nonce order and stop at the first error. The NOOP loop is tested
+  with a lost response and exact replay in the real worker.
   [A blocked gas lookup](eoa.md#broadcast-concurrency-correspondence) tests
   the connection to the async worker.
 - For each RPC limit from 1 to 128 the producer uses the minimum number of

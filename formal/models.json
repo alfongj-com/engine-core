@@ -3592,5 +3592,65 @@
     "config": "ChainFence_replay.cfg",
     "expected": "invariant:NoReplay",
     "kind": "witness"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_order.cfg",
+    "expected": "invariant:JournalFirst",
+    "kind": "fault"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_duplicates.cfg",
+    "expected": "invariant:NoDuplicates",
+    "kind": "fault"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_cap.cfg",
+    "expected": "invariant:Rebuildable",
+    "kind": "fault"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_rapid.cfg",
+    "expected": "invariant:NoEarlyBump",
+    "kind": "fault"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_stale.cfg",
+    "expected": "invariant:NoStaleProjection",
+    "kind": "fault"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_noop.cfg",
+    "expected": "invariant:NoNoopReplacement",
+    "kind": "fault"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_gap.cfg",
+    "expected": "invariant:StopsAtGap",
+    "kind": "fault"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_recover.cfg",
+    "expected": "invariant:NoRepairedSend",
+    "kind": "witness"
+  },
+  {
+    "module": "Replacement",
+    "config": "Replacement_full.cfg",
+    "expected": "invariant:NoFullReplay",
+    "kind": "witness"
   }
 ]

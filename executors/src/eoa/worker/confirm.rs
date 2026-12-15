@@ -1,4 +1,5 @@
 use alloy::{
+    consensus::Transaction,
     primitives::B256,
     providers::{Provider, RootProvider},
     rpc::types::BlockNumberOrTag,
@@ -564,6 +565,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .get_submitted_transactions_for_nonce(expected_nonce)
             .await?;
 
+        // Never let one nonce outgrow the journal or the offline rebuild
+        // group. Exact-wire replay and finality polling continue at the cap.
+        if submitted_transactions.len() >= engine_core::recovery::MAX_REBUILD_ATTEMPTS {
+            return Ok(false);
+        }
         // Identify newest transaction and validate stall age via lightweight HMGET
         // before spending receipt RPCs on transactions that are ineligible for a bump.
         let newest_transaction = if submitted_transactions.len() == 1 {
@@ -601,15 +607,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
             "Found newest transaction for gas bump"
         );
 
-        let time_since_queuing = EoaExecutorStore::now().saturating_sub(created_at);
-        if time_since_queuing < NONCE_STALL_LIMIT_MS {
-            tracing::warn!(
-                transaction_id = ?transaction_id,
-                nonce = expected_nonce,
-                time_since_queuing = time_since_queuing,
-                stall_timeout = NONCE_STALL_LIMIT_MS,
-                "Transaction has not been queued for long enough, skipping gas bump"
-            );
+        let delay = super::dispatch::replacement_delay_ms(submitted_transactions.len());
+        let last_submission = created_at.max(newest_transaction.submitted_at);
+        if EoaExecutorStore::now().saturating_sub(last_submission) < delay
+            || !self.store.claim_replacement(expected_nonce, delay).await?
+        {
             return Ok(false);
         }
 
@@ -727,6 +729,26 @@ impl<C: Chain> EoaExecutorWorker<C> {
             );
             return Ok(false);
         };
+        // KMS can return a different signature for identical fees. Check
+        // prices against the latest durable wire before requesting one.
+        if let Some(journal) = engine_core::recovery::global() {
+            let replay = format!("evm:{}:{:#x}:{expected_nonce}", self.chain_id, self.eoa);
+            let retained = journal
+                .latest_eoa_attempt(transaction_id, &replay)
+                .await
+                .map_err(crate::recovery::eoa_journal_error)?
+                .ok_or_else(|| crate::recovery::eoa_required("Missing prior EVM attempt"))?;
+            let prior = crate::recovery::decode_retained_evm(&retained, expected_nonce)?;
+            crate::recovery::validate_eoa_wire(&user_request, &prior)?;
+            let old = (prior.max_fee_per_gas(), prior.max_priority_fee_per_gas());
+            let new = (
+                bumped_typed_tx.max_fee_per_gas(),
+                bumped_typed_tx.max_priority_fee_per_gas(),
+            );
+            if new.1.is_some() != old.1.is_some() || new.0 < old.0 || new.1 < old.1 || new == old {
+                return Ok(false);
+            }
+        }
         let bumped_tx = match self
             .sign_transaction(bumped_typed_tx, &user_request.signing_credential)
             .await
@@ -743,8 +765,12 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
         };
 
-        // Record the gas bump attempt
-        self.store
+        // The journal is the authority. A refused grant must leave no
+        // Redis evidence. Gap replay repairs a crash after the grant.
+        self.authorize_while_owned(crate::recovery::before_eoa(&user_request, &bumped_tx))
+            .await?;
+        let fresh = self
+            .store
             .add_gas_bump_attempt(
                 &SubmittedTransactionDehydrated {
                     nonce: expected_nonce,
@@ -757,9 +783,10 @@ impl<C: Chain> EoaExecutorWorker<C> {
             )
             .await?;
 
-        // Send the bumped transaction
-        self.authorize_while_owned(crate::recovery::before_eoa(&user_request, &bumped_tx))
-            .await?;
+        if !fresh {
+            return Ok(false);
+        }
+        self.store.ensure_eoa_lock_owned().await?;
         match self.broadcast_signed(bumped_tx).await {
             Ok(_) => {
                 tracing::info!(

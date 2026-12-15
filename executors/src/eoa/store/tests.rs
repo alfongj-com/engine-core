@@ -1166,6 +1166,82 @@ async fn reverted_receipt_fails_once_without_retrying_or_recycling_nonce() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn replacement_limit_and_cooldown_are_fenced_by_owner_and_hash() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let id = "bound:member";
+    let mut conn = fixture.shared.clone();
+    let original: SubmittedTransactionDehydrated = borrowed(id, 7).into();
+    let _: () = conn
+        .zadd(
+            owner.submitted_transactions_zset_name(),
+            original.to_redis_string_with_nonce().0,
+            7,
+        )
+        .await
+        .unwrap();
+    assert!(owner.claim_replacement(7, 60_000).await.unwrap());
+    assert!(!owner.claim_replacement(7, 60_000).await.unwrap());
+    let bound = engine_core::recovery::MAX_REBUILD_ATTEMPTS;
+    for n in 1..bound {
+        let replacement = borrowed(id, 7);
+        let mut tx: SubmittedTransactionDehydrated = (&replacement).into();
+        assert!(
+            owner
+                .add_gas_bump_attempt(&tx, replacement.signed_transaction.clone())
+                .await
+                .unwrap()
+        );
+        tx.submitted_at += 1;
+        assert!(
+            !owner
+                .add_gas_bump_attempt(&tx, replacement.signed_transaction)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            owner.get_submitted_transactions_count().await.unwrap() as usize,
+            n + 1
+        );
+    }
+    let extra = borrowed(id, 7);
+    let tx: SubmittedTransactionDehydrated = (&extra).into();
+    assert!(matches!(
+        owner
+            .add_gas_bump_attempt(&tx, extra.signed_transaction.clone())
+            .await,
+        Err(TransactionStoreError::CapacityExceeded)
+    ));
+    assert_eq!(
+        owner.get_transaction_attempts_count(id).await.unwrap() as usize,
+        bound - 1
+    );
+    assert!(
+        owner
+            .get_transaction_id_for_hash(&extra.hash)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let _: () = conn
+        .set(owner.eoa_lock_key_name(), "replacement-owner")
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner.claim_replacement(8, 60_000).await,
+        Err(TransactionStoreError::LockLost { .. })
+    ));
+    assert!(matches!(
+        owner
+            .add_gas_bump_attempt(&tx, extra.signed_transaction)
+            .await,
+        Err(TransactionStoreError::LockLost { .. })
+    ));
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn successful_receipt_still_confirms_once_and_retains_history() {
     mined_receipt_is_terminal(true).await;
 }
@@ -1255,6 +1331,73 @@ async fn retained_finality_backlog_is_bounded_independently_of_mempool_capacity(
         .await
         .unwrap();
     assert_eq!(owner.get_inflight_budget(50).await.unwrap(), 1);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn oversized_finality_page_makes_progress_in_whole_nonce_groups() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let hooks = fixture.webhook_queue().await;
+    let mut confirmed = vec![];
+    let mut members = Vec::new();
+    // 65 groups of 64 sibling hashes would previously wedge a cleanup
+    // request forever after exceeding the 4096-member validation budget.
+    for nonce in 0..65u64 {
+        let id = format!("group-{nonce}");
+        let request = serializable_request(&id);
+        owner.add_transaction(request).await.unwrap();
+        let mut hash = String::new();
+        for index in 0..64 {
+            hash = alloy::primitives::keccak256((nonce * 64 + index).to_be_bytes()).to_string();
+            let tx = SubmittedTransactionDehydrated {
+                nonce,
+                transaction_hash: hash.clone(),
+                transaction_id: id.clone(),
+                queued_at: 1,
+                submitted_at: 2,
+            };
+            members.push((nonce, tx.to_redis_string_with_nonce().0));
+        }
+        let receipt = serde_json::json!({"transactionHash":hash,"transactionIndex":"0x0","blockNumber":"0xa","blockHash":alloy::primitives::B256::repeat_byte(9),
+            "from":Address::ZERO,"to":Address::ZERO,"cumulativeGasUsed":"0x5208","gasUsed":"0x5208","effectiveGasPrice":"0x1","contractAddress":null,"logs":[],
+            "logsBloom":format!("0x{}","00".repeat(256)),"status":"0x1","type":"0x2"});
+        confirmed.push(ConfirmedTransaction {
+            nonce,
+            transaction_hash: hash,
+            transaction_id: id,
+            receipt: serde_json::from_value(receipt.clone()).unwrap(),
+            receipt_serialized: receipt.to_string(),
+            finality: fixture_finality(),
+        });
+    }
+    let _: () = twmq::redis::pipe()
+        .del(owner.pending_transactions_zset_name())
+        .zadd_multiple(owner.submitted_transactions_zset_name(), &members)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    for (settled, left) in [(64, 64), (1, 0)] {
+        let report = owner
+            .clean_submitted_transactions(
+                &confirmed,
+                crate::TransactionCounts {
+                    latest: 65,
+                    preconfirmed: 65,
+                },
+                hooks.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.moved_to_success, settled);
+        assert_eq!(
+            owner.get_submitted_transactions_count().await.unwrap(),
+            left
+        );
+    }
+    assert_eq!(owner.get_cached_transaction_count().await.unwrap(), 65);
     fixture.cleanup().await;
 }
 

@@ -156,6 +156,30 @@ impl Broadcast {
             Decision::Write(Phase::Bound) => {}
             _ => return Err(RecoveryError::Conflict),
         }
+        // Bind only one NOOP identity. For a user transaction cap distinct
+        // replacements inside the same SQLite transaction as the grant. The
+        // fresh path has no prior history and avoids the additional query.
+        if record.replay_key.is_some() {
+            if kind == "eoa_noop" {
+                return Err(RecoveryError::Conflict);
+            }
+            if kind == "eoa" {
+                let (count, used): (i64, i64) = conn
+                    .prepare_cached(
+                        "SELECT COUNT(*), COALESCE(SUM(length(CAST(payload AS BLOB))),0) +
+                     (SELECT length(CAST(payload AS BLOB)) FROM admissions WHERE id=?1)
+                     FROM (SELECT payload FROM attempts WHERE id=?1 LIMIT ?2)",
+                    )?
+                    .query_row(params![id, MAX_REBUILD_ATTEMPTS as i64], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?;
+                if count >= MAX_REBUILD_ATTEMPTS as i64
+                    || used > (MAX_REBUILD_BYTES - encoded.len()) as i64
+                {
+                    return Err(RecoveryError::Conflict);
+                }
+            }
+        }
         conn.prepare_cached("UPDATE admissions SET replay_key=? WHERE id=?")?
             .execute(params![key, id])?;
         conn.prepare_cached("INSERT INTO attempts(id,replay_key,digest,payload) VALUES(?,?,?,?)")?

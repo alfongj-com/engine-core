@@ -227,6 +227,33 @@ pub(crate) async fn reserve_noop(
     Ok(id)
 }
 
+/// Read a retained signed identity without granting broadcast permission.
+/// Callers must validate the exact admission and journal again before send.
+pub(crate) fn decode_retained_evm(
+    attempt: &serde_json::Value,
+    nonce: u64,
+) -> Result<Signed<TypedTransaction>, EoaExecutorWorkerError> {
+    use alloy::eips::eip2718::Decodable2718;
+    let invalid = || eoa_required("Malformed or inconsistent retained EVM identity");
+    let bytes = attempt
+        .get("signedTransaction")
+        .and_then(|x| x.as_str())
+        .and_then(|wire| wire.strip_prefix("0x"))
+        .ok_or_else(invalid)?;
+    let bytes = hex::decode(bytes).map_err(|_| invalid())?;
+    let mut remaining = bytes.as_slice();
+    let envelope = TxEnvelope::decode_2718(&mut remaining).map_err(|_| invalid())?;
+    if !remaining.is_empty()
+        || envelope.encoded_2718() != bytes
+        || envelope.nonce() != nonce
+        || attempt.get("transactionHash").and_then(|x| x.as_str())
+            != Some(envelope.tx_hash().to_string().as_str())
+    {
+        return Err(invalid());
+    }
+    Ok(envelope.into_signed())
+}
+
 pub(crate) async fn before_noop(
     id: &str,
     chain_id: u64,

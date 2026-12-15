@@ -168,9 +168,9 @@ the implementation regression, rather than a new TLC theorem, verifies this mapp
 NOOP now records its submitted hash and removes the recycled nonce before RPC,
 after the independent journal commits its wire. No reply/error can make that
 nonce available to another intent. A rejected or indefinitely absent NOOP has
-no automatic borrowed-wire retry slot: it requires explicit offline journal
-reconciliation. The model's conditional liveness must not be read as proving
-NOOP availability. Normal uncertain borrowed retries occur once per worker cycle,
+no borrowed-wire retry slot. Bounded gap replay reads its original journal
+wire. Permanent rejection can still require offline reconciliation.
+The model leaves NOOP availability open. Normal uncertain borrowed retries occur once per worker cycle,
 with a configurable broadcast-task ceiling (1–128, default 32) and at most 32
 receipt reads. Unknown-only cycles retain their one-second deadline. A mixed
 cycle can retry unknown attempts sooner if it makes progress on other work.
@@ -236,8 +236,7 @@ building and signing separately. It also accepts 1–128 with default 32.
 settings. [A blocked gas test](../executors/src/eoa/worker/send_dispatch_tests.rs)
 holds seven simultaneous estimates, withholds an eighth and checks no
 attempt exists before release, all with a one-slot send limit.
-NOOPs combine preparation and sending. The smallest of the two settings
-and 32 applies.
+NOOPs run one at a time. An uncertain result stops higher sends that cycle.
 Gap replay and fee bumps remain sequential. The [configuration tests](../server/src/config.rs)
 exercise the actual defaults and bounds with integer and string input.
 
@@ -246,6 +245,25 @@ The Rust proofs check limits and rounding. Already authorized work can
 overlap lease loss or a halt. Global provider rate limits, scheduling,
 Tokio behavior, task progress and measured process throughput remain
 outside these proofs.
+
+## Replacement
+
+[Replacement](tla/Replacement.tla) explores an original wire, two replacement
+slots and a fourth identity for the overflow control. The NOOP branch limits
+the replay key to its original wire. Each crash loses the in-flight phase.
+An owner can then reread the newest grant and restore its hash before a
+send. A replay cannot increase the index cardinality. Fault controls omit
+ordering, deduplication, capacity, the elapsed-time gate, ownership, the
+NOOP identity restriction or the stop after a lost response. Witnesses
+reach repair after a cut and replay at capacity.
+
+The clock is a readiness bit. Kani verifies the production cooldown
+calculation across all attempt counts. Redis tests exercise the timing
+claim, index, lock token and history bound. The [worker tests](../executors/src/eoa/worker/gap_replay_tests.rs)
+cut publication, inject a halt after a fee read and lose a NOOP send
+response. The model abstracts the byte limit as slot capacity and assumes
+truthful receipt observations. It establishes neither provider acceptance
+nor a time to finality.
 
 ## Exact-wire gap recovery correspondence
 

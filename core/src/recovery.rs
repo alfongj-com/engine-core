@@ -69,6 +69,10 @@ const HISTORY_INDEX_SQL: &str = "
     CREATE INDEX IF NOT EXISTS quarantined_admission_ids ON admissions(id) WHERE state='quarantined';
 ";
 const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
+/// An initial payload and its first wire always fit. Every subsequent
+/// replacement must leave this whole intent readable by offline repair.
+pub const MAX_REBUILD_ATTEMPTS: usize = 64;
+const MAX_REBUILD_BYTES: usize = MAX_RECORD_BYTES * 2;
 // Admission waits are bounded; reconciliation and existing broadcasts do not
 // consume these permits and can drain work while intake is overloaded.
 const MAX_CONCURRENT_ADMISSIONS: usize = 64;
@@ -1555,14 +1559,36 @@ impl RecoveryJournal {
         id: &str,
         expected_replay_key: &str,
     ) -> Result<Option<Value>> {
-        identity("eoa", id)?;
-        validate_replay_key("eoa", expected_replay_key)?;
+        self.latest_evm_attempt("eoa", id, expected_replay_key)
+            .await
+    }
+
+    /// A reserved NOOP can still be unsigned. Once bound, reuse the sole wire
+    /// even after a crash before publishing its Redis projection.
+    pub async fn latest_noop_attempt(
+        self: &Arc<Self>,
+        id: &str,
+        expected_replay_key: &str,
+    ) -> Result<Option<Value>> {
+        self.latest_evm_attempt("eoa_noop", id, expected_replay_key)
+            .await
+    }
+
+    async fn latest_evm_attempt(
+        self: &Arc<Self>,
+        kind: &'static str,
+        id: &str,
+        expected_replay_key: &str,
+    ) -> Result<Option<Value>> {
+        identity(kind, id)?;
+        validate_replay_key(kind, expected_replay_key)?;
         self.ensure_healthy().await?;
         let (id, expected) = (id.to_owned(), expected_replay_key.to_owned());
         self.db(move |conn| {
             let record = lookup_meta(conn, &id)?
                 .ok_or(RecoveryError::RecoveryRequired("untracked gap recovery"))?;
-            if record.kind != "eoa" || record.replay_key.as_deref() != Some(expected.as_str()) {
+            let unsigned_noop = kind == "eoa_noop" && record.replay_key.is_none();
+            if record.kind != kind || (!unsigned_noop && record.replay_key.as_deref() != Some(expected.as_str())) {
                 return Err(RecoveryError::Conflict);
             }
             if record.state != AdmissionState::Admitted {
@@ -1579,9 +1605,12 @@ impl RecoveryJournal {
                 .query_row([&id], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
             let Some((key, payload)) = row else {
+                if kind == "eoa_noop" && !unsigned_noop {
+                    return Err(RecoveryError::Storage);
+                }
                 return Ok(None);
             };
-            if key != expected {
+            if unsigned_noop || key != expected {
                 return Err(RecoveryError::Storage);
             }
             Ok(Some(

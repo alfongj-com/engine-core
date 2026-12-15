@@ -788,6 +788,94 @@ async fn sigkill_before_send_and_after_response_loss_preserves_exact_attempt_and
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn replacement_must_fit_offline_repair_byte_limit() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    admit(&j, "eoa", "bytes", request("bytes")).await;
+    // Use multibyte text to catch SQLite character counts in place of bytes.
+    let data = "é".repeat(510_000);
+    for n in 0..32 {
+        j.before_broadcast("eoa", "bytes", &key(0), json!({"n":n, "wire":data}))
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        j.before_broadcast("eoa", "bytes", &key(0), json!({"n":32, "wire":data}))
+            .await,
+        Err(RecoveryError::Conflict)
+    ));
+    assert_eq!(j.rebuild_page(None).await.unwrap()[0].attempts.len(), 32);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn bounded_eoa_history_retains_every_wire_and_one_noop_across_restart() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    admit(&j, "eoa", "bounded", request("bounded")).await;
+    for index in 0..MAX_REBUILD_ATTEMPTS {
+        j.before_broadcast("eoa", "bounded", &key(0), json!({"wire":index}))
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        j.before_broadcast("eoa", "bounded", &key(0), json!({"wire":"overflow"}))
+            .await,
+        Err(RecoveryError::Conflict)
+    ));
+    j.before_broadcast("eoa", "bounded", &key(0), json!({"wire":0}))
+        .await
+        .unwrap();
+    let noop = "__engine_noop:31337:0x1111111111111111111111111111111111111111:1";
+    admit(
+        &j,
+        "eoa_noop",
+        noop,
+        json!({"chainId":31337,"sender":"0x1111111111111111111111111111111111111111","nonce":1}),
+    )
+    .await;
+    assert!(
+        j.latest_noop_attempt(noop, &key(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    j.before_broadcast("eoa_noop", noop, &key(1), json!({"wire":"original"}))
+        .await
+        .unwrap();
+    drop(j);
+    let j = f.open().await;
+    assert_eq!(
+        j.latest_eoa_attempt("bounded", &key(0)).await.unwrap(),
+        Some(json!({"wire":MAX_REBUILD_ATTEMPTS-1}))
+    );
+    assert_eq!(
+        j.latest_noop_attempt(noop, &key(1)).await.unwrap(),
+        Some(json!({"wire":"original"}))
+    );
+    assert!(j.latest_noop_attempt(noop, &key(0)).await.is_err());
+    assert!(matches!(
+        j.before_broadcast("eoa_noop", noop, &key(1), json!({"wire":"fresh"}))
+            .await,
+        Err(RecoveryError::Conflict)
+    ));
+    j.before_broadcast("eoa_noop", noop, &key(1), json!({"wire":"original"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        RecoveryJournal::status(&f.path).unwrap().attempts as usize,
+        MAX_REBUILD_ATTEMPTS + 1
+    );
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn identical_attempt_replay_is_read_only_but_still_enforces_all_safety_fences() {
     let f = Fixture::fresh();
     f.initialize().await;

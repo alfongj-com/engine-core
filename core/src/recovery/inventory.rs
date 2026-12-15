@@ -260,15 +260,15 @@ impl RecoveryJournal {
                 }
                 let mut size = canonical(&admission.payload)?.len();
                 let mut statement = tx.prepare(
-                    "SELECT replay_key,digest,payload FROM attempts WHERE id=? ORDER BY sequence LIMIT 65",
+                    "SELECT replay_key,digest,payload FROM attempts WHERE id=? ORDER BY sequence LIMIT ?",
                 )?;
-                let rows = statement.query_map([&id], |row| Ok((
+                let rows = statement.query_map(params![id, MAX_REBUILD_ATTEMPTS as i64 + 1], |row| Ok((
                     row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
                 )))?;
                 let mut attempts = Vec::new();
                 for row in rows {
                     let (key, digest, encoded) = row?;
-                    if attempts.len() == 64 {
+                    if attempts.len() == MAX_REBUILD_ATTEMPTS {
                         return Err(RecoveryError::RecoveryRequired("intent exceeds offline repair history bound; export for reconciliation"));
                     }
                     if admission.replay_key.as_deref() != Some(key.as_str())
@@ -278,7 +278,7 @@ impl RecoveryJournal {
                     let attempt: Value = serde_json::from_str(&encoded).map_err(|_| RecoveryError::Storage)?;
                     if canonical(&attempt)? != encoded { return Err(RecoveryError::Storage); }
                     size = size.checked_add(encoded.len()).ok_or(RecoveryError::Storage)?;
-                    if size > 32 * 1024 * 1024 {
+                    if size > MAX_REBUILD_BYTES {
                         return Err(RecoveryError::RecoveryRequired("intent exceeds offline repair byte bound; export for reconciliation"));
                     }
                     attempts.push(attempt);
@@ -286,7 +286,7 @@ impl RecoveryJournal {
                 if admission.replay_key.is_some() != !attempts.is_empty() {
                     return Err(RecoveryError::Storage);
                 }
-                if !page.is_empty() && bytes + size > 32 * 1024 * 1024 { break; }
+                if !page.is_empty() && bytes + size > MAX_REBUILD_BYTES { break; }
                 bytes += size;
                 page.push(RebuildRecord { admission, attempts });
             }
@@ -451,7 +451,7 @@ mod tests {
         let journal = fixture.open().await;
         admit(&journal, "eoa", "intent", request("intent")).await;
         let key = "evm:31337:0x1111111111111111111111111111111111111111:0";
-        for n in 0..65 {
+        for n in 0..MAX_REBUILD_ATTEMPTS as u8 {
             journal
                 .before_broadcast(
                     "eoa",
@@ -462,6 +462,28 @@ mod tests {
                 .await
                 .unwrap();
         }
+        assert_eq!(
+            journal.rebuild_page(None).await.unwrap()[0].attempts.len(),
+            MAX_REBUILD_ATTEMPTS
+        );
+        assert!(matches!(
+            journal
+                .before_broadcast("eoa", "intent", key, json!({"wire":"extra"}))
+                .await,
+            Err(RecoveryError::Conflict)
+        ));
+        // A legacy database can already exceed this limit.
+        journal
+            .db(|db| {
+                db.execute(
+                    "INSERT INTO attempts(id,replay_key,digest,payload)
+                        SELECT id,replay_key,'legacy-overflow',payload FROM attempts LIMIT 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
         assert!(matches!(
             journal.rebuild_page(None).await,
             Err(RecoveryError::RecoveryRequired(_))

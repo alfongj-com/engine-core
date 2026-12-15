@@ -9,7 +9,8 @@ use crate::{
     webhook::{WebhookDestinationPolicy, WebhookJobHandler, WebhookRetryConfig},
 };
 use alloy::{
-    consensus::Transaction,
+    consensus::{Transaction, TxEnvelope},
+    eips::eip2718::Decodable2718,
     primitives::{Address, Bytes, U256},
     providers::ProviderBuilder,
     signers::local::PrivateKeySigner,
@@ -37,6 +38,8 @@ struct RpcState {
     acknowledge: bool,
     steal_owner: bool,
     stale_latest: bool,
+    halt_on_quote: bool,
+    estimates: usize,
 }
 
 async fn request(stream: &mut tokio::net::TcpStream) -> Value {
@@ -84,6 +87,9 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
         for scenario in [
             "bounded",
             "confirm-rollback",
+            "replacement",
+            "replacement-halt",
+            "noop-gap",
             "finalized-ahead",
             "finalized-ahead-without-pending",
             "stall",
@@ -207,13 +213,14 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
                             response["result"] = json!(block);
                         }
                         "eth_estimateGas" => {
+                            state.estimates += 1;
                             response["result"] = json!("0x5208");
                         }
                         "eth_feeHistory" => {
                             response["error"] = json!({"code":-32601,"message":"method not found"});
                         }
                         "eth_gasPrice" => {
-                            response["result"] = json!("0x1");
+                            response["result"] = json!("0x64");
                         }
                         "eth_getTransactionReceipt" => {
                             let hash = req["params"][0].as_str().unwrap();
@@ -227,6 +234,13 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
                     }
                     response.to_string()
                 };
+                if req["method"] == "eth_gasPrice" && observed.lock().unwrap().halt_on_quote {
+                    recovery::global()
+                        .unwrap()
+                        .halt_chain(31337, "late fork")
+                        .await
+                        .unwrap();
+                }
                 if observed.lock().unwrap().steal_owner {
                     let _: () = rpc_redis.set(&rpc_lock_key, "new-owner").await.unwrap();
                 }
@@ -315,7 +329,7 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
             signing_credential: SigningCredential::Environment { address: eoa },
             rpc_credentials: RpcCredentials::Configured,
             transaction_type_data: Some(TransactionTypeData::Legacy(TransactionLegacyData {
-                gas_price: Some(1),
+                gas_price: (!scenario.starts_with("replacement")).then_some(1),
             })),
         };
         let payload = serde_json::to_value(&tx).unwrap();
@@ -388,7 +402,7 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
         0
     );
     state.lock().unwrap().wires.clear();
-    let optimistic = worker
+    let mut optimistic = worker
         .store
         .get_optimistic_transaction_count()
         .await
@@ -400,7 +414,162 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
         .last_nonce_movement_at;
     let gap_key = worker.gap_replay_key();
     let mut connection = redis.clone();
+    let mut expected_attempts = 40;
+    let mut expected_recycled = 0;
     match scenario.as_str() {
+        "replacement" | "replacement-halt" => {
+            let mut original = worker
+                .store
+                .get_submitted_transactions_for_nonce(0)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            let key = worker.store.submitted_transactions_zset_name();
+            let _: () = connection
+                .hset(
+                    worker.store.transaction_data_key_name(&first_id),
+                    "created_at",
+                    1,
+                )
+                .await
+                .unwrap();
+            // The queue is old but the latest submission is fresh.
+            assert!(!worker.attempt_gas_bump_for_stalled_nonce(0).await.unwrap());
+            assert!(state.lock().unwrap().wires.is_empty());
+            let old = original.to_redis_string_with_nonce().0;
+            original.submitted_at = 2;
+            let _: () = twmq::redis::pipe()
+                .zrem(&key, old)
+                .zadd(&key, original.to_redis_string_with_nonce().0, 0)
+                .query_async(&mut connection)
+                .await
+                .unwrap();
+            state.lock().unwrap().halt_on_quote = scenario == "replacement-halt";
+            let result = worker.attempt_gas_bump_for_stalled_nonce(0).await;
+            if scenario == "replacement-halt" {
+                assert!(result.is_err());
+                assert!(state.lock().unwrap().wires.is_empty());
+                assert_eq!(
+                    worker
+                        .store
+                        .get_submitted_transactions_for_nonce(0)
+                        .await
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                assert_eq!(
+                    worker
+                        .store
+                        .get_transaction_attempts_count(&first_id)
+                        .await
+                        .unwrap(),
+                    0
+                );
+            } else {
+                assert!(result.unwrap());
+                expected_attempts += 1;
+                assert!(!worker.attempt_gas_bump_for_stalled_nonce(0).await.unwrap());
+                let wires = state.lock().unwrap().wires.clone();
+                assert_eq!(wires.len(), 1);
+                assert_ne!(wires[0], originals[0]);
+                let rows = worker
+                    .store
+                    .get_submitted_transactions_for_nonce(0)
+                    .await
+                    .unwrap();
+                assert_eq!(rows.len(), 2);
+                let bump = rows
+                    .iter()
+                    .find(|tx| tx.transaction_hash != original.transaction_hash)
+                    .unwrap();
+                assert_eq!(
+                    worker
+                        .store
+                        .get_transaction_attempts_count(&first_id)
+                        .await
+                        .unwrap(),
+                    1
+                );
+                // Cut the projection back to just before the authorized
+                // replacement was published. Replay repairs it from SQL.
+                let _: () = twmq::redis::pipe()
+                    .zrem(&key, bump.to_redis_string_with_nonce().0)
+                    .del(
+                        worker
+                            .store
+                            .transaction_hash_to_id_key_name(&bump.transaction_hash),
+                    )
+                    .del(worker.store.transaction_attempts_list_name(&first_id))
+                    .query_async(&mut connection)
+                    .await
+                    .unwrap();
+                worker.replay_submitted_gap(0, 40).await.unwrap();
+                assert_eq!(&state.lock().unwrap().wires[1], &wires[0]);
+                assert_eq!(
+                    worker
+                        .store
+                        .get_submitted_transactions_for_nonce(0)
+                        .await
+                        .unwrap()
+                        .len(),
+                    2
+                );
+                assert_eq!(
+                    worker
+                        .store
+                        .get_transaction_attempts_count(&first_id)
+                        .await
+                        .unwrap(),
+                    1
+                );
+            }
+        }
+        "noop-gap" => {
+            // Confirm that losing the first response stops the second
+            // filler, even when the first grant survived a publication cut.
+            worker.send_noop_transaction(42).await.unwrap();
+            let id = crate::recovery::reserve_noop(31337, eoa, 40).await.unwrap();
+            let first = worker.build_and_sign_noop_transaction(40).await.unwrap();
+            crate::recovery::before_noop(&id, 31337, eoa, &first)
+                .await
+                .unwrap();
+            let _: () = twmq::redis::pipe()
+                .set(worker.store.optimistic_transaction_count_key_name(), 43)
+                .zadd_multiple(
+                    worker.store.recycled_nonces_zset_name(),
+                    &[(40, 40), (41, 41)],
+                )
+                .query_async(&mut connection)
+                .await
+                .unwrap();
+            let estimates = {
+                let mut rpc = state.lock().unwrap();
+                rpc.wires.clear();
+                rpc.acknowledge = false;
+                rpc.estimates
+            };
+            assert!(matches!(
+                worker.send_flow().await,
+                Err(EoaExecutorWorkerError::TransactionSendError { .. })
+            ));
+            assert_eq!(worker.store.get_recycled_nonces().await.unwrap(), vec![41]);
+            assert_eq!(state.lock().unwrap().wires.len(), 1);
+            state.lock().unwrap().acknowledge = true;
+            worker.replay_submitted_gap(40, 42).await.unwrap();
+            let rpc = state.lock().unwrap();
+            assert_eq!(rpc.estimates, estimates);
+            assert_eq!(rpc.wires.len(), 2);
+            assert_eq!(rpc.wires[0], rpc.wires[1]);
+            assert_eq!(
+                *first.hash(),
+                alloy::primitives::keccak256(hex::decode(&rpc.wires[0][2..]).unwrap())
+            );
+            optimistic = 43;
+            expected_recycled = 1;
+            expected_attempts += 2;
+        }
         "normal" => {
             worker.replay_submitted_gap(0, 0).await.unwrap();
             assert!(state.lock().unwrap().wires.is_empty());
@@ -621,10 +790,13 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
             .unwrap(),
         optimistic
     );
-    assert_eq!(worker.store.get_recycled_nonces_count().await.unwrap(), 0);
+    assert_eq!(
+        worker.store.get_recycled_nonces_count().await.unwrap(),
+        expected_recycled
+    );
     assert_eq!(
         RecoveryJournal::status(&ledger).unwrap().attempts,
-        40,
+        expected_attempts,
         "exact replay must not append a new signed identity"
     );
     server.abort();

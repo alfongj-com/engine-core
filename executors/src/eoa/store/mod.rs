@@ -390,7 +390,9 @@ impl From<BorrowedTransactionData> for SubmittedTransactionDehydrated {
             transaction_hash: data.signed_transaction.hash().to_string(),
             transaction_id: data.transaction_id,
             queued_at: data.queued_at,
-            submitted_at: EoaExecutorStore::now(),
+            // A rebuilt reservation may already be submitted. Reuse its
+            // stable start time so an acknowledgement cannot append a duplicate.
+            submitted_at: data.borrowed_at,
         }
     }
 }
@@ -402,7 +404,9 @@ impl From<&BorrowedTransactionData> for SubmittedTransactionDehydrated {
             transaction_hash: data.signed_transaction.hash().to_string(),
             transaction_id: data.transaction_id.clone(),
             queued_at: data.queued_at,
-            submitted_at: EoaExecutorStore::now(),
+            // A rebuilt reservation may already be submitted. Reuse its
+            // stable start time so an acknowledgement cannot append a duplicate.
+            submitted_at: data.borrowed_at,
         }
     }
 }
@@ -622,14 +626,24 @@ impl EoaExecutorStore {
         let submitted_key = self.submitted_transactions_zset_name();
         let mut conn = self.redis.clone();
 
-        let results: Vec<SubmittedTransactionStringWithNonce> = conn
-            .zrangebyscore_withscores(&submitted_key, nonce, nonce)
+        let limit = engine_core::recovery::MAX_REBUILD_ATTEMPTS;
+        let results: Vec<SubmittedTransactionStringWithNonce> = twmq::redis::cmd("ZRANGEBYSCORE")
+            .arg(&submitted_key)
+            .arg(nonce)
+            .arg(nonce)
+            .arg("WITHSCORES")
+            .arg("LIMIT")
+            .arg(0)
+            .arg(limit + 1)
+            .query_async(&mut conn)
             .await?;
-
-        let submitted_txs: Vec<SubmittedTransactionDehydrated> =
-            SubmittedTransactionDehydrated::from_redis_strings(&results);
-
-        Ok(submitted_txs)
+        let members = SubmittedTransactionDehydrated::from_redis_strings(&results);
+        if results.len() > limit || members.len() != results.len() {
+            return Err(TransactionStoreError::InternalError {
+                message: "Reconcile oversized or malformed submitted nonce group".into(),
+            });
+        }
+        Ok(members)
     }
 
     /// Check EOA health (balance, etc.)

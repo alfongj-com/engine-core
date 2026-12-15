@@ -637,25 +637,30 @@ mod proofs {
     }
 
     #[kani::proof]
-    fn preparations_obey_their_own_limit_and_noops_share_both() {
+    fn preparations_obey_their_own_limit() {
         let p: usize = kani::any();
         let b: usize = kani::any();
-        let noop: bool = kani::any();
-        let actual = dispatch::preparation_limit(p, b, noop);
+        let actual = dispatch::preparation_limit(p, b);
         if p == 0 || b == 0 || p > 128 || b > 128 {
             assert!(actual.is_none(), "invalid preparation setting");
         } else {
-            let n = actual.unwrap();
-            if noop {
-                assert!(
-                    n > 0 && n <= p && n <= b && n <= 32,
-                    "NOOP obeys both limits"
-                );
-                assert!(n == p || n == b || n == 32, "NOOP can use available slots");
-            } else {
-                assert!(n == p, "independent preparation limit");
-            }
+            assert_eq!(actual, Some(p), "independent preparation limit");
         }
+    }
+
+    #[kani::proof]
+    fn replacement_cooldown_is_bounded_and_monotone() {
+        let attempts: usize = kani::any();
+        let delay = dispatch::replacement_delay_ms(attempts);
+        let expected = match attempts {
+            0 | 1 => 60_000,
+            2 => 120_000,
+            3 => 240_000,
+            4 => 480_000,
+            _ => 960_000,
+        };
+        assert_eq!(delay, expected, "replacement cooldown");
+        assert!(dispatch::replacement_delay_ms(attempts.saturating_add(1)) >= delay);
     }
 
     #[kani::proof]
@@ -1557,11 +1562,7 @@ mod tests {
         for p in (0..=129).chain([usize::MAX]) {
             for b in (0..=129).chain([usize::MAX]) {
                 let valid = (1..=128).contains(&p) && (1..=128).contains(&b);
-                assert_eq!(dispatch::preparation_limit(p, b, false), valid.then_some(p));
-                assert_eq!(
-                    dispatch::preparation_limit(p, b, true),
-                    valid.then_some(b.min(32).min(p))
-                );
+                assert_eq!(dispatch::preparation_limit(p, b), valid.then_some(p));
             }
         }
     }
