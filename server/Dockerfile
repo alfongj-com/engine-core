@@ -1,5 +1,5 @@
 # Use cargo chef for dependency caching
-FROM lukemathwalker/cargo-chef:latest-rust-1-trixie AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1-trixie@sha256:1bebc79cf26788bd85a5c38e202cd116427ef486257a2d1000c910bec777bcdd AS chef
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev cmake \
@@ -24,10 +24,10 @@ COPY . .
 RUN cargo build --locked --release -p thirdweb-engine --bins
 
 # Runtime stage
-FROM debian:trixie-slim AS runtime
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
 # Install required system dependencies
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -55,8 +55,9 @@ ENTRYPOINT ["/app/thirdweb-engine"]
 FROM runtime AS demo
 USER root
 ARG TARGETARCH
-COPY --from=redis:7.4.2-bookworm /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/
-RUN apt-get update && apt-get install -y --no-install-recommends curl python3 \
+# Keep Redis and its dynamically linked libraries on the same Debian release.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl python3 redis-server redis-tools \
     && rm -rf /var/lib/apt/lists/*
 # Verify the platform-specific Foundry package before extracting its sole tool.
 RUN set -eu; \
