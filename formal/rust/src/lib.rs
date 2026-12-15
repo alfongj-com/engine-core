@@ -762,7 +762,10 @@ mod proofs {
             known: kani::any(),
             replaceable: kani::any(),
         };
-        assert!(closed.decide(send) == Deny);
+        assert!(
+            closed.decide(send) == Deny,
+            "unsigned refusal excludes later send"
+        );
         assert!(closed.decide(Prepare) == Deny);
         assert!(closed.decide(RecoverySend) == Deny);
         // And in the opposite order, even if the separate attempt lookup
@@ -1106,21 +1109,20 @@ mod proofs {
         let remainder: u128 = kani::any();
         let cap: Option<u128> = kani::any();
         kani::assume(remainder < 100);
-        // q*120 + floor(r*120/100) is floor(value*120/100) by
-        // Euclidean division. Specify saturation by a pre-multiply boundary,
-        // using no saturating operation in the reference.
-        let fractional = remainder * 120 / 100;
-        let result = fee_math::capped_increase_parts(quotient, remainder, 120, cap);
-        if quotient > u128::MAX / 120
-            || (quotient == u128::MAX / 120 && fractional > u128::MAX % 120)
-        {
-            assert_eq!(result, cap.unwrap_or(u128::MAX));
-        } else {
-            assert_eq!(
-                result,
-                (quotient * 120 + fractional).min(cap.unwrap_or(u128::MAX))
-            );
-        }
+        let multiplier: u32 = kani::any();
+        // Specify overflow independently from saturation. The fractional
+        // product is bounded by 99 * u32::MAX and fits in 39 bits.
+        let factor = u128::from(multiplier);
+        let fractional = remainder * factor / 100;
+        let result = fee_math::capped_increase_parts(quotient, remainder, multiplier, cap);
+        let (whole, high) = quotient.overflowing_mul(factor);
+        let (sum, carry) = whole.overflowing_add(fractional);
+        let expected = if high || carry { u128::MAX } else { sum };
+        assert_eq!(
+            result,
+            expected.min(cap.unwrap_or(u128::MAX)),
+            "exact capped product"
+        );
     }
 
     #[kani::proof]
@@ -1130,7 +1132,11 @@ mod proofs {
         assert!(remainder < 100);
         assert!(quotient <= u128::MAX / 100);
         assert!(quotient < u128::MAX / 100 || remainder <= u128::MAX % 100);
-        assert_eq!(quotient * 100 + remainder, value);
+        assert_eq!(
+            quotient * 100 + remainder,
+            value,
+            "exact quotient reconstruction"
+        );
     }
 
     #[kani::proof]
@@ -1142,10 +1148,17 @@ mod proofs {
         kani::assume(priority <= fee);
         kani::assume(fee_cap >= fee);
         kani::assume(priority_cap >= priority);
-        let (new_fee, new_priority) =
-            fee_math::capped_dynamic_fees(fee, priority, 120, Some(fee_cap), Some(priority_cap));
-        assert!(new_fee >= fee);
-        assert!(new_priority >= priority);
+        let multiplier: u32 = kani::any();
+        kani::assume(multiplier > 100);
+        let (new_fee, new_priority) = fee_math::capped_dynamic_fees(
+            fee,
+            priority,
+            multiplier,
+            Some(fee_cap),
+            Some(priority_cap),
+        );
+        assert!(new_fee >= fee, "preserve total fee");
+        assert!(new_priority >= priority, "preserve priority fee");
         assert!(new_priority <= new_fee);
     }
 }
@@ -1689,6 +1702,30 @@ mod tests {
                 assert_eq!(routing::transition(state, action), table[i][j]);
             }
         }
+    }
+
+    #[test]
+    fn only_live_intents_need_a_member_and_batch_windows_stay_bounded() {
+        assert!(AdmissionState::Admitted.requires_pool_member());
+        assert!(!AdmissionState::Terminal.requires_pool_member());
+        assert!(!AdmissionState::Quarantined.requires_pool_member());
+        use solana_finality::StatusBatchWindow;
+        assert_eq!(StatusBatchWindow::default().duration().as_millis(), 5);
+        for ms in [0, 1, 25, 26, u64::MAX] {
+            assert_eq!(
+                StatusBatchWindow::from_millis(ms).map(|w| w.duration().as_millis()),
+                (1..=25).contains(&ms).then_some(u128::from(ms))
+            );
+        }
+    }
+
+    #[test]
+    fn partial_quotes_and_replacement_windows() {
+        assert_eq!(fee_math::complete_quote(Some(4), None, 8, 6), Some((4, 4)));
+        assert_eq!(fee_math::complete_quote(None, Some(7), 6, 5), Some((7, 7)));
+        assert_eq!(fee_math::complete_quote(None, None, 0, 1), None);
+        assert_eq!(dispatch::replacement_delay_ms(1), 60_000);
+        assert_eq!(dispatch::replacement_delay_ms(usize::MAX), 960_000);
     }
 
     #[test]

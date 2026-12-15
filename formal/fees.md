@@ -45,11 +45,11 @@ The specification is `min(cap, 2^128−1, floor(value × multiplier / 100))`, wi
 | --- | --- |
 | Both caps hold; priority ≤ total | Every `u128` fee/priority/cap, present or absent caps, every `u32` multiplier; no assumptions |
 | Scalar fees do not decrease | Every `u128` value/cap and `u32` multiplier, assuming multiplier > 100 and cap ≥ old value |
-| Both dynamic fees do not decrease | Multiplier 120; old priority ≤ old total and each cap ≥ its corresponding old value |
-| Exact floor, saturation and cap | Multiplier 120, every `u128` input and optional cap, using the arithmetic and adapter checks below |
+| Both dynamic fees do not decrease | Every `u32` multiplier above 100, old priority ≤ old total and each cap ≥ its corresponding old value |
+| Exact floor, saturation and cap | Every `u32` multiplier, `u128` input and optional cap, using the arithmetic and adapter checks below |
 | Correct arguments and return values | All inputs and arbitrary return values at each helper boundary |
 
-All eight proofs include automatically generated arithmetic safety checks.
+These proofs include automatically generated arithmetic safety checks.
 The arithmetic and signed-field checks run the actual functions without
 substitution. The two adapter checks below use Kani stubs only for the
 functions called by the adapter being checked.
@@ -60,9 +60,10 @@ functions called by the adapter being checked.
    quotient and remainder satisfying `r < 100` and `100q + r = value`
    without overflow for every `u128`.
 2. The saturation proof checks `capped_increase_parts` for every `u128 q`,
-   optional cap and `r < 100`. Let `M = 2^128 − 1` and `f = floor(120r/100)`.
-   Overflow occurs exactly when `q > floor(M/120)`, or when `q = floor(M/120)`
-   and `f > M mod 120`. The reference checks this boundary before multiplying.
+   optional cap, `u32` multiplier `m` and `r < 100`. The product `rm` fits in
+   39 bits. Let `f = floor(rm/100)`. The reference observes the overflow bit
+   of `qm` and the carry from adding `f`. Either bit selects the maximum
+   representable value before applying the caller's cap.
 3. The scalar adapter proof runs the production `capped_increase` function.
    It checks that the input reaches division, both resulting parts reach
    the bump calculation with the original multiplier and cap, and the
@@ -77,11 +78,10 @@ the helper returns a value impossible in the real arithmetic. Each check
 makes one sequential call. Kani models the thread-local observation slots
 as static variables. No concurrency property depends on these slots.
 
-Euclidean division gives `floor(120 × value / 100) = 120q + f`. The arithmetic
-checks cover the real helpers at multiplier 120. The adapter checks cover
-their composition for all multipliers. The exact arithmetic claim combines
-these results and this identity. Direct wide-product and repeated-division
-comparisons exceeded their time limits and supply no evidence. A separate
+Euclidean division gives `floor(m × value / 100) = mq + f`. The arithmetic
+checks cover the real helpers for all multipliers. The adapter checks cover
+their composition. The exact arithmetic claim combines these results and
+this identity. A separate
 unit test compares selected boundary cases with a 192-bit multiply-then-divide
 reference.
 
@@ -105,8 +105,9 @@ with wrapping multiplication. They must fail the cap and nondecrease
 assertions respectively. Eight adapter controls change the input, drop
 the remainder, fix the factor, clamp the result, substitute the total
 or its ceiling for the tip or its ceiling, remove the tip, or allow a tip
-above the total. Like the six signed-field controls, these run on temporary
-copies. Compilation errors, timeouts, missing results and unrelated
+above the total. Additional controls change the fractional denominator,
+lose the division remainder, shrink the dynamic tip and violate each
+partial-quote rule. These run on temporary copies. Compilation errors, timeouts, missing results and unrelated
 failures cannot satisfy the runner.
 
 ## Limits and tool choice

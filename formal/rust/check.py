@@ -337,6 +337,16 @@ def main():
              "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
             ("legacy_ignores_dynamic_caps", FEES, "(Self::Legacy(price), None) =>", "(Self::Dynamic { .. }, None) => true, (Self::Legacy(price), None) =>",
              "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
+            ("authorize_rejected", POLICY, "(Ready, Authorize { known: false, .. })",
+             "(Ready | Rejected, Authorize { known: false, .. })",
+             "prior_unsigned_decisions_always_exclude_send", "unsigned refusal excludes later send"),
+            ("missing_division_remainder", FEES, "(value / 100, value % 100)", "(value / 100, 0)",
+             "division_parts_reconstruct_all_inputs", "exact quotient reconstruction"),
+            ("truncate_fractional_fee", FEES, "remainder * multiplier / 100", "remainder * multiplier / 101",
+             "actual_parts_match_mathematical_saturation_threshold", "exact capped product"),
+            ("shrink_dynamic_priority", FEES, "let priority = capped_increase(priority, multiplier, priority_cap)",
+             "let priority = capped_increase(priority, multiplier, priority_cap).min(priority / 2)",
+             "actual_dynamic_bump_preserves_valid_order_and_values", "preserve priority fee"),
             ("unclamped_quote", FEES, "quoted_tip.min(fee)", "quoted_tip",
              "quotes_fill_only_missing_eip1559_fields", "only normalize the estimated component"),
             ("underpriced_quote", FEES, "quoted_total.max(tip)", "quoted_total",
@@ -429,6 +439,8 @@ def main():
             require(source in INPUTS and old != new and (ROOT / source).read_text().count(old) == 1,
                     f"{label}: production mutation anchor changed")
             labels.add(label)
+        missing = HARNESS_NAMES - {m[4] for m in mutations}
+        require(not missing, f"Missing mutation controls for {sorted(missing)}")
         outcome["runs"].append(verify(ROOT / "formal/rust/Cargo.toml", output, "production",
                                       args.timeout, args.jobs))
         outcome["runs"].extend(verify_mutations(mutations, output, args.timeout, args.jobs))

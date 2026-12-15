@@ -141,7 +141,8 @@ Kani uses `--jobs` first for the production harnesses and then for the
 independent mutation builds. Each mutation has its own source copy and
 target directory, even if the shell sets `CARGO_TARGET_DIR`. The proof
 crate has no dependencies to cache. Sharing the compiled crate would
-risk checking another mutation's code.
+risk checking another mutation's code. Every harness must have a control
+that fails a named assertion after a source mutation.
 
 ## Keeping models tied to code
 
