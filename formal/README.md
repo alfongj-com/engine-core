@@ -137,10 +137,12 @@ is not checked. CI runs both formal suites and the real Redis regressions. It ne
 3. Rust harnesses compile the production modules directly. Separate assertions
    and the journal decision matrix specify the expected behavior.
 4. The [inventory guard](check.py) checks both directions. Each model needs a
-   source link, a positive case and a fault case. Every Rust source under the
-   recovery, finality, pool, EOA, external bundler, Solana executor, execution router and TWMQ protocol
-   directories must have a review entry, apart from the offline journal
-   timing fixture. `Fees` names the dedicated Kani arithmetic checks. These
+   source link, a positive case and a fault case. Each Rust and Lua source in
+   the protocol directories, including server binaries and queue scripts,
+   needs a review entry apart from the offline journal timing fixture.
+   Files outside those trees must also appear in `PROTOCOL_ROOTS`. This
+   independent list protects the mapped API, configuration and test files
+   against accidental removal. `Fees` names the dedicated Kani arithmetic checks. These
    links include implementation tests and dependencies at the model boundary.
 5. Counterexamples that expose current bugs become real Redis/Rust regressions.
 

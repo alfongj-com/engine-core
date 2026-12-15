@@ -33,6 +33,29 @@ class InventoryGuards(unittest.TestCase):
         self.mapping["files"].append(dict(path="core/src/recovery/new.rs", models=["Gate"]))
         self.check()
 
+    def test_removing_external_review_roots_cannot_narrow_the_inventory(self):
+        for path in ("server/src/config.rs", "server/src/http/extractors.rs", "server/src/queue/manager.rs",
+                     "scripts/pool_fixture.py", "executors/src/recovery.rs", "executors/src/clock.rs"):
+            with self.subTest(path=path):
+                reduced = {"files": [f for f in self.mapping["files"] if f["path"] != path]}
+                with self.assertRaisesRegex(RuntimeError, path):
+                    check_inventory(self.cases, reduced, self.root)
+
+    def test_new_map_entries_also_require_an_independent_guard(self):
+        self.mapping["files"].append(dict(path="outside.rs", models=["Gate"]))
+        with self.assertRaisesRegex(RuntimeError, "independent inventory guard"):
+            self.check()
+
+    def test_cli_and_embedded_lua_sources_require_review(self):
+        for path in ("server/src/bin/engine-pool.rs", "twmq/src/transaction.lua"):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.touch()
+            with self.assertRaisesRegex(RuntimeError, file.name):
+                self.check()
+            self.mapping["files"].append(dict(path=path, models=["Gate"]))
+            self.check()
+
     def test_new_bundler_helpers_must_have_review_links(self):
         file = self.root / "executors/src/external_bundler/new_receipt.rs"
         file.parent.mkdir(parents=True)

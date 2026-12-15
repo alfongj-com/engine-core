@@ -73,17 +73,93 @@ def classify_output(output, code, expected):
 PROTOCOL_TREES = (
     "core/src/recovery", "core/src/finality", "core/src/pools", "executors/src/eoa",
     "executors/src/solana_executor", "executors/src/external_bundler", "server/src/execution_router",
-    "server/src/http/routes/pools", "twmq/src",
+    "server/src/http/routes/pools", "server/src/bin", "twmq/src",
 )
+# Keep this inventory independent of the reviewed hashes. Deleting a map
+# entry must not silently narrow the scope of the certificate.
 PROTOCOL_ROOTS = {
-    "core/src/chain.rs", "core/src/credentials.rs", "server/src/chains.rs", "server/src/main.rs",
-    "core/src/finality.rs", "executors/src/finality.rs",
-    "core/src/recovery.rs", "core/src/pools.rs", "executors/src/shared_read.rs",
-    "server/src/http/routes/pools.rs", "server/src/recovery.rs",
-    "server/src/queue_rebuild.rs", "server/src/solana_admission.rs",
-    "executors/src/transaction_registry.rs", "aa-types/src/userop.rs", "executors/src/retry.rs",
-    "core/src/rpc_clients/bundler.rs", "executors/src/finality_tests.rs",
+    "aa-types/src/userop.rs",
+    "core/src/chain.rs",
+    "core/src/credentials.rs",
+    "core/src/error.rs",
+    "core/src/execution_options/solana.rs",
+    "core/src/finality.rs",
+    "core/src/finality_tests.rs",
+    "core/src/lib.rs",
+    "core/src/pools.rs",
+    "core/src/recovery.rs",
+    "core/src/rpc_clients/bundler.rs",
+    "core/src/signer.rs",
+    "core/src/transaction.rs",
+    "core/src/userop.rs",
+    "core/tests/aws_kms_protocol.rs",
+    "executors/src/clock.rs",
+    "executors/src/eip7702_executor/confirm.rs",
+    "executors/src/eip7702_executor/mod.rs",
+    "executors/src/eip7702_executor/send.rs",
+    "executors/src/finality.rs",
+    "executors/src/finality_observations.rs",
+    "executors/src/finality_tests.rs",
+    "executors/src/lib.rs",
+    "executors/src/metrics/operations.rs",
+    "executors/src/receipt_poll_tests.rs",
+    "executors/src/recovery.rs",
+    "executors/src/recovery_tests.rs",
+    "executors/src/retry.rs",
+    "executors/src/shared_read.rs",
+    "executors/src/transaction_registry.rs",
+    "formal/rust/src/state_table.rs",
+    "scripts/capacity_faults.py",
+    "scripts/local_eoa_preparation_failure.py",
+    "scripts/local_eoa_recovery.py",
+    "scripts/local_eoa_reorg.py",
+    "scripts/local_pool.py",
+    "scripts/local_redis_disaster.py",
+    "scripts/local_solana_recovery.py",
+    "scripts/pool_benchmark.py",
+    "scripts/pool_fixture.py",
+    "scripts/test_local_eoa_recovery.py",
+    "scripts/test_local_eoa_reorg.py",
+    "server/configuration/server_base.yaml",
+    "server/configuration/server_production.yaml",
+    "server/src/chains.rs",
+    "server/src/chains_tests.rs",
+    "server/src/config.rs",
+    "server/src/http/error.rs",
+    "server/src/http/extractors.rs",
+    "server/src/http/routes/admin/eoa_diagnostics.rs",
+    "server/src/http/routes/admin/queue.rs",
+    "server/src/http/routes/mod.rs",
+    "server/src/http/routes/pools.rs",
+    "server/src/http/routes/transaction.rs",
+    "server/src/http/server.rs",
+    "server/src/http/server_tests.rs",
+    "server/src/lib.rs",
+    "server/src/main.rs",
+    "server/src/queue/manager.rs",
+    "server/src/queue_rebuild.rs",
+    "server/src/recovery.rs",
+    "server/src/shutdown.rs",
+    "server/src/solana_admission.rs",
+    "server/src/solana_admission_tests.rs",
+    "server/tests/api_safety.rs",
+    "server/tests/pool_cli.rs",
+    "server/tests/pool_retries/mod.rs",
+    "server/tests/receipt_probe/mod.rs",
+    "solana-core/src/transaction.rs",
+    "test-support/redis_reply_loss.rs",
+    "twmq/tests/redis/multilane_batch_pop.rs",
+    "twmq/tests/redis/prune.rs",
 }
+
+
+def protocol_sources(root):
+    return PROTOCOL_ROOTS | {
+        path.relative_to(root).as_posix()
+        for tree in PROTOCOL_TREES
+        for path in (root / tree).rglob("*")
+        if path.suffix in {".rs", ".lua"} and path.is_file()
+    }
 
 
 def check_inventory(cases, mapping, root=ROOT):
@@ -128,11 +204,9 @@ def check_inventory(cases, mapping, root=ROOT):
         covered.update(links)
     if missing := modules - covered:
         raise RuntimeError("Models without any mapped source: " + ", ".join(sorted(missing)))
-    required = PROTOCOL_ROOTS | {
-        path.relative_to(root).as_posix()
-        for tree in PROTOCOL_TREES
-        for path in (root / tree).rglob("*.rs")
-    }
+    required = protocol_sources(root)
+    if unguarded := paths - required:
+        raise RuntimeError("Mapped files need an independent inventory guard: " + ", ".join(sorted(unguarded)))
     if missing := required - paths - {"core/src/recovery/benchmark.rs"}:
         raise RuntimeError("New protocol sources require model review: " + ", ".join(sorted(missing)))
 
