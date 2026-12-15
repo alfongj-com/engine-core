@@ -123,7 +123,11 @@ cargo test --locked --manifest-path formal/rust/Cargo.toml
 python3 formal/rust/check.py --timeout 600 --jobs 2
 ```
 
-Use `python3 formal/check.py --only EoaRecovery` for one model family. Results and
+Use `python3 formal/check.py --only EoaRecovery` for one model family.
+By default two TLC processes run at a time, each with one search worker,
+an isolated working directory and a 2 GiB heap limit. Use `--jobs 1` on
+a smaller host or up to `--jobs 4` with enough memory. Cases in the report
+retain manifest order regardless of completion order. Results and
 counterexample traces go to ignored `formal/results/`. The manifest
 [`models.json`](models.json) defines the full required set; an unselected model
 is not checked. Single-constant fault and witness rows provide a `fault`

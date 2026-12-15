@@ -83,10 +83,12 @@ jobs:
         run: cargo fmt --all --check
       - name: Compile every test and binary
         run: cargo test --locked --workspace --no-run
+      # replay.py runs the named projection tests with --exact and requires
+      # a per-test result file. Keep every other test, including new projections.
       - name: Unit and hermetic integration suites
-        run: cargo test --locked --workspace -- --test-threads=1
-      - name: Independent journal crash and rollback regressions
-        run: cargo test --locked -p engine-core --lib recovery -- --ignored --test-threads=1
+        run: >-
+          cargo test --locked --workspace -- --test-threads=1
+          --skip solana_executor::status_batcher::tests::observations::projected_responses
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
@@ -95,16 +97,35 @@ jobs:
         run: |
           python3 formal/replay.py
           cp formal/results/replay.json /tmp/pooled-journal-replay.json
+      - name: Independent journal crash and rollback regressions
+        run: >-
+          cargo test --locked -p engine-core --lib recovery -- --ignored --test-threads=1
+          --skip recovery::rotation_observations::projected_restarts
+          --skip recovery::rotation_observations::projected_custody
       - name: EOA and Solana Redis, RPC and deployment regressions
-        run: cargo test --locked -p engine-executors --lib -- --ignored --test-threads=1
+        run: >-
+          cargo test --locked -p engine-executors --lib -- --ignored --test-threads=1
+          --skip eoa::worker::send::dispatch_tests::dispatch_observations::projected_groups
+          --skip finality::tests::receipt_poll::projected_poll_decisions
+          --skip eoa::store::atomic::tests::wake_observations::projected_admissions
+          --skip eoa::store::atomic::tests::hydration_observations::projected_reads
+          --skip finality::tests::observations::projected_polls
+          --skip solana_executor::worker::recovery_tests::observations::projected_rounds
       - name: Server admission, cancellation and Solana retention
-        run: cargo test --locked -p thirdweb-engine --lib -- --ignored --test-threads=1 --skip solana_admission::bench::initialized_admission_backlog_regression
+        run: >-
+          cargo test --locked -p thirdweb-engine --lib -- --ignored --test-threads=1
+          --skip solana_admission::bench::initialized_admission_backlog_regression
+          --skip http::routes::pools::status::observations::projected_replies
       - name: HTTP authorization and admission integration
-        run: cargo test --locked -p thirdweb-engine --test api_safety -- --ignored
+        run: cargo test --locked -p thirdweb-engine --test api_safety -- --ignored --skip pool_retries::projected_retries
       - name: Offline queue reconstruction ownership and conflict regressions
         run: cargo test --locked -p thirdweb-engine --bin thirdweb-engine queue_rebuild::tests -- --ignored --test-threads=1
       - name: Redis queue unit and integration tests
-        run: cargo test --locked -p twmq --tests -- --ignored --test-threads=1
+        run: >-
+          cargo test --locked -p twmq --tests -- --ignored --test-threads=1
+          --skip generation::tests::projected_lease_decisions
+          --skip multilane::lease_tests::deadlines::projected_deadlines
+          --skip multilane_batch_pop::projected_lane_turns
       - name: Actual server crash recovery and duplicate admission
         run: |
           cargo build --locked -p thirdweb-engine --bins

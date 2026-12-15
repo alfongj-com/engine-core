@@ -5,6 +5,8 @@ Uses only the Python standard library and Java 11+. No RPC credentials or chain
 access. Downloaded TLC bytes are checked against a pinned digest before execution.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import hashlib
 import json
 import os
@@ -268,7 +270,7 @@ def run_model(case, java, jar, results, timeout):
         # A periodic liveness check can find the expected cycle before TLC has
         # explored the remaining transitions and checked their safety invariants.
         liveness = ["-lncheck", "final"] if case["expected"] == "liveness" else []
-        command = [java, "-XX:+UseParallelGC", "-Xmx2g", "-cp", str(jar), "tlc2.TLC",
+        command = [java, "-XX:+UseParallelGC", "-XX:ActiveProcessorCount=2", "-Xmx2g", "-cp", str(jar), "tlc2.TLC",
                    "-workers", "1", "-seed", "1", "-fp", "0", "-cleanup",
                    "-metadir", str(work / "states"), "-coverage", "999", *liveness,
                    "-config", case["config"], case["module"] + ".tla"]
@@ -300,11 +302,20 @@ def run_model(case, java, jar, results, timeout):
     return record
 
 
+def run_cases(cases, java, jar, results, timeout, jobs):
+    # executor.map preserves manifest order even if controls finish early.
+    run = partial(run_model, java=java, jar=jar, results=results, timeout=timeout)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(run, cases))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", help="Run configs whose name contains this text")
     parser.add_argument("--results", type=Path, default=HERE / "results")
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2,
+                        help="concurrent single-worker TLC processes, up to 2 GiB heap each")
     args = parser.parse_args()
     args.results.mkdir(parents=True, exist_ok=True)
     (args.results / "report.json").unlink(missing_ok=True)
@@ -324,7 +335,8 @@ def main():
         raise RuntimeError("Install Java 11+ or set JAVA to its executable")
     version = subprocess.run([java, "-version"], capture_output=True, text=True, check=True)
     jar = tlc_jar()
-    records = [run_model(case, java, jar, args.results, args.timeout) for case in cases]
+    started = time.monotonic()
+    records = run_cases(cases, java, jar, args.results, args.timeout, args.jobs)
     if check_source_map() != sources:
         raise RuntimeError("Modeled source map changed during verification")
     check_inventory(json.loads((HERE / "models.json").read_text()), sources)
@@ -332,7 +344,8 @@ def main():
         raise RuntimeError("Formal inputs changed during verification")
     report = {"scope": "finite models; not a Rust/Redis refinement proof",
               "tlc_version": TLC_VERSION, "tlc_sha256": TLC_SHA256,
-              "java": version.stderr.strip(), "sources": sources,
+              "java": version.stderr.strip(), "sources": sources, "jobs": args.jobs,
+              "wall_seconds": round(time.monotonic() - started, 3),
               "cases": records, "passed": all(r["passed"] for r in records)}
     (args.results / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     return 0 if report["passed"] else 1

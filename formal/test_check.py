@@ -1,5 +1,13 @@
 """Guard against a broken checker being mistaken for a successful proof."""
+from pathlib import Path
+import re
+from subprocess import CompletedProcess
+import tempfile
+from threading import Barrier
 import unittest
+from unittest.mock import patch
+
+import check
 
 from check import classify_output, state_counts
 
@@ -45,6 +53,48 @@ class ResultClassification(unittest.TestCase):
                                                  13, "liveness"))
         self.assertFalse(classify_output(prefix + summary, 13, "liveness"))
         self.assertFalse(classify_output("Out of memory", 13, "liveness"))
+
+
+class ParallelChecks(unittest.TestCase):
+    def test_isolated_tlc_directories_and_ordered_records(self):
+        gate = Barrier(2, timeout=10)
+        cases = [dict(module="Gate", config=f"Gate_{n}.cfg", kind="fault",
+                      expected="invariant:Fence", invariants=["Fence"], fault=f"case_{n}")
+                 for n in range(2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "tla").mkdir()
+            (base / "tla" / "Gate.tla").write_text("source")
+            folders = {}
+
+            def fake_tlc(command, cwd, **kwargs):
+                name = command[command.index("-config") + 1]
+                folders[name] = cwd
+                self.assertEqual((cwd / "Gate.tla").read_text(), "source")
+                self.assertEqual(Path(command[command.index("-metadir") + 1]).parent, cwd)
+                (cwd / "same-trace").write_text(name)
+                gate.wait()
+                self.assertEqual((cwd / "same-trace").read_text(), name)
+                trace = "Error: Invariant Fence is violated.\nError: The behavior up to this point is:\nState 1:"
+                return CompletedProcess(command, 12, trace)
+
+            with patch.object(check, "HERE", base), patch.object(check.subprocess, "run", side_effect=fake_tlc):
+                records = check.run_cases(cases, "java", "test.jar", base, 30, 2)
+            self.assertEqual(len(set(folders.values())), 2)
+            self.assertEqual([r["config"] for r in records], [c["config"] for c in cases])
+            for r in records:
+                self.assertTrue(r["passed"])
+                self.assertEqual(check.sha256(base / "configs" / r["config"]), r["config_sha256"])
+                self.assertTrue((base / r["log"]).exists())
+            self.assertFalse(any(path.exists() for path in folders.values()))
+
+    def test_ci_skips_only_the_exact_replayed_projections(self):
+        workflow = (check.ROOT / ".github/workflows/ci-hardening.yaml").read_text()
+        replay = (check.HERE / "replay.py").read_text()
+        skipped = re.findall(r"--skip\s+(\S*projected_\S*)", workflow)
+        replayed = re.findall(r'"([\w:]+::projected_\w+)",\s*"--",\s*"--exact"', replay)
+        self.assertTrue(replayed)
+        self.assertCountEqual(skipped, replayed)
 
 
 if __name__ == "__main__":

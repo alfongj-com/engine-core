@@ -40,7 +40,7 @@ test:
 verify:
     cargo fmt --manifest-path formal/rust/Cargo.toml --check
     python3 -m unittest discover -s formal -p 'test_*.py' -v
-    python3 formal/check.py --timeout 360
+    python3 formal/check.py --timeout 360 --jobs 2
     python3 formal/replay.py
     cargo test --locked --manifest-path formal/rust/Cargo.toml
     python3 formal/rust/check.py --timeout 600 --jobs 2

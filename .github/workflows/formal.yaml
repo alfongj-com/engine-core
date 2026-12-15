@@ -24,7 +24,7 @@ jobs:
       - name: Model runner safeguards
         run: python3 -m unittest discover -s formal -p 'test_*.py' -v
       - name: Exhaust protocol models and require specific counterexamples
-        run: python3 formal/check.py --timeout 360
+        run: python3 formal/check.py --timeout 360 --jobs 2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
