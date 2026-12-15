@@ -420,3 +420,104 @@ async fn another_terminal_or_cancelled_decision_is_not_a_preparation_failure_or_
     drop(journal);
     fixture.cleanup(&[]).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn halted_chain_refuses_new_intents_and_negative_witnesses_across_restart() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    for kind in ["eoa", "erc4337"] {
+        admit(&j, kind, kind, request(kind)).await;
+        let id = format!("earlier-{kind}");
+        admit(&j, kind, &id, request(&id)).await;
+        assert_eq!(
+            j.preparation_failure(kind, &id, &request(&id), Some(failure()))
+                .await
+                .unwrap(),
+            Some(failure())
+        );
+    }
+    j.halt_chain(31337, "checkpoint fork").await.unwrap();
+    let before = RecoveryJournal::status(&f.path).unwrap().checkpoint;
+    drop(j);
+    let j = f.open().await;
+    for kind in ["eoa", "erc4337", "eoa_noop", "eip7702"] {
+        let payload = request("new");
+        assert!(matches!(
+            j.reserve_admission(
+                kind,
+                "new",
+                &admission_fingerprint(kind, &payload).unwrap(),
+                payload
+            )
+            .await,
+            Err(RecoveryError::RecoveryRequired(_))
+        ));
+        assert!(j.admission(kind, "new").await.unwrap().is_none());
+    }
+    for kind in ["eoa", "erc4337"] {
+        let id = format!("earlier-{kind}");
+        assert_eq!(
+            j.preparation_failure(kind, &id, &request(&id), Some(json!({"new":true})))
+                .await
+                .unwrap(),
+            Some(failure())
+        );
+        assert!(matches!(
+            j.preparation_failure(kind, kind, &request(kind), Some(failure()))
+                .await,
+            Err(RecoveryError::RecoveryRequired(_))
+        ));
+        assert_eq!(
+            j.admission_state(kind, kind).await.unwrap(),
+            Some(AdmissionState::Admitted)
+        );
+        assert!(j.terminal_evidence(kind, kind).await.unwrap().is_none());
+    }
+    assert_eq!(RecoveryJournal::status(&f.path).unwrap().checkpoint, before);
+    let mut other = request("allowed");
+    other["chainId"] = json!(1);
+    admit(&j, "eoa", "allowed", other.clone()).await;
+    assert_eq!(
+        j.record_eoa_preparation_failure("allowed", &other, failure())
+            .await
+            .unwrap(),
+        Some(failure())
+    );
+    admit(&j, "solana", "sol", request("sol")).await;
+    assert_eq!(
+        j.record_solana_preparation_failure("sol", &request("sol"), failure())
+            .await
+            .unwrap(),
+        Some(failure())
+    );
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn admission_checks_pinned_policy_even_without_checkpoint() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let mut payload = request("invalid-depth");
+    payload["chainId"] = json!(1);
+    payload["signingCredential"] =
+        json!({"EvmPool":{"finality":{"mode":"depth","confirmations":0}}});
+    assert!(matches!(
+        j.reserve_admission(
+            "eoa",
+            "invalid-depth",
+            &admission_fingerprint("eoa", &payload).unwrap(),
+            payload
+        )
+        .await,
+        Err(RecoveryError::Conflict)
+    ));
+    assert_eq!(RecoveryJournal::status(&f.path).unwrap().admissions, 0);
+    j.ensure_healthy().await.unwrap();
+    drop(j);
+    f.cleanup(&[]).await;
+}

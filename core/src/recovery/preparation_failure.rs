@@ -172,6 +172,15 @@ impl RecoveryJournal {
                         {
                             return Ok(Change::Unchanged(None));
                         }
+                        // A stale RPC may have supplied this negative observation.
+                        // Never let it make unsigned work terminal after a halt.
+                        // Retained evidence can still be projected above.
+                        if kind != "solana" {
+                            let chain = record.payload["chainId"]
+                                .as_u64()
+                                .ok_or(RecoveryError::Conflict)?;
+                            ensure_chain_not_halted(conn, &chain.to_string())?;
+                        }
                         conn.prepare_cached(
                             "INSERT INTO terminal_evidence(id,evidence) VALUES(?,?)",
                         )?

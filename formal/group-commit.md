@@ -23,6 +23,14 @@ restart are nondeterministic. Every positive configuration is checked with
 | TerminalConflict | [Receipt attribution](../core/src/recovery/terminal.rs) checks replay key and hash in the authority transaction. An unrelated EOA receipt remains submitted. Contradictory matching evidence commits a durable halt, preserving both witnesses and suppressing all grants in the group. |
 | Disconnect and restart | Owned work retains its admission permit and drain registration. [Tests](../core/src/recovery/group_tests.rs) cancel the caller, force an SQL abort and kill the process at the authority commit, Redis publish, acknowledgement and recheck boundaries. |
 
+The FIFO prefixes determine membership. Within a frozen group the owner
+applies terminal observations first, preserving their order. Other phases of
+those IDs cannot be in the group. A contradiction keeps the terminal
+witnesses, latches the halt and leaves unrelated admission and broadcast
+rows unchanged. The model projects those rows in `NoUnrelatedGrant`. The
+`unrelated` fault restores the previous behavior. The mixed-batch regression
+queues an admission and a broadcast ahead of a contradictory receipt.
+
 The fault configurations break staging visibility, isolation, rollback, the
 halt fence, attribution, reply ordering, cancellation or continuity. Two witness
 configurations require shared success and repair to be reachable.

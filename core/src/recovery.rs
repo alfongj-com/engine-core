@@ -1280,16 +1280,20 @@ impl RecoveryJournal {
                     }
                     _ => return Err(RecoveryError::RecoveryRequired("transaction is quarantined")),
                 }
-                if kind == "eoa" && payload["signingCredential"].get("EvmPool").is_some() {
+                // Reuse above remains read-only during a chain halt. Fresh work
+                // must check the fence in the same transaction as the insert.
+                if kind != "solana" {
                     let chain = payload["chainId"].as_u64().ok_or(RecoveryError::Conflict)?;
-                    let policy = crate::finality::FinalityPolicy::deserialize(
-                        &payload["signingCredential"]["EvmPool"]["finality"]
-                    ).map_err(|_| RecoveryError::Conflict)?;
                     ensure_chain_not_halted(conn, &chain.to_string())?;
-                    if load_chain_checkpoint(conn, chain)?.is_some_and(|prior| prior.policy != policy) {
-                        return Err(RecoveryError::RecoveryRequired(
-                            "pool policy conflicts with the retained checkpoint",
-                        ));
+                    if kind == "eoa" && let Some(pin) = payload["signingCredential"].get("EvmPool") {
+                        let policy = crate::finality::FinalityPolicy::deserialize(&pin["finality"])
+                            .map_err(|_| RecoveryError::Conflict)?;
+                        policy.validate(chain).map_err(|_| RecoveryError::Conflict)?;
+                        if load_chain_checkpoint(conn, chain)?.is_some_and(|prior| prior.policy != policy) {
+                            return Err(RecoveryError::RecoveryRequired(
+                                "pool policy conflicts with the retained checkpoint",
+                            ));
+                        }
                     }
                 }
                 conn.prepare_cached(

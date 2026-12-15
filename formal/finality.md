@@ -317,3 +317,16 @@ restricts when `ReadReceipt` is attempted; it does not weaken `Commit` or replac
 any canonical/finality read. A high-count RPC fixture still produces Pending for
 a provisional receipt; stale-low/unsupported counts can stall availability. No
 scheduling liveness guarantee is claimed by this model.
+
+## Chain halt fence
+
+[ChainFence](tla/ChainFence.tla) models two chains, one unsigned intent on
+each and a crash that discards in-flight reads. A contradictory observation
+fences new admission and new unsigned failure decisions on that chain,
+including a failure whose remote read started before the halt. The check and
+write share the SQLite transaction. Existing evidence stays readable.
+
+The controls admit work through a halt, commit a late rejection or forget the
+halt on restart. Two witnesses require the unaffected chain to make progress
+and an earlier rejection to remain projectable. [JournalGroup](group-commit.md)
+checks which writes can share a commit when a contradiction arises inside it.

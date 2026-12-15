@@ -33,7 +33,7 @@ use crate::{
         calculate_duration_seconds_from_twmq, current_timestamp_ms,
         record_transaction_queued_to_sent,
     },
-    retry::{is_build_error_retryable, is_retryable_rpc_error},
+    retry::is_build_error_retryable,
     transaction_registry::TransactionRegistry,
     webhook::{
         WebhookJobHandler,
@@ -187,6 +187,23 @@ impl ExternalBundlerSendError {
                 .map(|id| (*account_address, id)),
             _ => None,
         }
+    }
+}
+
+// Deployment probes read eth_getCode. Nodes may report an unavailable
+// header or trie node as -32000 even when the operation is valid.
+fn deployment_error(chain_id: u64, error: EngineError) -> JobError<ExternalBundlerSendError> {
+    let delay = Some(Duration::from_secs(10));
+    let message = format!("Deployment manager error: {error}");
+    if matches!(&error, EngineError::RpcError { .. }) {
+        let mapped = ExternalBundlerSendError::ChainServiceError { chain_id, message };
+        if is_build_error_retryable(&error) {
+            mapped.nack(delay, RequeuePosition::Last)
+        } else {
+            mapped.fail()
+        }
+    } else {
+        ExternalBundlerSendError::InternalError { message }.nack(delay, RequeuePosition::Last)
     }
 }
 
@@ -360,28 +377,7 @@ where
             .deployment_manager()
             .check_deployment_status(job_data.chain_id, &smart_account.address, is_deployed_check)
             .await
-            // we could have redis errors, or RPC errors
-            // in case of RPC errors we'd want to see if the RPC error is retryable
-            .map_err(|e| {
-                tracing::error!(error = ?e, "Error in deployment manager");
-                match &e {
-                    EngineError::RpcError { kind: k, .. } => {
-                        let mapped_error = ExternalBundlerSendError::ChainServiceError {
-                            chain_id: chain.chain_id(),
-                            message: format!("Deployment manager error: {e}"),
-                        };
-                        if is_retryable_rpc_error(k) {
-                            mapped_error.nack(Some(Duration::from_secs(10)), RequeuePosition::Last)
-                        } else {
-                            mapped_error.fail()
-                        }
-                    }
-                    _ => ExternalBundlerSendError::InternalError {
-                        message: format!("Deployment manager error: {e}"),
-                    }
-                    .nack(Some(Duration::from_secs(10)), RequeuePosition::Last),
-                }
-            })?;
+            .map_err(|e| deployment_error(chain.chain_id(), e))?;
 
         let deployment_lock_id = match deployment_status {
             DeploymentStatus::Deployed => None,

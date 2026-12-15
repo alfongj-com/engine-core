@@ -1081,6 +1081,12 @@
   },
   {
     "module": "JournalGroup",
+    "config": "JournalGroup_unrelated.cfg",
+    "expected": "invariant:NoUnrelatedGrant",
+    "kind": "fault"
+  },
+  {
+    "module": "JournalGroup",
     "config": "JournalGroup_all.cfg",
     "expected": "invariant:EveryReplyBacked",
     "kind": "fault"
@@ -3543,6 +3549,42 @@
     "module": "EoaPoll",
     "config": "EoaPoll_stale.cfg",
     "expected": "invariant:NoLateReturn",
+    "kind": "witness"
+  },
+  {
+    "module": "ChainFence",
+    "config": "ChainFence.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "ChainFence",
+    "config": "ChainFence_admit.cfg",
+    "expected": "invariant:NoNewDecision",
+    "kind": "fault"
+  },
+  {
+    "module": "ChainFence",
+    "config": "ChainFence_reject.cfg",
+    "expected": "invariant:NoNewDecision",
+    "kind": "fault"
+  },
+  {
+    "module": "ChainFence",
+    "config": "ChainFence_restart.cfg",
+    "expected": "invariant:Durable",
+    "kind": "fault"
+  },
+  {
+    "module": "ChainFence",
+    "config": "ChainFence_other.cfg",
+    "expected": "invariant:NoIndependentRejection",
+    "kind": "witness"
+  },
+  {
+    "module": "ChainFence",
+    "config": "ChainFence_replay.cfg",
+    "expected": "invariant:NoReplay",
     "kind": "witness"
   }
 ]

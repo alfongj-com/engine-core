@@ -193,9 +193,21 @@ impl Group {
             };
             // Lock acquisition and enqueue order can differ. Always serve a
             // bounded FIFO prefix and yield the lock before another turn.
-            let entries = self.take(chain);
+            let mut entries = self.take(chain);
             if entries.is_empty() {
                 continue;
+            }
+            // Only terminals can return Change::Halt. Validate them before
+            // staging unrelated grants so a contradiction can commit both
+            // witnesses without consuming another caller's nonce. take()
+            // excludes any other phase of a terminal's ID. The stable order
+            // preserves the first witness and the order within each phase.
+            if entries
+                .iter()
+                .skip(1)
+                .any(|e| matches!(e.operation, Operation::Terminal(_)))
+            {
+                entries.sort_by_key(|e| !matches!(e.operation, Operation::Terminal(_)));
             }
             let (operations, replies): (Vec<_>, Vec<_>) = entries
                 .into_iter()

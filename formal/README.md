@@ -68,6 +68,7 @@ and local chains.
 | Durable cancellation | Unsigned cancellation and broadcast reservation share one authority transaction | `IntentCancellation`; caller survival and publication remain executable obligations |
 | Redis admission projection | Immutable request per retained Redis ID; atomic identity/queue admission; active identity survives cancellation; finite Redis retention boundary | [Admission model](admission.md); the server's independent journal adds longer-lived identity protection |
 | Finality | Provisional inclusion, orphaning and re-inclusion; both success and revert wait for canonical finality evidence | [Finality model](finality.md); honest RPC/stable consensus assumptions, explicit depth and catastrophic boundaries |
+| Chain halts | New admissions and late preparation failures are fenced across restarts | [ChainFence](finality.md#chain-halt-fence) |
 | Checkpoint races | Concurrent advancement, fork and policy conflicts, restart and the terminal halt fence | [CheckpointRace and Rust proofs](finality.md#checkpointrace) |
 | EVM receipt scheduling | A busy wallet can earn one earlier check with a fully reconciled page. A stale worker cannot restore the hint. | [EoaPoll](finality.md#eoapoll), Kani and Redis tests |
 | EVM depth observations | Exact and higher heads require stable receipt, checkpoint and tip reads for both execution outcomes | [DepthPoll and worker replay](finality.md#replay-depth-receipts) |

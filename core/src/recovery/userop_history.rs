@@ -41,7 +41,10 @@ impl RecordedUserOp {
     pub fn hash(&self) -> Result<B256> {
         self.user_operation
             .hash_with_custom_entrypoint(self.chain_id, self.entrypoint)
-            .map_err(|_| RecoveryError::Storage)
+            // A decoded v0.7 operation with a gas component wider than
+            // 128 bits has no valid packed identity. Refuse that operation
+            // without classifying a field range error as a database failure.
+            .map_err(|_| RecoveryError::Conflict)
     }
 }
 
@@ -134,4 +137,15 @@ fn recorded_operation_binds_both_versions_to_the_nested_sender_and_nonce() {
         RecordedUserOp::decode("{", &key),
         Err(RecoveryError::Storage)
     ));
+}
+
+#[test]
+fn unrepresentable_v07_packed_gas_is_an_identity_conflict() {
+    let (_, key, mut example, _) = super::tests::userop_fixture("op");
+    let wire = example["userOperation"].as_object_mut().unwrap();
+    wire.remove("initCode").unwrap();
+    wire.remove("paymasterAndData").unwrap();
+    wire.insert("callGasLimit".into(), serde_json::json!(U256::MAX));
+    let op = RecordedUserOp::decode(&example.to_string(), &key).unwrap();
+    assert!(matches!(op.hash(), Err(RecoveryError::Conflict)));
 }

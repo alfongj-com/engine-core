@@ -1,4 +1,5 @@
 use super::*;
+use crate::retry::is_retryable_rpc_error;
 use alloy::{
     primitives::B256,
     rpc::{client::RpcClient, types::UserOperation},
@@ -27,7 +28,7 @@ async fn interrupted_cancellation_completes_only_proven_unsigned_work() {
     let journal = RecoveryJournal::open(&path, &url, Some(namespace.clone()))
         .await
         .unwrap();
-    let payload = json!({"transactionId":"cancelled","pregeneratedNonce":"0x1"});
+    let payload = json!({"transactionId":"cancelled","chainId":31337,"pregeneratedNonce":"0x1"});
     journal
         .reserve_admission(
             "erc4337",
@@ -55,12 +56,12 @@ async fn interrupted_cancellation_completes_only_proven_unsigned_work() {
         validate_send_admission(
             &journal,
             "cancelled",
-            &json!({"transactionId":"cancelled","pregeneratedNonce":"0x2"})
+            &json!({"transactionId":"cancelled","chainId":31337,"pregeneratedNonce":"0x2"})
         )
         .await,
         Err(JobError::Nack { .. })
     ));
-    let attempted = json!({"transactionId":"attempted","pregeneratedNonce":"0x1"});
+    let attempted = json!({"transactionId":"attempted","chainId":31337,"pregeneratedNonce":"0x1"});
     journal
         .reserve_admission(
             "erc4337",
@@ -442,4 +443,33 @@ async fn userop_unsigned_failure_excludes_a_stale_grant_and_survives_process_dea
     let keys: Vec<String> = redis.keys(format!("{namespace}:*")).await.unwrap();
     let _: () = redis.del(keys).await.unwrap();
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn deployment_probe_retries_node_errors_but_keeps_permanent_http_errors() {
+    let classify = |kind| {
+        deployment_error(
+            31337,
+            EngineError::RpcError {
+                kind,
+                chain_id: 31337,
+                rpc_url: "test".into(),
+                message: "lookup".into(),
+            },
+        )
+    };
+    let kind = RpcErrorKind::ErrorResp(engine_core::error::RpcErrorResponse {
+        code: -32000,
+        message: "header not found".into(),
+        data: None,
+    });
+    assert!(!is_retryable_rpc_error(&kind));
+    assert!(matches!(classify(kind), JobError::Nack { .. }));
+    assert!(matches!(
+        classify(RpcErrorKind::TransportHttpError {
+            status: 403,
+            body: String::new()
+        }),
+        JobError::Fail(_)
+    ));
 }

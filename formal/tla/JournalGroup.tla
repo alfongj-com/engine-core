@@ -44,7 +44,8 @@ StorageError ==
               !.db = IF Fault = "sql" THEN s.staged ELSE @]
 TerminalConflict ==
     /\ s.phase = "stage"
-    /\ s' = [s EXCEPT !.phase = "halt", !.conflict = TRUE, !.db = s.staged,
+    /\ s' = [s EXCEPT !.phase = "halt", !.conflict = TRUE,
+              !.db = IF Fault = "unrelated" THEN s.staged ELSE s.prior,
               !.returned = IF Fault = "prefix" THEN s.ok \cap s.live ELSE {}]
 
 Commit ==
@@ -102,6 +103,7 @@ TypeOK ==
     /\ s.mirror \in {"old","new","foreign"} /\ s.pending \in BOOLEAN /\ s.acked \in BOOLEAN
 OneOwner == Compatible(s.db)
 WholeRanges == s.db \in {s.prior, s.prior \cup Written(s.ok)}
+NoUnrelatedGrant == s.conflict => s.db = s.prior
 StorageRollsBack == s.storageFailed => s.db = s.prior
 HaltStopsAll == (s.storageFailed \/ s.conflict) => s.returned = {}
 EveryReplyBacked == /\ s.returned \subseteq s.ok /\ Written(s.returned) \subseteq s.db

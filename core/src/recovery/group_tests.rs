@@ -714,3 +714,70 @@ async fn scoped_peers_share_one_durable_turn_and_keep_independent_replies() {
     drop(j);
     f.cleanup(&[]).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn later_contradiction_never_commits_unrelated_grants() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    for id in ["existing", "waiting"] {
+        admit(&j, "eoa", id, request(id)).await;
+    }
+    j.before_broadcast_batch(vec![wire("existing", 1)])
+        .await
+        .unwrap();
+    assert!(
+        j.record_eoa_terminal("eoa", "existing", &key(1), proof(1))
+            .await
+            .unwrap()
+    );
+    let before = RecoveryJournal::status(&f.path).unwrap();
+    let serial = j.serial.lock().await;
+    let fresh = submit(&j, "fresh", request("fresh"));
+    queued(&j.group, 1).await;
+    let grant = tokio::spawn({
+        let j = j.clone();
+        async move { j.before_broadcast_batch(vec![wire("waiting", 2)]).await }
+    });
+    queued(&j.group, 2).await;
+    let conflict = tokio::spawn({
+        let j = j.clone();
+        async move {
+            let mut evidence = proof(1);
+            evidence["outcome"] = json!("reverted");
+            j.record_eoa_terminal("eoa", "existing", &key(1), evidence)
+                .await
+        }
+    });
+    queued(&j.group, 3).await;
+    drop(serial);
+    assert!(matches!(
+        fresh.await.unwrap(),
+        Err(RecoveryError::RecoveryRequired(_))
+    ));
+    assert!(matches!(
+        grant.await.unwrap(),
+        Err(RecoveryError::RecoveryRequired(_))
+    ));
+    assert!(matches!(
+        conflict.await.unwrap(),
+        Err(RecoveryError::RecoveryRequired(_))
+    ));
+    let state = RecoveryJournal::status(&f.path).unwrap();
+    assert!(state.halted);
+    assert_eq!(
+        (state.attempts, state.admissions, state.checkpoint),
+        (before.attempts, before.admissions, before.checkpoint)
+    );
+    assert!(
+        j.admission("eoa", "waiting")
+            .await
+            .unwrap()
+            .unwrap()
+            .replay_key
+            .is_none()
+    );
+    drop(j);
+    f.cleanup(&[]).await;
+}

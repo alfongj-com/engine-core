@@ -414,7 +414,7 @@ mod tests {
             &journal,
             "erc4337",
             "cancelled",
-            json!({"credential":"private"}),
+            json!({"credential":"private","chainId":31337}),
         )
         .await;
         journal.cancel_unbroadcast("cancelled").await.unwrap();

@@ -461,6 +461,7 @@ async fn checkpoint_cas_prevents_stale_validation_and_conflicting_chain_progress
     let f = Fixture::fresh();
     f.initialize().await;
     let j = f.open().await;
+    admit(&j, "eoa", "a", request("a")).await;
     admit(&j, "eoa", "terminal-race", request("terminal-race")).await;
     j.before_broadcast(
         "eoa",
@@ -505,7 +506,6 @@ async fn checkpoint_cas_prevents_stale_validation_and_conflicting_chain_progress
         j.admission_state("eoa", "terminal-race").await.unwrap(),
         Some(AdmissionState::Admitted)
     );
-    admit(&j, "eoa", "a", request("a")).await;
     assert!(
         j.before_broadcast("eoa", "a", &key(0), json!({"wire":"forbidden"}))
             .await
@@ -1168,7 +1168,7 @@ pub(super) fn userop_fixture(id: &str) -> (Value, String, Value, Value) {
     let hash = operation
         .hash_with_custom_entrypoint(31337, entrypoint)
         .unwrap();
-    let payload = json!({"transactionId":id,"pregeneratedNonce":nonce});
+    let payload = json!({"transactionId":id,"chainId":31337,"pregeneratedNonce":nonce});
     let replay = format!("erc4337:31337:{entrypoint:#x}:{sender:#x}:{nonce}");
     let attempt = json!({"chainId":31337,"entrypoint":entrypoint,"sender":sender,"nonce":nonce,"userOperation":operation});
     let mut proof = terminal("success", 20);
@@ -1217,7 +1217,7 @@ async fn userop_terminal_hash_is_derived_from_signed_attempt_and_custom_entrypoi
         &j,
         "eip7702",
         "uid",
-        json!({"transactionId":"uid","nonce":"7"}),
+        json!({"transactionId":"uid","chainId":31337,"nonce":"7"}),
     )
     .await;
     j.before_broadcast(
