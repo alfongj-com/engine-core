@@ -729,7 +729,7 @@
     },
     {
       "path": "twmq/src/lease_tests.rs",
-      "sha256": "706f66de4e33739856964bc579e5ad77f2d13188f5d94b2f2f0b52b2219ba09f",
+      "sha256": "ab31ec0fa61541198c0c3c039de83697f84496efe955bd74a5589d51143ad7bb",
       "models": [
         "QueueLease",
         "EoaWake",
@@ -771,7 +771,7 @@
     },
     {
       "path": "twmq/src/multilane_lease_tests.rs",
-      "sha256": "c1868d461b9d1cc27bde0f313a7a7a1d3e26d5cd0bf735866df5fbb232ece60a",
+      "sha256": "e88d0654dcfaa3db4e0820d1c42163829a42bdce4e2c56af131ab0fe46352855",
       "models": [
         "QueueLease",
         "LaneOrder",

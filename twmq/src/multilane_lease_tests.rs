@@ -959,10 +959,7 @@ async fn direct_push_respects_the_full_requested_delay_in_both_queues() {
     let after = now();
     for key in [q.lane_delayed_zset_name("lane"), single.delayed_zset_name()] {
         let actual: f64 = conn.zscore(key, "id").await.unwrap();
-        assert!(
-            ((before + delay).as_secs_f64()..=(after + delay).as_secs_f64() + 0.001)
-                .contains(&actual)
-        );
+        crate::lease_tests::assert_delay_score(actual, before, after, delay);
     }
     cleanup(&mut conn, &format!("twmq_multilane:{}", q.queue_id())).await;
     cleanup(&mut conn, &format!("twmq:{}", single.name())).await;
@@ -1045,9 +1042,7 @@ async fn both_readers_promote_the_same_millisecond_without_early_retry() {
     // an older, integer-scored job against both consumer clocks.
     for key in [one.delayed_zset_name(), lanes.lane_delayed_zset_name("a")] {
         let due: f64 = conn.zscore(&key, "fraction").await.unwrap();
-        assert!(
-            ((start + delay).as_secs_f64()..=(end + delay).as_secs_f64() + 0.001).contains(&due)
-        );
+        crate::lease_tests::assert_delay_score(due, start, end, delay);
         let _: () = conn.zadd(&key, "fraction", "1800000000.701").await.unwrap();
         let _: () = conn.zadd(&key, "integer", 1800000001).await.unwrap();
     }

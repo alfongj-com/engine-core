@@ -1311,6 +1311,32 @@ async fn malformed_enqueue_keys_leave_no_partial_admission() {
     cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
 }
 
+// Compare on the queue's millisecond grid. Adding two floating-point seconds
+// can put the lower bound one ULP after a correctly encoded Redis score.
+pub(crate) fn assert_delay_score(actual: f64, before: Duration, after: Duration, delay: Duration) {
+    let earliest = (before + delay).as_nanos().div_ceil(1_000_000);
+    let latest = (after + delay).as_nanos().div_ceil(1_000_000);
+    let observed = (actual * 1_000.0).round() as u128;
+    assert_eq!(actual, observed as f64 / 1_000.0, "off-grid Redis deadline");
+    assert!(
+        (earliest..=latest).contains(&observed),
+        "Redis deadline {observed} ms outside {earliest}..={latest} ms"
+    );
+}
+
+#[test]
+fn redis_deadline_bounds_agree_at_and_between_millisecond_ticks() {
+    let delay = Duration::from_millis(600_900);
+    for ms in 0..1_000 {
+        let tick = Duration::from_millis(1_800_000_000_000 + ms);
+        for nanos in [0, 1, 999_999] {
+            let at = tick + Duration::from_nanos(nanos);
+            let score = delay_score(at, delay).unwrap().parse().unwrap();
+            assert_delay_score(score, at, at, delay);
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn delayed_hook_keeps_its_original_payload_and_deadline() {
@@ -1319,30 +1345,25 @@ async fn delayed_hook_keeps_its_original_payload_and_deadline() {
     let mut commands = redis::pipe();
     commands.atomic();
     let mut tx = TransactionContext::borrowed(&mut commands, "source");
+    let delay = Duration::from_millis(600_900);
     let job = q
         .clone()
         .job(1)
         .with_id("next")
         .with_delay(crate::job::DelayOptions {
-            delay: Duration::from_millis(600_900),
+            delay,
             position: RequeuePosition::First,
         });
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64()
-    };
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let before = now();
-    tx.queue_job(job)
-        .unwrap()
-        .queue_job(q.clone().job(2).with_id("next"))
-        .unwrap();
+    tx.queue_job(job).unwrap();
+    let after = now();
+    tx.queue_job(q.clone().job(2).with_id("next")).unwrap();
     commands.query_async::<()>(&mut conn).await.unwrap();
     let next = q.get_job("next").await.unwrap().unwrap();
     assert_eq!((next.data, next.attempts), (1, 0));
     let deadline: f64 = conn.zscore(q.delayed_zset_name(), "next").await.unwrap();
-    assert!((before + 600.9..=now() + 600.901).contains(&deadline));
+    assert_delay_score(deadline, before, after, delay);
     assert_eq!(q.count(JobStatus::Pending).await.unwrap(), 0);
     assert!(q.pop_batch_jobs(1).await.unwrap().is_empty());
     cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
