@@ -212,7 +212,7 @@ static SUBMITTED_NONCE_GROUPS_SCRIPT: std::sync::LazyLock<twmq::redis::Script> =
                 local group = redis.call('ZRANGEBYSCORE', KEYS[1], nonce, nonce, 'WITHSCORES')
                 for _, value in ipairs(group) do rows[#rows + 1] = value end
             end
-            return rows
+            return {rows, redis.call('GET', KEYS[2]), redis.call('GET', KEYS[3])}
         "#,
         )
     });
@@ -270,7 +270,8 @@ pub struct CleanupReport {
 
 /// This operation takes receipts and RPC transaction counts (exclusive next nonces).
 ///
-/// It fetches only nonce groups referenced by finalized receipts, below either transaction count.
+/// It fetches only nonce groups referenced by finalized receipts. A stale
+/// latest or pending count cannot invalidate a finalized receipt.
 /// A bounded group read prevents unrelated retained history from being hydrated.
 /// For each nonce:
 /// - it will go through all the hashes for that nonce
@@ -285,7 +286,7 @@ pub struct CleanupReport {
 /// Multiple submissions for the same transaction ID with different nonces can cause duplicate transactions
 /// Multiple submissions for the same transaction ID with the same nonce is fine, because this indicated gas bumps.
 impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
-    type ValidationData = Vec<SubmittedTransactionHydrated>;
+    type ValidationData = (Vec<SubmittedTransactionHydrated>, Option<u64>, Option<u64>);
     type OperationResult = CleanupReport;
 
     fn name(&self) -> &str {
@@ -293,7 +294,11 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
     }
 
     fn watch_keys(&self) -> Vec<String> {
-        vec![self.keys.submitted_transactions_zset_name()]
+        vec![
+            self.keys.submitted_transactions_zset_name(),
+            self.keys.last_transaction_count_key_name(),
+            self.keys.optimistic_transaction_count_key_name(),
+        ]
     }
 
     async fn validation(
@@ -316,35 +321,44 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
         // hydrate an entire retained history while waiting for the chain head.
         // The zset stays WATCHed through the later EXEC, so membership cannot
         // change between this read and terminal/replacement cleanup.
-        let max_count = self
-            .transaction_counts
-            .preconfirmed
-            .max(self.transaction_counts.latest);
         let nonces: std::collections::BTreeSet<_> = self
             .confirmed_transactions
             .iter()
             .map(|tx| tx.nonce)
-            .filter(|nonce| *nonce < max_count)
             .collect();
         if nonces.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None, None));
+        }
+        if nonces
+            .last()
+            .is_some_and(|n| *n >= crate::eoa::nonce::MAX_CURSOR)
+        {
+            return Err(TransactionStoreError::InternalError {
+                message: "Finalized nonce exceeds the exact cursor range".into(),
+            });
         }
         let mut query = SUBMITTED_NONCE_GROUPS_SCRIPT.prepare_invoke();
-        query.key(self.keys.submitted_transactions_zset_name());
+        query
+            .key(self.keys.submitted_transactions_zset_name())
+            .key(self.keys.last_transaction_count_key_name())
+            .key(self.keys.optimistic_transaction_count_key_name());
         for nonce in nonces {
             query.arg(nonce);
         }
-        let submitted_txs: Vec<SubmittedTransactionStringWithNonce> =
-            query.invoke_async(conn).await?;
+        let (submitted_txs, consumed, optimistic): (
+            Vec<SubmittedTransactionStringWithNonce>,
+            Option<u64>,
+            Option<u64>,
+        ) = query.invoke_async(conn).await?;
         let submitted_txs = SubmittedTransactionDehydrated::from_redis_strings(&submitted_txs);
         let hydrated = store.hydrate_all_submitted(submitted_txs).await?;
-        Ok(hydrated)
+        Ok((hydrated, consumed, optimistic))
     }
 
     fn operation(
         &self,
         pipeline: &mut Pipeline,
-        submitted_txs: Self::ValidationData,
+        (submitted_txs, consumed, optimistic): Self::ValidationData,
     ) -> Self::OperationResult {
         let now = current_timestamp_ms();
         let now_str = now.to_string();
@@ -379,6 +393,20 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
             .map(|tx| (tx.transaction_id.as_str(), *tx))
             .collect();
 
+        // Publish the strongest matching receipt and its removal together.
+        // No count hint, unrelated hash, or replayed receipt can advance the
+        // allocator. A revert and a NOOP consume a nonce just like a success.
+        if let Some(highest) = confirmed.iter().map(|tx| tx.nonce).max() {
+            let floor = highest + 1; // bounded in validation, including nonce zero
+            let next = floor.max(consumed.unwrap_or_default());
+            if consumed != Some(next) {
+                pipeline.set(self.keys.last_transaction_count_key_name(), next);
+            }
+            if optimistic.is_none_or(|cursor| cursor < next) {
+                pipeline.set(self.keys.optimistic_transaction_count_key_name(), next);
+            }
+        }
+
         // Nonce progress alone cannot identify which transaction executed. RPC
         // receipt lag/outages must not cause an intent to be sent at a new nonce.
         let nonces_with_receipts: HashSet<u64> = submitted_txs
@@ -399,14 +427,6 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
 
         for tx in &submitted_txs {
             let tx_nonce = tx.nonce();
-
-            // Only process transactions that are within range for either confirmation or replacement
-            let should_process = tx_nonce < self.transaction_counts.preconfirmed
-                || tx_nonce < self.transaction_counts.latest;
-
-            if !should_process {
-                continue;
-            }
 
             // Do business logic only once per unique transaction_id
             let is_first_occurrence = processed_ids.insert(tx.transaction_id());
@@ -610,11 +630,6 @@ impl SafeRedisTransaction for CleanSubmittedTransactions<'_> {
             );
         }
 
-        // pipeline.set(
-        //     self.keys.last_transaction_count_key_name(),
-        //     self.transaction_counts.latest + 1,
-        // );
-
         // Finalize report stats
         report.total_hashes_processed = submitted_txs.len();
         report.unique_transaction_ids = processed_ids.len();
@@ -749,7 +764,22 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
         let invalid = || TransactionStoreError::InternalError {
             message: "Inconsistent or out-of-range nonce reservations".into(),
         };
-        let next = crate::eoa::nonce::cleanup(count, highest).ok_or_else(invalid)?;
+        let floor = crate::eoa::nonce::cleanup(count, highest).ok_or_else(invalid)?;
+        // Absence of a projection is not evidence that a nonce was released.
+        // Only an explicitly recycled, contiguous trailing suffix can lower
+        // the cursor. Never cross a consumed or still-reserved position.
+        let mut next = current_optimistic_tx_count.unwrap_or(floor).max(floor);
+        if next > crate::eoa::nonce::MAX_CURSOR {
+            return Err(invalid());
+        }
+        for &(nonce, _) in recycled_nonces.iter().rev() {
+            if nonce < floor || nonce.saturating_add(1) < next {
+                break;
+            }
+            if nonce.checked_add(1) == Some(next) {
+                next = nonce;
+            }
+        }
         let mut holes = Vec::new();
         let mut remove_consumed = false;
         for (nonce, score) in recycled_nonces {
@@ -781,7 +811,7 @@ impl SafeRedisTransaction for CleanAndGetRecycledNonces<'_> {
             next,
             holes,
             consumed: remove_consumed.then_some(count),
-            change_cursor: current_optimistic_tx_count.is_some_and(|n| n != next),
+            change_cursor: current_optimistic_tx_count != Some(next),
         })
     }
 

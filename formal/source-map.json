@@ -148,13 +148,14 @@
     },
     {
       "path": "executors/src/eoa/store/atomic.rs",
-      "sha256": "2f89706aeb188f7424072fee8a926ff60bd4b60e224b1dc047d59f019d0f91c0",
+      "sha256": "bebca3a8c5d19cf8b0df2098859a72440cc5c09102fd3e19dd4c5ca1fba5d105",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "EoaPreparationFailure",
         "EoaClaim",
-        "EoaPoll"
+        "EoaPoll",
+        "NonceAllocator"
       ]
     },
     {
@@ -198,7 +199,7 @@
     },
     {
       "path": "executors/src/eoa/store/submitted.rs",
-      "sha256": "6034b51ec7ecf68ea5fddf5d200b3fbf536a0d250bbc886847e3ab9e57a8344f",
+      "sha256": "1254fd545c7cb6360820905a3d34fc92502d3ea5d11b380b3e2846240e950e60",
       "models": [
         "EoaRecovery",
         "Finality",
@@ -209,7 +210,7 @@
     },
     {
       "path": "executors/src/eoa/store/tests.rs",
-      "sha256": "17c3cf2f9bed168f23ea6a38e0058ff4282d8f86e703309f03b3450a7283dae3",
+      "sha256": "3d7ca16a8bfe92e355818304702fd85224f9b04a0a204182c3032bf8d82c9158",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -270,7 +271,7 @@
     },
     {
       "path": "executors/src/eoa/worker/gap_replay_tests.rs",
-      "sha256": "217f6aa20fd32d8bc9fb0e39df74414a005bd2b759d467e022487468d5cdcaf0",
+      "sha256": "f7d7be826bd30e765e313b6f2206876af9b70eab158a8fd37cb350bd0d298dec",
       "models": [
         "EoaRecovery",
         "DisasterRecovery",

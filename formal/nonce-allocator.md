@@ -31,11 +31,18 @@ still violates the allocator floor and can block progress.
 | `Clean` / `ObservedNonceFloor` | [`submitted.rs`](../executors/src/eoa/store/submitted.rs), `CleanAndGetRecycledNonces::validation`; `retained_old_receipts_never_rewind_below_observed_chain_count` |
 | `OutstandingNonceFloor` | Remaining borrowed and submitted evidence stays below the next allocation; existing crash/reservation cleanup tests |
 
-Pinned TLC checked four nonce values. The positive model exhausted **645 states**;
-removing the consumed floor failed `ObservedNonceFloor` after **184 explored
-states**. The witness reached a remaining old receipt with newer consumed nonces
-after **69 states**. The [full frozen-source gate](https://github.com/alfongj-com/engine-core/blob/load-tests/formal/evidence/throughput-review/report.json)
-reproduced all three results.
+The four-nonce model permits a finalized receipt to arrive ahead of the
+count RPC. The receipt raises the observed floor in the same transition
+that removes the record. The positive case exhausts 645 states. Omitting
+the receipt update violates `SettledFloor`, and ignoring the observed count
+violates `ObservedNonceFloor`. A witness still reaches an older retained
+receipt after newer nonces settle.
+
+The Redis and SQLite integration test in
+[gap replay](../executors/src/eoa/worker/gap_replay_tests.rs) signs 40
+transactions and settles only nonce 39 while latest reports 39. It repeats
+with and without a pending-count hint. The worker retains the other 39
+reservations and the next allocation stays at 40.
 
 ## Production arithmetic and legacy gaps
 
@@ -56,8 +63,10 @@ The budget is the minimum of three quantities, each floored at zero:
 
 A cursor behind the consumed count or beyond the representable range cannot
 authorize new work. Watched cleanup recomputes the exact floor and corrects
-a stale cursor in either direction. It removes already consumed and trailing
-entries from the legacy recycled set. Before returning the remaining holes it
+a stale cursor upward. Reclaiming a trailing suffix requires an explicit
+recycled entry for each released nonce. An empty set alone cannot lower
+the cursor. A manual reset cannot lower a recorded consumed count.
+Cleanup removes consumed and released entries from the legacy recycled set. Before returning the remaining holes it
 checks member/score agreement and rejects overlap with live borrowed or
 submitted positions. The Redis regressions in [store tests](../executors/src/eoa/store/tests.rs)
 cover the final representable allocation, stale cursor, consumed entries,

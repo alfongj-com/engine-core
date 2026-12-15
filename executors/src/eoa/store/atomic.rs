@@ -843,12 +843,17 @@ impl SafeRedisTransaction for ResetNoncesTransaction<'_> {
         conn: &mut MultiplexedConnection,
         store: &EoaExecutorStore,
     ) -> Result<Self::ValidationData, TransactionStoreError> {
-        let (submitted, borrowed): (u64, u64) = twmq::redis::pipe()
+        let (submitted, borrowed, consumed): (u64, u64, Option<u64>) = twmq::redis::pipe()
             .zcard(self.keys.submitted_transactions_zset_name())
             .hlen(self.keys.borrowed_transactions_hashmap_name())
+            .get(self.keys.last_transaction_count_key_name())
             .query_async(conn)
             .await?;
-        if submitted != 0 || borrowed != 0 {
+        if submitted != 0
+            || borrowed != 0
+            || consumed.is_some_and(|floor| self.current_chain_tx_count < floor)
+            || self.current_chain_tx_count > crate::eoa::nonce::MAX_CURSOR
+        {
             return Err(TransactionStoreError::UnresolvedNonceReservations);
         }
         let now = crate::clock::current_timestamp_ms();

@@ -547,6 +547,12 @@
   },
   {
     "module": "NonceAllocator",
+    "config": "NonceAllocator_stale_latest.cfg",
+    "expected": "invariant:SettledFloor",
+    "kind": "fault"
+  },
+  {
+    "module": "NonceAllocator",
     "config": "NonceAllocator_missing_floor.cfg",
     "expected": "invariant:ObservedNonceFloor",
     "kind": "fault"

@@ -1316,6 +1316,41 @@ async fn noop_cleanup_requires_final_receipt_for_each_nonce_not_shared_noop_id()
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn cleanup_reclaims_only_an_explicit_contiguous_suffix() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let _: () = twmq::redis::pipe()
+        .set(owner.last_transaction_count_key_name(), 12)
+        .set(owner.optimistic_transaction_count_key_name(), 15)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .clean_and_get_recycled_nonces()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 15);
+    let _: () = conn
+        .zadd_multiple(owner.recycled_nonces_zset_name(), &[(12, 12), (14, 14)])
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.clean_and_get_recycled_nonces().await.unwrap(),
+        vec![12]
+    );
+    assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 14);
+    assert_eq!(owner.get_recycled_nonces().await.unwrap(), vec![12]);
+    assert!(owner.reset_nonces(11).await.is_err());
+    assert_eq!(owner.get_cached_transaction_count().await.unwrap(), 12);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn retained_old_receipts_never_rewind_below_observed_chain_count() {
     let fixture = Fixture::new().await;
     let owner = fixture.owner().await;

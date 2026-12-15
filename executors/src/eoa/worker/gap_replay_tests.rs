@@ -36,6 +36,7 @@ struct RpcState {
     included_hash: Option<String>,
     acknowledge: bool,
     steal_owner: bool,
+    stale_latest: bool,
 }
 
 async fn request(stream: &mut tokio::net::TcpStream) -> Value {
@@ -83,6 +84,8 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
         for scenario in [
             "bounded",
             "confirm-rollback",
+            "finalized-ahead",
+            "finalized-ahead-without-pending",
             "stall",
             "normal",
             "missing",
@@ -190,7 +193,18 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
                             }
                         }
                         "eth_getTransactionCount" => {
-                            response["result"] = json!("0x0");
+                            response["result"] =
+                                match (state.stale_latest, req["params"][1].as_str()) {
+                                    (true, Some("finalized" | "pending")) => json!("0x28"),
+                                    (true, _) => json!("0x27"),
+                                    _ => json!("0x0"),
+                                };
+                        }
+                        "eth_getBlockByNumber" => {
+                            let mut block: alloy::rpc::types::Block = Default::default();
+                            block.header.number = 10;
+                            block.header.hash = alloy::primitives::B256::repeat_byte(9);
+                            response["result"] = json!(block);
                         }
                         "eth_estimateGas" => {
                             response["result"] = json!("0x5208");
@@ -232,7 +246,15 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
         bundler_base_url: "invalid",
         paymaster_base_url: "invalid",
     }
-    .to_chain()
+    .to_chain_with_rpc(
+        Some(&engine_core::chain::RpcEndpointConfig {
+            url: "http://127.0.0.1:1".into(),
+            use_pending_for_preconfirmation: scenario == "finalized-ahead",
+            ..Default::default()
+        }),
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(1),
+    )
     .unwrap();
     chain.provider = provider;
     let worker = EoaExecutorWorker {
@@ -383,6 +405,56 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
             worker.replay_submitted_gap(0, 0).await.unwrap();
             assert!(state.lock().unwrap().wires.is_empty());
             assert!(!connection.exists::<_, bool>(&gap_key).await.unwrap());
+        }
+        "finalized-ahead" | "finalized-ahead-without-pending" => {
+            // A final receipt for nonce 39 arrives on a different backend
+            // while latest is 39. The other 39 receipts are unavailable.
+            let hash = worker
+                .store
+                .get_submitted_transactions_for_nonce(39)
+                .await
+                .unwrap()[0]
+                .transaction_hash
+                .clone();
+            {
+                let mut rpc = state.lock().unwrap();
+                rpc.included_hash = Some(hash);
+                rpc.stale_latest = true;
+            }
+            let report = worker.confirm_flow().await.unwrap();
+            assert_eq!(
+                report.moved_to_success, 1,
+                "the finalized member must leave Redis"
+            );
+            assert_eq!(
+                worker
+                    .store
+                    .get_submitted_transactions_count()
+                    .await
+                    .unwrap(),
+                39
+            );
+            assert!(
+                worker
+                    .store
+                    .clean_and_get_recycled_nonces()
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                worker
+                    .store
+                    .get_optimistic_transaction_count()
+                    .await
+                    .unwrap(),
+                40,
+                "confirmed nonce 39 must not be reused"
+            );
+            assert_eq!(
+                worker.store.get_cached_transaction_count().await.unwrap(),
+                40
+            );
         }
         "confirm-rollback" => {
             let _: () = connection
