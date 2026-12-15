@@ -31,6 +31,7 @@ INPUTS = [USEROP_EVENT, EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUN
           PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
+    "quotes_fill_only_missing_eip1559_fields",
     "scalar_adapter_uses_quotient_and_remainder",
     "dynamic_fees_use_both_scalar_computations",
     "last_eligible_bucket_and_last_installed_pin_remain_distinct",
@@ -302,6 +303,10 @@ def main():
              "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
             ("legacy_ignores_dynamic_caps", FEES, "(Self::Legacy(price), None) =>", "(Self::Dynamic { .. }, None) => true, (Self::Legacy(price), None) =>",
              "signed_eoa_fees_and_gas_match_every_admitted_ceiling", "signed dynamic price ceilings and type"),
+            ("unclamped_quote", FEES, "quoted_tip.min(fee)", "quoted_tip",
+             "quotes_fill_only_missing_eip1559_fields", "only normalize the estimated component"),
+            ("underpriced_quote", FEES, "quoted_total.max(tip)", "quoted_total",
+             "quotes_fill_only_missing_eip1559_fields", "only normalize the estimated component"),
             ("discard_fee_remainder", FEES, "capped_increase_parts(quotient, remainder, multiplier, cap)",
              "capped_increase_parts(quotient, 0, multiplier, cap)",
              "scalar_adapter_uses_quotient_and_remainder", "scalar fee uses both parts"),

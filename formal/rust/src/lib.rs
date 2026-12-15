@@ -1051,6 +1051,27 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn quotes_fill_only_missing_eip1559_fields() {
+        let total: Option<u128> = kani::any();
+        let priority: Option<u128> = kani::any();
+        let quoted_total: u128 = kani::any();
+        let quoted_tip: u128 = kani::any();
+        let result = fee_math::complete_quote(total, priority, quoted_total, quoted_tip);
+        let fee = total.unwrap_or(quoted_total);
+        let tip = priority.unwrap_or(quoted_tip);
+        let expected = if tip <= fee {
+            Some((fee, tip))
+        } else if total.is_some() && priority.is_none() {
+            Some((fee, fee))
+        } else if total.is_none() && priority.is_some() {
+            Some((tip, tip))
+        } else {
+            None
+        };
+        assert_eq!(result, expected, "only normalize the estimated component");
+    }
+
+    #[kani::proof]
     fn all_multipliers_respect_caps_and_priority() {
         let fee: u128 = kani::any();
         let priority: u128 = kani::any();

@@ -42,6 +42,23 @@ pub(super) fn capped_dynamic_fees(
     (fee, priority)
 }
 
+/// Fill only missing fields. A partial ceiling must survive a quote on
+/// the wrong side of that ceiling. With neither field supplied, reject an
+/// inverted quote so the caller can retry the provider.
+pub(super) fn complete_quote(
+    total: Option<u128>,
+    priority: Option<u128>,
+    quoted_total: u128,
+    quoted_tip: u128,
+) -> Option<(u128, u128)> {
+    match (total, priority) {
+        (Some(fee), None) => Some((fee, quoted_tip.min(fee))),
+        (None, Some(tip)) => Some((quoted_total.max(tip), tip)),
+        (None, None) => (quoted_tip <= quoted_total).then_some((quoted_total, quoted_tip)),
+        (Some(fee), Some(tip)) => (tip <= fee).then_some((fee, tip)),
+    }
+}
+
 /// Caps on the actual signed transaction, independent of the fee estimator.
 /// An absent price/pair permits the provider's normal pricing fallback.
 #[derive(Clone, Copy)]

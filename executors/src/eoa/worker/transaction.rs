@@ -428,8 +428,18 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .await?;
         if let Some((max, priority)) = quote {
             let mut result = tx;
-            result.max_fee_per_gas.get_or_insert(max);
-            result.max_priority_fee_per_gas.get_or_insert(priority);
+            let (fee, tip) = fee_math::complete_quote(
+                result.max_fee_per_gas,
+                result.max_priority_fee_per_gas,
+                max,
+                priority,
+            )
+            .ok_or_else(|| EoaExecutorWorkerError::ChainServiceError {
+                chain_id: self.chain_id,
+                message: "RPC returned an inverted EIP-1559 quote".into(),
+            })?;
+            result.max_fee_per_gas = Some(fee);
+            result.max_priority_fee_per_gas = Some(tip);
             return Ok(result);
         }
         if tx.max_fee_per_gas.is_some() || tx.max_priority_fee_per_gas.is_some() {

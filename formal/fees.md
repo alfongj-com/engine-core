@@ -7,7 +7,14 @@ and [signed-wire validation](../executors/src/recovery.rs) use the same
 [fee rules](../executors/src/eoa/worker/fee_math.rs). The [Kani harness](rust/src/lib.rs)
 imports that production file directly. Five proofs check arithmetic, one
 checks the decision on the signed fields and two check how the functions
-pass arguments and results.
+pass arguments and results. Another proof checks completion of partial
+EIP-1559 quotes over all optional caller fields and all 128-bit quotes.
+
+With an explicit total, estimated priority is clamped to that total. With
+explicit priority, estimated total is raised if necessary. Two explicit
+fields must already be ordered. An inverted pair from the provider alone
+is a retryable chain-service error. Two negative controls independently
+remove the clamp and the total adjustment.
 
 ## Signed transaction checks
 
