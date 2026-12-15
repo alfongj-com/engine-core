@@ -379,6 +379,14 @@ limit the number of replacements or verify their contents. The final
 [settlement audit](../scripts/pool_fixture.py) checks identities, signed
 wires and on-chain outcomes separately.
 
+The final load sample waits for any in-progress periodic balance read to
+finish. Each sample takes its SQLite snapshot before it calls the node.
+Ordering by RPC response time alone could therefore place an older
+journal snapshot after a newer one. The [slow-read regression test](../scripts/test_pool_benchmark.py)
+forces that overlap. Serializing this boundary leaves `JournalProgress`,
+the per-ID transitions and the final settlement audit unchanged. The
+replay checks journal events, not RPC response timing.
+
 The benchmark accepts up to 256 addresses per family, matching the
 [routing limit](../core/src/pools/routing.rs). Increasing the former
 64-address CLI limit changes which rosters the fixture can provision.

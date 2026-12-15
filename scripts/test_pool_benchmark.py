@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -299,6 +300,40 @@ class PoolBenchmark(unittest.TestCase):
             """)
             observer.read(fixture)
             self.assertEqual(observer.invalid, {"evm": 3, "solana": 2})
+
+    def test_end_of_load_waits_for_a_slow_periodic_balance_read(self):
+        # The periodic read already took its journal snapshot. Hold the
+        # simulated RPC response until dispatch signals the end of load.
+        started, release = threading.Event(), threading.Event()
+        caller = threading.current_thread()
+        fixture = mock.Mock(families=("evm",), members=1, version={})
+        fixture.settled.return_value = True
+        args = mock.Mock(seconds=2, batch=2, drain_seconds=5, clients=1)
+        completed = []
+
+        def sample(_, start, phase, reader):
+            if threading.current_thread() is not caller:
+                started.set()
+                self.assertTrue(release.wait(5))
+                count = 1
+            else:
+                count = 2 if started.is_set() else 0
+            completed.append(count)
+            return dict(phase=phase, seconds=len(completed) / 100,
+                        chains={'evm': dict.fromkeys(('admitted', 'attempted', 'included', 'terminal'), count)})
+
+        with mock.patch('pool_benchmark.threading', wraps=threading) as scheduler, \
+                mock.patch('pool_benchmark.sample', side_effect=sample), \
+                mock.patch('pool_benchmark.fixed_batch', side_effect=lambda *args: self.assertTrue(started.wait(5))):
+            timer = mock.Mock()
+            timer.wait.return_value = False
+            timer.set.side_effect = release.set
+            scheduler.Event.return_value = timer
+            row, = trial(fixture, args, None)
+        self.assertFalse(row['sampling_errors'])
+        self.assertEqual(completed, [0, 1, 2, 2])
+        self.assertEqual([r['chains']['evm']['admitted'] for r in row['samples']], completed)
+        self.assertEqual(row['at_load_end']['admitted'], 2)
 
     def test_progress_violation_disqualifies_a_drained_batch(self):
         fixture = mock.Mock(families=("evm",), members=1, version={})

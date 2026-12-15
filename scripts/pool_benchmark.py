@@ -208,18 +208,22 @@ def trial(fixture, args, rate):
     thread = threading.Thread(target=observe)
     thread.start()
     try:
-        if batch:
-            fixed_batch(pool, submit, fixture.families, scheduled, start + args.seconds, dropped)
-        else:
-            open_loop(rates, args.seconds, start, .05, lambda offer: pool.submit(submit, offer), drop)
+        try:
+            if batch:
+                fixed_batch(pool, submit, fixture.families, scheduled, start + args.seconds, dropped)
+            else:
+                open_loop(rates, args.seconds, start, .05, lambda offer: pool.submit(submit, offer), drop)
+        finally:
+            # A periodic read captures the journal before waiting for the RPC.
+            # Let that read finish so its older snapshot cannot appear after
+            # the load boundary. Keep outstanding client requests independent.
+            finished.set()
+            thread.join()
         during = sample(fixture, start, "load", observer)
     finally:
-        finished.set()
-        thread.join()
         pool.close()
     admissions_done = time.monotonic() - start
     samples.append(during)
-    samples.sort(key=lambda row: row["seconds"])
     duration = during["seconds"] if batch else args.seconds
     deadline = start + duration + args.drain_seconds
     next_sample = time.monotonic()
