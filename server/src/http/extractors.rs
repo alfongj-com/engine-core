@@ -420,7 +420,7 @@ impl FromRequestParts<EngineServerState> for DiagnosticAuthExtractor {
             Some(pass) if !pass.is_empty() => pass,
             _ => {
                 return Err(ApiEngineError(EngineError::ValidationError {
-                    message: "Diagnostic access is not configured. Set DIAGNOSTIC_ACCESS_PASSWORD environment variable.".to_string(),
+                    message: "Diagnostic access is not configured. Set APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD.".to_string(),
                 }));
             }
         };

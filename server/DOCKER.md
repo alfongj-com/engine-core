@@ -6,7 +6,7 @@ SQLite journal and Redis AOF data. The server can only read the keys. A
 separate provisioning command runs without a network. Only the API port is
 published, on host loopback.
 
-You need Docker with Compose, OpenSSL, curl 7.71+ and your own RPC endpoints. For a
+You need Docker with Compose, OpenSSL, curl 7.76+ and your own RPC endpoints. For a
 disposable chain with automatic test funding, use the
 [isolated Compose demo](../LOCAL_TESTING.md#fastest-end-to-end-check).
 The demo image includes Anvil, Redis and Python. This deployment uses the

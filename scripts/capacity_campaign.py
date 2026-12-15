@@ -43,7 +43,7 @@ import urllib.parse
 import uuid
 
 from local_eoa_recovery import FROM, TO, ROOT, stop
-from local_solana_recovery import port
+from local_solana_recovery import port, validator_ports
 from capacity_faults import KeepAliveHttp, FaultError
 from capacity_resource_guard import (Budget, ResourcePolicy, GuardMonitor, ProviderAvailability,
                                      resource_probe, provider_probe, GIB, MIB)
@@ -1044,7 +1044,7 @@ class Campaign:
         self.spawn("solana", [binary / "solana-test-validator", "--quiet", "--reset", "--ledger", self.logs / "solana-ledger",
                               "--limit-ledger-size", SOLANA_LEDGER_SHRED_LIMIT,
                               "--rpc-port", rpc_port, "--faucet-port", faucet, "--gossip-port", gossip,
-                              "--dynamic-port-range", self.args.solana_dynamic_ports, "--bind-address", "127.0.0.1"])
+                              "--dynamic-port-range", self.args.solana_dynamic_ports or validator_ports(), "--bind-address", "127.0.0.1"])
         upstream = f"http://127.0.0.1:{rpc_port}"
         node = Rpc(upstream)
         wait_until(lambda: node.call("getHealth", []) == "ok", 120)
@@ -2068,7 +2068,7 @@ def arguments(argv=None):
     parser.add_argument("--anvil-bin", default=os.environ.get("ANVIL_BIN", "anvil"))
     parser.add_argument("--redis-bin", default=os.environ.get("REDIS_SERVER_BIN", "redis-server"))
     parser.add_argument("--solana-bin-dir", type=Path)
-    parser.add_argument("--solana-dynamic-ports", default="25000-25200")
+    parser.add_argument("--solana-dynamic-ports", help="Override the auto-selected local validator range")
     parser.add_argument("--seconds", type=float, default=300)
     parser.add_argument("--drain-seconds", type=float, default=300)
     parser.add_argument("--warmup-seconds", type=float, default=60)

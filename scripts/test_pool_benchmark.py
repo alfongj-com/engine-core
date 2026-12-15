@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import os
+import socket
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -29,6 +30,27 @@ def report():
 
 
 class PoolBenchmark(unittest.TestCase):
+    def test_validator_avoids_reserved_ports_and_busy_tcp_or_udp_ranges(self):
+        import local_solana_recovery as local
+        # Exercise both protocols with a real, occupied port. Use an already
+        # probed block so unrelated listeners do not make this test flaky.
+        start = int(local.validator_ports().split("-")[0])
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(socket.AF_INET, kind) as busy:
+                busy.bind(("127.0.0.1", start + 137))
+                def first(choices):
+                    choices.remove(start)
+                    choices.insert(0, start)
+                with mock.patch.object(local.random.SystemRandom, "shuffle", side_effect=first):
+                    alt = int(local.validator_ports().split("-")[0])
+                    self.assertNotEqual(alt, start)
+        with mock.patch.object(local, "RESERVED_PORTS", {start + 200}), \
+                mock.patch.object(local.random.SystemRandom, "shuffle", side_effect=first):
+            self.assertNotEqual(int(local.validator_ports().split("-")[0]), start)
+        with mock.patch.object(local, "RESERVED_PORTS", set(range(12000, 32000))):
+            with self.assertRaisesRegex(RuntimeError, "TCP/UDP range"):
+                local.validator_ports()
+
     def test_validator_directory_is_optional_and_explicit_paths_win(self):
         import local_pool
 

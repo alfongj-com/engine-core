@@ -16,7 +16,7 @@ import time
 import uuid
 
 from local_redis_tests import child_ready
-from local_solana_recovery import ROOT, port, stop
+from local_solana_recovery import ROOT, port, stop, validator_ports
 
 EVM_RECIPIENT = "0x1111111111111111111111111111111111111111"
 EVM_FUNDS = 10**24
@@ -263,7 +263,7 @@ class Fixture:
         self.spawn("validator", [validator, "--quiet", "--reset", "--ledger", self.dir / "ledger",
                                  "--limit-ledger-size", limit,
                                  "--rpc-port", self.sol.number, "--faucet-port", port(), "--gossip-port", port(),
-                                 "--dynamic-port-range", "25000-25200", "--bind-address", "127.0.0.1",
+                                 "--dynamic-port-range", validator_ports(), "--bind-address", "127.0.0.1",
                                  "--account-dir", accounts])
         self.wait(lambda: self.sol.rpc("getHealth", []) == "ok", "disposable Solana validator", 120)
         self.version["agave"] = self.sol.rpc("getVersion", [])["solana-core"]

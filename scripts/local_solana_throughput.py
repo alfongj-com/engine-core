@@ -19,7 +19,7 @@ import time
 import urllib.error
 import uuid
 
-from local_solana_recovery import ROOT, port, request, until, stop
+from local_solana_recovery import ROOT, port, request, until, stop, validator_ports
 from local_eoa_throughput import percentile, redis_ready, observed_rates
 
 
@@ -80,7 +80,7 @@ def main():
         payer, recipient = addresses["payer"], addresses["recipient"]
         spawn([str(args.solana_bin_dir / "solana-test-validator"), "--quiet", "--reset", "--ledger", str(logs / "ledger"),
                "--rpc-port", str(rpc_port), "--faucet-port", str(faucet_port), "--gossip-port", str(gossip_port),
-               "--dynamic-port-range", "25000-25200", "--bind-address", "127.0.0.1"], "validator.log")
+               "--dynamic-port-range", validator_ports(), "--bind-address", "127.0.0.1"], "validator.log")
         until(lambda: rpc("getHealth", []) == "ok", timeout=120)
         report["validator_version"] = rpc("getVersion", [])
         for address, amount in [(payer, 10_000_000_000), (recipient, 1_000_000_000)]:

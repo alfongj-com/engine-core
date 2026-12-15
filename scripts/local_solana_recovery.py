@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import random
 import signal
 import socket
 import sqlite3
@@ -51,6 +52,27 @@ def port(pair=False):
                 return number
             except OSError:
                 pass
+
+
+def validator_ports():
+    """Find a clear loopback range before launching the disposable validator."""
+    # Stay below the usual Linux and macOS ephemeral port ranges. Shuffle
+    # disjoint candidates so independent runs rarely choose the same block.
+    starts = list(range(12000, 32000 - 200, 201))
+    random.SystemRandom().shuffle(starts)
+    for start in starts:
+        numbers = range(start, start + 201)
+        if not RESERVED_PORTS.isdisjoint(numbers):
+            continue
+        try:
+            for number in numbers:
+                for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                    with socket.socket(socket.AF_INET, kind) as probe:
+                        probe.bind(("127.0.0.1", number))
+        except OSError:
+            continue
+        return f"{start}-{start + 200}"
+    raise RuntimeError("No available loopback TCP/UDP range for solana-test-validator")
 
 
 def request(url, data=None, headers=None, timeout=10):
@@ -231,7 +253,7 @@ def run_scenario(args):
         payer, recipient = identities["payer"], identities["recipient"]
         validator = spawn([solana_bin("solana-test-validator"), "--quiet", "--reset", "--ledger", str(logs / "ledger"),
             "--rpc-port", str(rpc_port), "--faucet-port", str(faucet_port), "--gossip-port", str(gossip_port),
-            "--dynamic-port-range", "25000-25200", "--bind-address", "127.0.0.1"], "validator.log")
+            "--dynamic-port-range", validator_ports(), "--bind-address", "127.0.0.1"], "validator.log")
         until(lambda: rpc("getHealth", []) == "ok", timeout=120, label="isolated validator startup")
         report["validator_version"] = rpc("getVersion", [])
         spawn([redis_bin, "--bind", "127.0.0.1", "--port", str(redis_port), "--save", "", "--appendonly", "no"], "redis.log")
