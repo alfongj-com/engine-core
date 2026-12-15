@@ -93,6 +93,8 @@ unknown formats and untagged queues retain the usual expiry behavior.
 starts, interruptions before and after acknowledgement, delayed Redis
 commands and completion of one job. Faults test early release, reuse of
 a generation, stealing a lease, retaining a dead lease and stale hooks.
+One further control accepts any unrecognized lease class. The positive
+model and the Redis replay still check each invalid format separately.
 Witnesses require a job to finish after replacement, including a late
 command from a previous process. Ordinary reborrows within a generation
 and queue cancellation are checked separately in QueueLease.

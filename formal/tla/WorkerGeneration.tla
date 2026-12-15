@@ -16,7 +16,10 @@ Labels == {"expired", "old", "same", "next", "foreign", "epoch", "legacy",
 Retire(actor, label) ==
     \/ label = "expired"
     \/ /\ actor # 0 \/ Fault = "shared"
-       /\ (label = "old" /\ Fault # "wait") \/ label = Fault
+       /\ \/ label = "old" /\ Fault # "wait"
+          \/ label = "same" /\ Fault = "same"
+          \/ label = "next" /\ Fault = "next"
+          \/ Fault = "unrecognized" /\ label \notin {"expired","old","same","next"}
 
 \* Probe all tag classes, including inputs no healthy owner would emit.
 Probe ==
@@ -48,7 +51,10 @@ Verify ==
     /\ s.phase = "ack"
     /\ s' = [s EXCEPT !.phase = "verified", !.checked = TRUE]
 Start ==
-    /\ s.phase = "verified" \/ (s.phase \in {"reserved", "published", "ack"} /\ s.phase = Fault)
+    /\ \/ s.phase = "verified"
+       \/ Fault = "reserved" /\ s.phase = "reserved"
+       \/ Fault = "published" /\ s.phase = "published"
+       \/ Fault = "ack" /\ s.phase = "ack"
     /\ s' = [s EXCEPT !.phase = "active", !.issued = @ \cup {s.db},
              !.reused = s.db \in s.issued]
 \* Collapse process death and successful exact repair of an interrupted

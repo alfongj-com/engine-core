@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check import PROTOCOL_ROOTS, check_inventory
+from check import PROTOCOL_ROOTS, check_inventory, config_bytes
 
 
 class InventoryGuards(unittest.TestCase):
@@ -86,6 +86,24 @@ class InventoryGuards(unittest.TestCase):
         self.cases[-1]["expected"] = "pass"
         with self.assertRaisesRegex(RuntimeError, "classification"):
             self.check()
+
+    def test_generated_controls_check_the_exact_declared_properties(self):
+        path = self.tla / "Gate_bug.cfg"
+        self.cases[-1].update(fault="other", invariants=["TypeOK", "Safe"])
+        with self.assertRaisesRegex(RuntimeError, "exactly once"):
+            self.check()  # Ambiguous standalone and generated inputs.
+        path.unlink()
+        self.check()
+        self.assertEqual(config_bytes(self.cases[-1], self.tla),
+                         b'SPECIFICATION Spec\nCONSTANT Fault = "other"\n'
+                         b'INVARIANT TypeOK\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\n')
+        self.assertFalse(path.exists())
+        for patch in (dict(fault='x"\nCHECK_DEADLOCK TRUE'), dict(fault=None),
+                      dict(invariants=["Other"]), dict(invariants=["Safe", "Safe"]),
+                      dict(invariants=["Safe", "X\nPROPERTY Skip"]),
+                      dict(config="Gate_../shadow.cfg"), dict(kind="positive", expected="pass")):
+            with self.subTest(patch=patch), self.assertRaises(RuntimeError):
+                check_inventory([self.cases[0], dict(self.cases[-1], **patch)], self.mapping, self.root)
 
     def test_empty_positive_case(self):
         (self.tla / "Gate.cfg").write_text("SPECIFICATION Spec\n")

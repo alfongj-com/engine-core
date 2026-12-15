@@ -162,13 +162,35 @@ def protocol_sources(root):
     }
 
 
+def config_bytes(case, directory):
+    """Render simple controls. Positive cases and custom specs stay standalone."""
+    if "fault" not in case:
+        if "invariants" in case:
+            raise RuntimeError("Generated invariants need a fault setting")
+        return (directory / case["config"]).read_bytes()
+
+    names = case.get("invariants")
+    fault = case["fault"]
+    if (not isinstance(fault, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", fault)
+            or case["kind"] == "positive" or not isinstance(names, list)
+            or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z][A-Za-z_0-9]*", n) for n in names)
+            or len(names) != len(set(names))
+            or case["expected"] not in {"invariant:" + name for name in names}):
+        raise RuntimeError(f"Malformed generated TLC configuration: {case['config']}")
+    lines = ["SPECIFICATION Spec", f'CONSTANT Fault = "{fault}"',
+             *(f"INVARIANT {name}" for name in names), "CHECK_DEADLOCK FALSE"]
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
 def check_inventory(cases, mapping, root=ROOT):
     """Require every model, configuration and protocol source to have a review link."""
     directory = root / "formal" / "tla"
     modules = {path.stem for path in directory.glob("*.tla") if "_TTrace_" not in path.name}
     configs = {path.name for path in directory.glob("*.cfg")}
     listed = [case["config"] for case in cases]
-    if len(listed) != len(set(listed)) or set(listed) != configs:
+    standalone = {case["config"] for case in cases if "fault" not in case}
+    if (len(listed) != len(set(listed)) or standalone != configs
+            or any(not re.fullmatch(r"[A-Za-z][A-Za-z_0-9]*\.cfg", name) for name in listed)):
         raise RuntimeError("Every TLC configuration must appear exactly once in models.json")
     if not modules or {case["module"] for case in cases} != modules:
         raise RuntimeError("Every TLC module must appear in models.json")
@@ -183,7 +205,7 @@ def check_inventory(cases, mapping, root=ROOT):
                 or (kind == "positive") != (expected == "pass")
                 or not re.fullmatch(r"pass|liveness|invariant:[A-Za-z][A-Za-z0-9_]*", expected)):
             raise RuntimeError(f"Invalid proof or counterexample classification: {name}")
-        config = (directory / name).read_text()
+        config = config_bytes(case, directory).decode("utf-8")
         if not re.search(r"(?m)^\s*(?:INVARIANTS?|PROPERT(?:Y|IES))\b", config):
             raise RuntimeError(f"No property or invariant declared in {name}")
     for module in sorted(modules):
@@ -230,17 +252,28 @@ def check_source_map():
 def run_model(case, java, jar, results, timeout):
     started = time.monotonic()
     model_hash = sha256(HERE / "tla" / (case["module"] + ".tla"))
-    config_hash = sha256(HERE / "tla" / case["config"])
+    config = config_bytes(case, HERE / "tla")
+    config_hash = hashlib.sha256(config).hexdigest()
     with tempfile.TemporaryDirectory(prefix="engine-tlc-") as tmp:
+        # Isolate TLC state, generated traces and imports even when many
+        # cases use the same module. No generated files enter the checkout.
+        work = Path(tmp)
+        for path in (HERE / "tla").glob("*.tla"):
+            if "_TTrace_" not in path.name:
+                shutil.copyfile(path, work / path.name)
+        (work / case["config"]).write_bytes(config)
+        if "fault" in case:
+            (results / "configs").mkdir(exist_ok=True)
+            (results / "configs" / case["config"]).write_bytes(config)
         # A periodic liveness check can find the expected cycle before TLC has
         # explored the remaining transitions and checked their safety invariants.
         liveness = ["-lncheck", "final"] if case["expected"] == "liveness" else []
         command = [java, "-XX:+UseParallelGC", "-Xmx2g", "-cp", str(jar), "tlc2.TLC",
                    "-workers", "1", "-seed", "1", "-fp", "0", "-cleanup",
-                   "-metadir", tmp, "-coverage", "999", *liveness,
+                   "-metadir", str(work / "states"), "-coverage", "999", *liveness,
                    "-config", case["config"], case["module"] + ".tla"]
         try:
-            proc = subprocess.run(command, cwd=HERE / "tla", text=True, stdout=subprocess.PIPE,
+            proc = subprocess.run(command, cwd=work, text=True, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, timeout=timeout)
             output, code = proc.stdout, proc.returncode
         except subprocess.TimeoutExpired as exc:
@@ -256,7 +289,7 @@ def run_model(case, java, jar, results, timeout):
                   exit_code=code, seconds=round(time.monotonic() - started, 3), log=log_name,
                   generated=generated, distinct=distinct, pending=pending,
                   model_sha256=sha256(HERE / "tla" / (case["module"] + ".tla")),
-                  config_sha256=sha256(HERE / "tla" / case["config"]))
+                  config_sha256=hashlib.sha256(config_bytes(case, HERE / "tla")).hexdigest())
     if (model_hash, config_hash) != (record["model_sha256"], record["config_sha256"]):
         record["passed"] = False
         record["error"] = "Model/configuration changed during verification"
@@ -278,12 +311,10 @@ def main():
     sources = check_source_map()
     cases = json.loads((HERE / "models.json").read_text())
     check_inventory(cases, sources)
-    inputs = {HERE / "models.json": sha256(HERE / "models.json")}
-    for item in cases:
-        for name in (item["module"] + ".tla", item["config"]):
-            path = HERE / "tla" / name
-            if path not in inputs:
-                inputs[path] = sha256(path)
+    inputs = {path: sha256(path) for path in (
+        HERE / "models.json", HERE / "check.py",
+        *((HERE / "tla").glob("*.tla")), *((HERE / "tla").glob("*.cfg")),
+    )}
     if args.only:
         cases = [case for case in cases if args.only in case["config"]]
     if not cases:

@@ -126,7 +126,12 @@ python3 formal/rust/check.py --timeout 600 --jobs 2
 Use `python3 formal/check.py --only EoaRecovery` for one model family. Results and
 counterexample traces go to ignored `formal/results/`. The manifest
 [`models.json`](models.json) defines the full required set; an unselected model
-is not checked. CI runs both formal suites and the real Redis regressions. It needs no RPC service, wallets or paid API key.
+is not checked. Single-constant fault and witness rows provide a `fault`
+value and the full list of `invariants`. The runner materializes each in
+a private directory and saves the exact configuration under
+`formal/results/configs/`. Positive and custom configurations remain
+under `formal/tla/`. The result includes a digest of the actual input for
+both forms. CI runs both formal suites and the real Redis regressions. It needs no RPC service, wallets or paid API key.
 
 ## Keeping models tied to code
 

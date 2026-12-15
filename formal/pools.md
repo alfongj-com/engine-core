@@ -264,7 +264,7 @@ These are safety and enablement properties. They give no time bound.
 
 The model checks reads, submissions and operator receipt checks against one
 ID under two distinct valid secrets. Witnesses exercise revocation, retry,
-recovery and receipt checks across rotation. A [boundary case](tla/PoolAuthority_lateReply.cfg)
+recovery and receipt checks across rotation. A [boundary case](models.json)
 delivers an earlier response after rotation. Replacing credentials cannot
 recall information or a transaction already sent.
 
