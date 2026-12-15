@@ -57,10 +57,10 @@ SQLite FULL and a local validator. Anvil used one-second blocks and depth
 two. Agave used finalized status and a shared recipient. Production rates
 depend on your RPC, storage, block space and workload.
 
-For **paced traffic**, five EVM senders with the larger window and ten
-with the default each passed three two-minute trials at 300 requests/s.
-One tuned Solana payer passed at 325/s.
-[Measured rates and missed offers](docs/performance.md#what-rate-passed-three-times)
+For **continuous traffic**, five EVM senders with the wider window passed
+a five-minute check at **250 requests/s**. One tuned Solana payer passed
+at **325/s**. [Compare two-minute runs](docs/performance.md#what-rate-passed-three-times)
+· [See five-minute results and missed offers](docs/performance.md#what-held-for-five-minutes)
 
 Run `just report` to see the offline charts or `just benchmark` to test
 your own machine. [Compare settings and rate checks](docs/performance.md#throughput-by-signer-count)

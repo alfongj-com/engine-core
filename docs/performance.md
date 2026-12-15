@@ -8,7 +8,7 @@ disabled. The main results are also below.
 | --- | --- |
 | What improved over the previous server? | [Same endpoint and client on both builds](#single-signer-comparison) |
 | How many addresses should I use? | [1, 5, 10 and 256 signers](#throughput-by-signer-count) · [Earlier pool sizes](#same-work-different-numbers-of-addresses) |
-| Does the server keep up as traffic grows? | [Paced traffic by signer count](#what-rate-passed-three-times) · [Rising demand](#increasing-demand-with-the-pool) · [Earlier rate checks](#how-much-load-did-the-same-setup-handle-repeatedly) |
+| Does the server keep up as traffic grows? | [Two-minute runs](#what-rate-passed-three-times) · [Five-minute checks](#what-held-for-five-minutes) · [Earlier rate checks](#how-much-load-did-the-same-setup-handle-repeatedly) |
 | Can EVM and Solana share one server? | [Mixed tests and one-hour run](#both-chains-on-one-server) |
 | What happens when a process dies? | [Recovery checks](#recovery-under-load) · [Models and proofs](benchmarks/README.md#builds-and-verification) |
 | How do I reproduce the results? | [Settings, commands and pass criteria](benchmarks/README.md) · [Single-signer data](benchmarks/single.csv) · [Pool data](benchmarks/pools.csv) |
@@ -101,6 +101,44 @@ at 300/s and had no free slot for four more arrivals at 350/s.
 All **2,722,178 admitted transfers passed the settlement audit**.
 The observer checked 8,166,534 journal rows without a forbidden transition.
 The [CSV](benchmarks/signers.csv) retains every miss and the stage rates.
+
+### What held for five minutes?
+
+Each cell gives **measured TPS / offered TPS** in one passing five-minute
+run. The first number counts settlements per second in the final minute.
+We tried each of the 16 selected offers above once for five minutes.
+Nine passed. **†** marks the seven setups that passed at a lower offer
+in a fresh five-minute run. These checks are separate from the three-run
+comparison above.
+
+| Setup | 1 address | 5 | 10 | 256 |
+| --- | ---: | ---: | ---: | ---: |
+| EVM · default | 45.0 / 45 | 172.1 / 175 | 204.6 / 200† | 175.2 / 175† |
+| EVM · 1,024 per sender | 123.0 / 125 | 249.1 / 250† | 176.4 / 175† | 149.9 / 150 |
+| Solana · default | 174.9 / 175 | 175.1 / 175† | 175.1 / 175† | 174.8 / 175† |
+| Solana · tuned | 325.6 / 325 | 299.9 / 300 | 272.9 / 275 | 274.8 / 275 |
+
+For this workload, **five EVM senders with a wider window passed at
+250/s**. All four tuned Solana pools passed at their original offers,
+including **one payer at 325/s**. Adding addresses cannot raise the
+client's concurrency limit or remove contention on the shared recipient.
+
+All five-minute misses are listed below. Each new trial used the next
+lower step on the [same rate schedule](benchmarks/README.md#compare-one-signer-with-5-10-or-256).
+
+| Setup | Addresses | Missed offers/s | Observations |
+| --- | ---: | ---: | --- |
+| EVM · default | 10 | 300, 250 | The client skipped 23 arrivals at 300. At 250 the unsigned queue grew from 112 to 116 with a fitted slope over 0.1/s. |
+| EVM · default | 256 | 200 | The client skipped 117 arrivals. The unsigned queue grew from 127 to 151. |
+| EVM · 1,024 | 5 | 300 | The unsigned queue grew from 58 to 83. |
+| EVM · 1,024 | 10 | 250, 200 | The client skipped 23 arrivals at 250 and two at 200. |
+| Solana · default | 5, 10, 256 | 200 each | The three pools settled 185–186/s in the last minute. Unfinished work grew by 14–15/s. |
+
+Across 25 five-minute trials the client scheduled 1,581,000 requests.
+It ran out of slots for 165. **All 1,580,835 admitted transfers passed
+the settlement audit.** The observer found no forbidden transition in
+4,742,505 journal rows. A pass at one rate does not establish a capacity
+limit or predict public-chain performance.
 
 ## Earlier comparisons
 

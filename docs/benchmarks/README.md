@@ -42,9 +42,9 @@ For a quick test of your own machine, run `just benchmark` from the repository r
   two alternatives. On Solana, `solbatch` and `solmany` compare batches
   with one and 16 recipients. `fixed` and `split` compare the same two
   arrangements under a constant offered rate.
-- [signers.csv](signers.csv) uses the same columns for the 14–15 December
-  2026 UTC follow-up at
-  one, five, ten and 256 addresses per chain. `order` gives the chronological
+- [signers.csv](signers.csv) uses the same columns for the follow-up at
+  one, five, ten and 256 addresses per chain on 14–15 December 2026 UTC.
+  `order` gives the chronological
   position in this comparison. `run` counts repetitions at one setting, size
   and offer. Rows include missed offers. All transfers use one recipient.
 - [reading.csv](reading.csv) compares polling each ID separately with reading
@@ -247,15 +247,39 @@ offer and pass criteria. Group rows by `mode`, profile, member count,
 `load_s` and `offered_tps` when comparing paced runs. The five-minute
 trial stands alone and has no effect on the selected two-minute rate.
 
+After all 16 five-minute tests, we tried a lower offer for each setup
+that missed. We moved down one step at a time on the same list of rates,
+using one new five-minute run per step. We stopped at the first pass.
+These lower offers were a follow-up to the longer tests. They need only
+one passing five-minute run and may have no two-minute trials.
+
+| Rows by `order` | Work per trial | Purpose |
+| --- | --- | --- |
+| 1–48 | 12,800 transfers | Median time to clear a batch |
+| 49–152 | 120 s | Find an offer that passed three times |
+| 153–168 | 300 s | Check those same offers over a longer run |
+| 169 onward | 300 s | Try lower offers after a miss |
+
 These discrete rates bound what the experiment can report. A slower run
 can fail the [observation or backlog checks](#when-a-rate-qualifies) even
 if it eventually settles every transfer. Do not interpolate an untested
 rate or infer an absolute capacity limit.
 
 The first seven trials used the driver from `6fb99aa`. The remaining
-trials used `4441efe`, which raises the benchmark parser's member limit
-from 64 to the engine's 256. The measurement and audit code is identical.
-See the [build digests](#builds-and-verification).
+trials used `4441efe`, which raised the benchmark parser's member limit
+from 64 to the engine's 256. The measurement and audit code was identical
+in those two revisions. See the [build digests](#builds-and-verification).
+
+**One historical sample completed out of order.** In row 26, a periodic
+balance query overlapped the end of dispatch. The older journal snapshot
+(10,704 admissions) returned 0.1 ms after a newer one (12,745). The raw
+report retains that order. It was a batch, so the TPS calculation uses
+the 12,800 final settlements over 22.1302 seconds. No paced trial showed
+this reversal. After the comparison we changed the driver to wait for the
+periodic read before taking the final load sample. A separate Anvil check
+deliberately held the balance reply and observed 0, 10 and 20 admissions
+in order. All 20 transfers settled and the observation delay disqualified
+the rate. That diagnostic contributes nothing to the performance tables.
 
 ## Reproduce the pool trials
 
@@ -909,7 +933,7 @@ versions. [Signing dependencies and remaining risks](../design/dependency-securi
 The [verification suite](../../formal/README.md) checks behavior separately
 from timing. The macOS workspace and Redis runs recorded **551 Rust
 test passes**. These include targeted executions of tests that require
-a disposable Redis. We also ran 22 Rust reference tests, 284 Python
+a disposable Redis. We also ran 22 Rust reference tests, 298 Python
 driver tests, 28 Node.js tests, 50 runner checks and all
 18 local process scenarios. The scenarios include crashes, lost
 responses, queue loss, Redis rollback and EVM reorgs.

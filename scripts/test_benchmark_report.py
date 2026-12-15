@@ -93,6 +93,29 @@ class BenchmarkReader(unittest.TestCase):
                 cells.append(f"{report.med(chosen, 'terminal_tps'):.1f} / {offer}")
             self.assertIn('| ' + ' | '.join(cells) + ' |', text, k)
 
+    def test_five_minute_results_include_all_misses_before_lower_offers(self):
+        rows = report.load('signers')
+        rates = report.paced_results(rows)
+        runs = [r for r in rows if r['mode'] == 'open_loop' and r['load_s'] == 300]
+        self.assertEqual(len(runs), 25)
+        self.assertEqual(sum(r['qualified'] for r in runs), 16)
+        self.assertEqual(sum(r['qualified'] for r in runs[:16]), 9)
+        self.assertEqual(len({(r['workload'], r['members']) for r in runs[:16]}), 16)
+        chart = report.longer_checks(rows)
+        self.assertEqual(chart.count('class="lower"'), 7)
+        self.assertEqual(chart.count('class="miss"'), 7)
+        text = (report.DATA.parent / 'performance.md').read_text(encoding='utf-8')
+        for k in report.OVERVIEW:
+            cells = []
+            for n in report.SIZES:
+                group = [r for r in runs if r['workload'] == k and r['members'] == n]
+                self.assertEqual(group[0]['offered_tps'], rates[k][n])
+                self.assertTrue(group[-1]['qualified'])
+                self.assertFalse(any(r['qualified'] for r in group[:-1]))
+                mark = '†' if len(group) > 1 else ''
+                cells.append(f"{group[-1]['terminal_tps']:.1f} / {group[-1]['offered_tps']}{mark}")
+            self.assertIn('| ' + ' | '.join(cells) + ' |', text, k)
+
     def test_old_batch_medians_exclude_paced_traffic_and_use_final_settlement(self):
         document = report.report(self.data)
         first = document.split('</section>')[0]
@@ -169,8 +192,19 @@ class BenchmarkReader(unittest.TestCase):
         with_checks = report.paced_comparison(measured + high + controls)
         self.assertIn(chart, with_checks)
         self.assertIn('15 of 16 setups passed', with_checks)
-        self.assertIn('83.0<small class="miss">Miss</small>', with_checks)
+        self.assertIn('1<small class="miss">Miss</small>', with_checks)
+        self.assertIn('83.0<small class="offer">/ 100</small>', with_checks)
         self.assertEqual(with_checks.count('class="pass"'), 15)
+        lower = dict(controls[0], offered_tps=75, terminal_tps=74.8, accepted=22500,
+                     scheduled=22500, final=22500, journal_rows=67500, per_signer='22500',
+                     admitted_tps=75, attempted_tps=75, included_tps=75, qualified=True, reason='')
+        retry = report.paced_comparison(measured + high + controls + [lower])
+        self.assertIn('15 of 16 setups passed', retry)
+        self.assertIn('83.0<small class="offer">/ 100</small>', retry)
+        self.assertIn('Which lower offers passed?', retry)
+        self.assertIn('<td>100</td><td>75</td><td>74.8</td>', retry)
+        with self.assertRaisesRegex(ValueError, 'five-minute follow-ups'):
+            rates(measured + controls + [lower, lower])
         for bad in [controls[1:], controls + [controls[0]], [dict(controls[0], run='2'), *controls[1:]],
                     [dict(controls[0], offered_tps=101, scheduled=30300, drops=300), *controls[1:]]]:
             with self.assertRaisesRegex(ValueError, 'five-minute follow-ups'):

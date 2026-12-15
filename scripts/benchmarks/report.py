@@ -158,7 +158,7 @@ def batches(rows):
     return data
 
 
-def overview(values, metric, places, checks=None):
+def overview(values, metric, places, checks=None, original=None):
     counts = list(values['fixed'])
     require(1 in counts and all(list(group) == counts for group in values.values()), 'matched signer counts')
     cards = []
@@ -170,14 +170,17 @@ def overview(values, metric, places, checks=None):
         chain, note, color = PROFILES[k]
         body = []
         for n, tps in ordered.items():
-            verdict, offer = '', None
+            verdict, target, offer = '', '', None
             if checks:
                 trial = checks[k, n]
                 offer = trial['offered_tps']
                 state = 'Pass' if trial['qualified'] else 'Miss'
+                if original:
+                    state = 'Lower' if offer < original[k, n]['offered_tps'] else 'Same'
                 verdict = f'<small class="{state.lower()}">{state}</small>'
-            body.append(f'<div class="point"><span>{n}</span>{bar(tps or 0, limit, offer)}'
-                        f'<b>{num(tps, places)}{verdict}</b></div>')
+                target = f'<small class="offer">/ {offer}</small>'
+            body.append(f'<div class="point"><span>{n}{verdict}</span>{bar(tps or 0, limit, offer)}'
+                        f'<b>{num(tps, places)}{target}</b></div>')
         cards.append(f'<article class="card {color}"><h3>{chain}</h3><p>{note}</p>'
                      f'<div class="axis"><span>Addresses</span><span>{metric}</span></div>'
                      f'{"".join(body)}</article>')
@@ -335,26 +338,58 @@ def paced_results(rows):
     require(all(tuple(g) == SIZES for g in rates.values()), 'missing three-pass rate')
     longer = [r for r in timed if r['load_s'] == 300]
     if longer:
-        expected = {(k, n, offer) for k in rates for n, offer in rates[k].items()}
-        actual = {(r['workload'], r['members'], r['offered_tps']) for r in longer}
-        require(actual == expected and len(longer) == len(expected)
-                and all(str(r['run']) == '1' for r in longer), 'five-minute follow-ups')
+        checks = groups(longer, 'workload', 'members')
+        require(set(checks) == {(k, n) for k in rates for n in rates[k]}, 'five-minute follow-ups')
+        for (k, n), trials in checks.items():
+            # The first control always repeats the selected two-minute offer.
+            # A separate, lower offer can only follow a miss.
+            require(trials[0]['offered_tps'] == rates[k][n]
+                    and all(str(r['run']) == '1' for r in trials)
+                    and all(not prev['qualified'] and nxt['offered_tps'] < prev['offered_tps']
+                            for prev, nxt in zip(trials, trials[1:])), 'five-minute follow-ups')
     return rates
 
 
 def longer_checks(rows):
-    checks = {(r['workload'], r['members']): r for r in rows
-              if r['mode'] == 'open_loop' and r['load_s'] == 300}
-    if not checks:
+    trials = [r for r in rows if r['mode'] == 'open_loop' and r['load_s'] == 300]
+    if not trials:
         return ''
+    by_size = groups(trials, 'workload', 'members')
+    checks = {key: tests[0] for key, tests in by_size.items()}
     values = {k: {n: checks[k, n]['terminal_tps'] for n in SIZES} for k in OVERVIEW}
-    trials = [checks[k, n] for k in OVERVIEW for n in SIZES]
-    count = sum(r['qualified'] for r in trials)
-    return ('<h3 class="longer">Did the same rates hold for five minutes?</h3>'
+    followups = []
+    for k in OVERVIEW:
+        chain, note, _ = PROFILES[k]
+        for n in SIZES:
+            tests = by_size[k, n]
+            if len(tests) > 1:
+                last = tests[-1]
+                followups.append([f'{chain} · {note}', n, tests[0]['offered_tps'],
+                                  last['offered_tps'] if last['qualified'] else '—',
+                                  num(last['terminal_tps'], 1) if last['qualified'] else '—'])
+    reduced = ''
+    charts = overview(values, 'Late / offered TPS', 1, checks)
+    if followups:
+        last = {key: tests[-1] for key, tests in by_size.items()}
+        if all(t['qualified'] for t in last.values()):
+            passed = {k: {n: last[k, n]['terminal_tps'] for n in SIZES} for k in OVERVIEW}
+            charts = tabs('five', 'Five-minute offers', [
+                ('Passing rates', '<p>Each rate passed one five-minute run. Same and Lower compare the offer '
+                                  'with the one selected in the two-minute tests.</p>'
+                 + overview(passed, 'Late / offered TPS', 1, last, checks)),
+                ('Original offers', '<p>Each setup first tried its highest three-pass offer from the two-minute trials.</p>'
+                 + charts)])
+        reduced = ('<h3 class="longer">Which lower offers passed?</h3>'
+                   '<p>For each miss, we stepped down one rate at a time on the same schedule. '
+                   'We stopped at the first lower offer that passed one five-minute run.</p>'
+                   + table('Separate five-minute trials at lower rates',
+                           ['Setup', 'Keys', 'First offer/s', 'Lower offer/s', 'Late TPS'], followups))
+    count = sum(r['qualified'] for r in checks.values())
+    return ('<h3 class="longer" id="five-minutes">What held for five minutes?</h3>'
             f'<p>{count} of {len(checks)} setups passed a separate five-minute run at the same offer. '
             'The bars show final-minute settlements per second. These checks did not affect rate selection.</p>'
-            + overview(values, 'Late TPS', 1, checks)
-            + details('Inspect the five-minute checks', paced_table(trials, 'Five-minute checks')))
+            + charts
+            + reduced + details('Inspect the five-minute checks', paced_table(trials, 'Five-minute checks')))
 
 
 def paced_comparison(rows):
@@ -431,6 +466,8 @@ def report(source):
     total = sum(r['accepted'] for r in pools)
     missed = sum(r['scheduled'] - r['accepted'] for r in pools)
     paced = [r for r in pools if r['mode'] == 'open_loop']
+    long_link = ('<a href="#five-minutes">Five-minute checks</a>'
+                 if any(r['mode'] == 'open_loop' and r['load_s'] == 300 for r in extra) else '')
     require(all(r['audited'] and r['accepted'] == r['final'] and not r['invalid_journal_rows']
                 for r in pools), 'pool settlement')
     body = f'''<section id="overview">
@@ -442,7 +479,7 @@ Settled TPS counts transfers per second from the first request through the last 
 <div class="explain"><p><b>EVM</b> {evm}</p><p><b>Solana</b> {solana}</p></div>
 <p class="foot">A pool supports up to 256 addresses per chain. A larger pool does not guarantee more throughput.
 These local batch averages cannot establish a sustained rate on a public chain.</p>
-<nav><a href="#batches">Batch results</a><a href="#traffic">Paced traffic</a><a href="#baseline">Previous build</a><a href="#method">Checks</a></nav>
+<nav aria-label="Report sections"><a href="#batches">Batch results</a><a href="#traffic">Paced traffic</a>{long_link}<a href="#baseline">Previous build</a><a href="#method">Methods</a></nav>
 </section>
 <section id="batches"><div class="eyebrow">Equal work</div><h2>How much does each address add?</h2>
 <p>Compare medians and the range across three runs. Each chart starts at zero and scales to its fastest pool.
