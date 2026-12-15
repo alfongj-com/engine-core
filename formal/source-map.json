@@ -458,7 +458,7 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "62773e2cb0e5a463a47bde85ffd747e827d1e2e243eaa5285036b575e856c75f",
+      "sha256": "6d27b310a4bb95fd92450a2fc15a7f03f178910a30be6d70c305bfa5758b0714",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -497,7 +497,7 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "66c7c3e752d06f56e1c3e02f851ab4d67fbad2695d8a767e7293e60d4bc0db41",
+      "sha256": "48afbebc83f4683ac039007ffbcb4cd60ddbc42f75d933f908ba2d9bd2735cf5",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -510,7 +510,8 @@
         "Finality",
         "QueueDeadline",
         "SolanaAttemptCAS",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "SolanaPreparation"
       ]
     },
     {
@@ -603,7 +604,7 @@
     },
     {
       "path": "server/src/execution_router/mod.rs",
-      "sha256": "a114764ee9e5fb9253d119847f5a7ed855a84758bd4245170a43f2df37bd0974",
+      "sha256": "b169f4604f41dffe0fc32033b320c76dcc86512b134007b1b00de150a9bdd42c",
       "models": [
         "Admission",
         "DisasterRecovery",
@@ -611,7 +612,8 @@
         "EoaWake",
         "PoolAssignment",
         "PoolRetry",
-        "AuthorizationNonce"
+        "AuthorizationNonce",
+        "SolanaPreparation"
       ]
     },
     {
@@ -945,12 +947,13 @@
     },
     {
       "path": "core/src/credentials.rs",
-      "sha256": "5b68161bfdb7830871f77a3282366a5302f592db65858e4b1b2edea2b367bac6",
+      "sha256": "37cb12195093de5a89e844b76cae8ac2a6d21e8d5102bd7b0657336bc813b22a",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "PoolAssignment",
-        "PoolNetwork"
+        "PoolNetwork",
+        "SolanaPreparation"
       ]
     },
     {
@@ -986,7 +989,7 @@
     },
     {
       "path": "core/src/recovery/inventory.rs",
-      "sha256": "0cc50d832ae7d340452b41c75d4bdffdcb08c89beb07ad011d482a22b87c569f",
+      "sha256": "43da97437d100c7543cf630f8330d9fbeca3ee07d748fd34c2fc8915121cdfd9",
       "models": [
         "DisasterRecovery",
         "QueueRebuild",
@@ -998,7 +1001,8 @@
         "PoolRotation",
         "PoolStatusPage",
         "PoolViews",
-        "Replacement"
+        "Replacement",
+        "SolanaPreparation"
       ]
     },
     {
@@ -1062,12 +1066,13 @@
     },
     {
       "path": "core/src/signer.rs",
-      "sha256": "9395d38dbf32ab3a6393bb50ba168df185921c0175874896c2b2394cbd4671f3",
+      "sha256": "7dab3dbf5647c2578f294d5c88adce5361eb643a97c668cc8d30a4aa4606a752",
       "models": [
         "EoaRecovery",
         "EoaPreparationFailure",
         "PoolAssignment",
-        "AuthorizationNonce"
+        "AuthorizationNonce",
+        "SolanaPreparation"
       ]
     },
     {
@@ -1289,9 +1294,10 @@
     },
     {
       "path": "server/src/http/routes/pools/solana.rs",
-      "sha256": "7eba3671d4d852d027b96e0b2870c255ef283007f1a119581063a8c07f4b58f1",
+      "sha256": "73a2e972d957a077be487b69d498154f38fcd1c22ea7e96f7a1423e7af40464b",
       "models": [
-        "PoolAssignment"
+        "PoolAssignment",
+        "SolanaPreparation"
       ]
     },
     {
@@ -1880,6 +1886,13 @@
       "sha256": "752c8499334a5fffba9c6f27e377827fa5c1faf292080125988b21c3c34770b6",
       "models": [
         "Replacement"
+      ]
+    },
+    {
+      "path": "solana-core/src/transaction.rs",
+      "sha256": "a0e069735de39a5329567ea9d61a767d4b57a9da96593bcad8c0398887b32ef7",
+      "models": [
+        "SolanaPreparation"
       ]
     }
   ],

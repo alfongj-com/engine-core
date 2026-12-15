@@ -193,15 +193,18 @@ impl RecoveryJournal {
                 "SELECT kind,
                         CASE WHEN json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL
                                OR json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL
+                               OR json_type(payload,'$.signingCredential.SolanaEnvironment') IS NOT NULL
                              THEN payload -> '$.signingCredential' END,
                         payload -> '$.chainId'
                  FROM admissions
                  WHERE state='admitted' AND kind IN ('eoa','solana') AND (
                     json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL OR
+                    json_type(payload,'$.signingCredential.SolanaEnvironment') IS NOT NULL OR
                     (kind='eoa' AND json_extract(payload,'$.rpcCredentials')='Configured'))",
             )?;
             let mut rows = statement.query([])?;
+            let mut fixed_key = None;
             while let Some(row) = rows.next()? {
                 let kind: String = row.get(0)?;
                 let credential: Option<SigningCredential> = row.get::<_, Option<String>>(1)?
@@ -214,6 +217,18 @@ impl RecoveryJournal {
                     Some(SigningCredential::SolanaPool { pool, public_key }) if kind == "solana"
                         && available.iter().any(|p| p.name == pool && p.solana.contains(&public_key.to_string())) =>
                             continue,
+                    Some(SigningCredential::SolanaEnvironment { public_key }) if kind == "solana" => {
+                        let configured = fixed_key.get_or_insert_with(|| match SigningCredential::solana_environment() {
+                            Ok(SigningCredential::SolanaEnvironment { public_key }) => Some(public_key),
+                            _ => None,
+                        });
+                        if *configured != Some(public_key) {
+                            return Err(RecoveryError::RecoveryRequired(
+                                "active Solana work requires the original ENGINE_SOLANA_KEYPAIR_FILE",
+                            ));
+                        }
+                        continue;
+                    }
                     None if kind == "eoa" => None,
                     _ => return Err(RecoveryError::RecoveryRequired(
                         "an active transaction requires a missing pool signer. Restore its original key and pool name",

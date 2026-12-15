@@ -157,14 +157,16 @@ impl SolanaTransaction {
         payer: Pubkey,
         recent_blockhash: solana_hash::Hash,
     ) -> Result<VersionedTransaction, SolanaTransactionError> {
-        match &self.input {
+        let tx = match &self.input {
             SolanaTransactionInput::Instructions(i) => {
                 self.build_from_instructions(&i.instructions, payer, recent_blockhash)
             }
             SolanaTransactionInput::Serialized(t) => {
                 self.deserialize_transaction(&t.transaction, payer)
             }
-        }
+        }?;
+        validate_fresh_transaction(&tx)?;
+        Ok(tx)
     }
 
     /// Build transaction from instructions
@@ -247,7 +249,29 @@ impl SolanaTransaction {
     }
 }
 
+// Keep the durable decoder compatible with existing retained records.
+// A fresh transaction must also fit into a single Solana packet.
 const MAX_TRANSACTION_WIRE_BYTES: usize = 16_384;
+const MAX_PACKET_BYTES: usize = 1232;
+
+/// Require a sanitized, recent-blockhash message that fits after every signature is filled.
+pub fn validate_fresh_transaction(tx: &VersionedTransaction) -> Result<(), SolanaTransactionError> {
+    let invalid = |reason: &str| SolanaTransactionError::InvalidData {
+        error: reason.into(),
+    };
+    tx.sanitize()
+        .map_err(|_| invalid("Malformed transaction"))?;
+    if tx.uses_durable_nonce() {
+        return Err(invalid(
+            "Durable nonce transactions require a separate recovery policy",
+        ));
+    }
+    // Signatures and blockhashes have fixed width. Placeholder slots are
+    // already allocated, so this is the exact final size before key access.
+    bincode::serde::encode_into_slice(tx, &mut [0u8; MAX_PACKET_BYTES], bincode::config::legacy())
+        .map_err(|_| invalid("Compiled Solana transaction exceeds the 1232-byte packet limit"))?;
+    Ok(())
+}
 const MAX_TRANSACTION_BASE64_BYTES: usize = MAX_TRANSACTION_WIRE_BYTES.div_ceil(3) * 4;
 
 #[derive(Debug, thiserror::Error)]
@@ -285,11 +309,18 @@ pub fn encode_transaction_wire(
         .map_err(|_| SolanaTransactionError::InvalidData {
             error: "Malformed transaction".into(),
         })?;
-    bincode::serde::encode_to_vec(transaction, bincode::config::legacy()).map_err(|_| {
-        SolanaTransactionError::InvalidData {
-            error: "Transaction encoding failed".into(),
-        }
-    })
+    let wire =
+        bincode::serde::encode_to_vec(transaction, bincode::config::legacy()).map_err(|_| {
+            SolanaTransactionError::InvalidData {
+                error: "Transaction encoding failed".into(),
+            }
+        })?;
+    if wire.len() > MAX_TRANSACTION_WIRE_BYTES {
+        return Err(SolanaTransactionError::InvalidData {
+            error: "Solana transaction exceeds the retained wire limit".into(),
+        });
+    }
+    Ok(wire)
 }
 
 pub fn decode_transaction_wire(

@@ -77,7 +77,7 @@ instance on the example port.
 | Use case | Route or configuration |
 | --- | --- |
 | Fixed EVM signer | `POST /v1/write/transaction` or `/v1/write/contract`. Use `ENGINE_PRIVATE_KEY` with the signing token for a local key. |
-| Fixed Solana payer | `POST /v1/solana/transaction` or `/v1/solana/sign/transaction`. Use `ENGINE_SOLANA_KEYPAIR_FILE` with the signing token. |
+| Fixed Solana payer | `POST /v1/solana/transaction` or `/v1/solana/sign/transaction`. Use `ENGINE_SOLANA_KEYPAIR_FILE` with the signing token. Keep the original key available until all admitted work settles. |
 | Contract reads and encoding | `POST /v1/read/contract` and `/v1/encode/contract`. |
 | EVM message signatures | `POST /v1/sign/message` and `/v1/sign/typed-data`. Pool keys cannot be selected here. |
 | Account abstraction | ERC-4337 uses the separate bundler path. [Signing](design/userop-signing.md) and [confirmation](design/confirmation-identity.md) require network-specific setup. |

@@ -10,7 +10,6 @@ use engine_core::{
 use engine_executors::solana_executor::worker::instruction_transaction;
 use engine_solana_core::transaction::{
     InstructionDataEncoding, SolanaAccountMeta, SolanaInstructionData, SolanaTransactionInput,
-    encode_transaction_wire,
 };
 use serde::Deserialize;
 use solana_pubkey::Pubkey;
@@ -142,15 +141,9 @@ impl SolanaPoolRequest {
             self.micro_lamports_per_unit,
         )
         .to_versioned_transaction(payer, solana_hash::Hash::default())
-        .map_err(|_| invalid("Cannot compile Solana instructions"))?;
-        if tx.signatures.len() != 1 || tx.uses_durable_nonce() {
+        .map_err(|_| invalid("Invalid Solana instructions, durable nonce or packet over 1232 bytes including the ID memo"))?;
+        if tx.signatures.len() != 1 {
             return Err(invalid("Pools require one payer and a recent blockhash"));
-        }
-        let wire = encode_transaction_wire(&tx).map_err(|_| invalid("Invalid Solana message"))?;
-        if wire.len() > 1232 {
-            return Err(invalid(
-                "Compiled Solana message exceeds the 1232-byte pool wire limit including the ID memo",
-            ));
         }
         Ok(SendSolanaTransactionRequest {
             idempotency_key: self.idempotency_key,

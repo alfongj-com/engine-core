@@ -418,6 +418,27 @@ impl ExecutionRouter {
             })?;
         }
 
+        // Pool requests have already compiled this exact shape. Fixed-signer
+        // instructions also need the memo and optional compute-budget slots.
+        if let engine_solana_core::transaction::SolanaTransactionInput::Instructions(input) =
+            &request.input
+            && matches!(
+                signing_credential,
+                SigningCredential::SolanaEnvironment { .. }
+            )
+        {
+            engine_executors::solana_executor::worker::instruction_transaction(
+                &input.instructions,
+                &transaction_id,
+                request.execution_options.compute_unit_limit,
+                request.execution_options.priority_fee.as_ref().map(|_| 0),
+            )
+            .to_versioned_transaction(signer_address, solana_hash::Hash::default())
+            .map_err(|error| EngineError::ValidationError {
+                message: error.to_string(),
+            })?;
+        }
+
         let transaction = SolanaTransactionOptions {
             input: request.input,
             execution_options: request.execution_options,

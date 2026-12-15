@@ -1,5 +1,23 @@
 # Solana recovery model
 
+## Before signing
+
+[SolanaPreparation](tla/SolanaPreparation.tla) covers two input forms, the packet
+and durable nonce checks, key loss and restoration, a crash before the first
+durable decision and projection while RPC is offline. It abstracts a matching
+key and a valid recent blockhash as booleans. The runtime checks the compiled
+transaction including every signature slot, the memo and compute budget.
+Fresh packets are limited to 1,232 bytes. Previously retained bytes keep the
+16 KiB decoder limit and can never be replaced by a fresh signature.
+
+A missing or changed pinned payer parks unsigned work. Restore the original
+key file before restarting with active fixed-payer admissions. Delivery count
+alone cannot turn an outage into a durable refusal. The serialized blockhash
+visibility retry limit still applies. After a durable refusal, projecting the
+decision requires no cluster call.
+
+## Signed identity
+
 The [finite model](tla/SolanaRecovery.tla) checks signed identity, ownership,
 receipt evidence and [conditional progress](#conditional-progress). It is
 a hand-written abstraction. The [source map](source-map.json) records the

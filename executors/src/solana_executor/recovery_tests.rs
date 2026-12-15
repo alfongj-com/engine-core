@@ -2629,13 +2629,19 @@ async fn permanent_unsigned_job_result_requires_a_live_owner_and_persists_before
         .await
         .unwrap();
     recovery::install(journal.clone()).unwrap();
-    let (rpc, seen, server) = rpc(vec![reply(
-        "getLatestBlockhash",
-        json!({"context":{"slot":12},"value":{
+    let (rpc, seen, server) = rpc((0..3)
+        .map(|_| {
+            reply(
+                "getLatestBlockhash",
+                json!({"context":{"slot":12},"value":{
             "blockhash":f.attempt.blockhash.to_string(),"lastValidBlockHeight":321}}),
-    )])
+            )
+        })
+        .collect())
     .await;
     for (id, expected) in [
+        ("durable-nonce", "TRANSACTION_BUILD_FAILED"),
+        ("too-large", "TRANSACTION_BUILD_FAILED"),
         ("exhausted", "MAX_RETRIES_EXCEEDED"),
         ("build", "TRANSACTION_BUILD_FAILED"),
         ("sign", "SIGNING_FAILED"),
@@ -2644,6 +2650,19 @@ async fn permanent_unsigned_job_result_requires_a_live_owner_and_persists_before
         data.transaction_id = id.into();
         if id == "build" {
             data.transaction.input = SolanaTransactionInput::new_with_serialized("!".into());
+        } else if matches!(id, "too-large" | "durable-nonce") {
+            let bytes = if id == "too-large" {
+                vec![9; 17000]
+            } else {
+                4u32.to_le_bytes().to_vec()
+            };
+            data.transaction.input =
+                SolanaTransactionInput::new_with_instructions(vec![SolanaInstructionData {
+                    program_id: Pubkey::default(),
+                    accounts: vec![],
+                    data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                    encoding: InstructionDataEncoding::Base64,
+                }]);
         }
         let payload = serde_json::to_value(&data).unwrap();
         let fingerprint = recovery::admission_fingerprint("solana", &payload).unwrap();
@@ -2701,11 +2720,12 @@ async fn permanent_unsigned_job_result_requires_a_live_owner_and_persists_before
         assert_eq!(proof["error"], first);
         assert!(recovery::is_preparation_failure("solana", &proof));
         let checkpoint = RecoveryJournal::status(&path).unwrap().checkpoint;
-        // Simulate a crash before the fail hook and a new job with reset counters.
-        let lock = f.handler.storage.try_acquire_lock(id).await.unwrap();
-        let Err(JobError::Fail(replayed)) =
-            f.handler.execute_transaction(&rpc, &data, &lock, 1).await
-        else {
+        // Simulate a crash before the fail hook. A restarted worker
+        // must project the refusal without looking up the RPC endpoint.
+        let mut job = f.job();
+        job.job.id = id.into();
+        job.job.data = data.clone();
+        let Err(JobError::Fail(replayed)) = f.handler.process(&job).await else {
             panic!("retry must recover the original failure for {id}");
         };
         assert_eq!(serde_json::to_value(replayed).unwrap(), first);
@@ -2715,13 +2735,13 @@ async fn permanent_unsigned_job_result_requires_a_live_owner_and_persists_before
         );
         assert!(!f.handler.storage.has_attempt(id).await.unwrap());
         assert!(journal.rebuild_page(None).await.unwrap().is_empty());
-        lock.release().await.unwrap();
+        assert!(f.handler.rpc_cache.is_empty());
     }
     finish(server).await;
     assert_eq!(
         seen.lock().unwrap().len(),
-        1,
-        "only one blockhash read, no send or rebuild"
+        3,
+        "one blockhash read per instruction job, no send or rebuild"
     );
     assert_eq!(RecoveryJournal::status(&path).unwrap().attempts, 0);
     let _: () = f
@@ -2861,5 +2881,155 @@ async fn lease_claim_does_not_install_a_lock_on_a_wrong_type_attempt_or_mismatch
         SolanaExecutorError::InternalError{message} if message.contains("Queue ID")));
     assert!(!redis.exists::<_, bool>(&lock_key).await.unwrap());
     assert_eq!(f.handler.rpc_cache.len(), 0);
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL; isolated journal and key file"]
+async fn unavailable_pinned_payer_parks_and_restores_without_spending_unsigned_identity() {
+    use engine_core::recovery;
+    const CHILD: &str = "ENGINE_TEST_TEMPORARY_SOLANA_KEY";
+    let Some(directory) = std::env::var_os(CHILD) else {
+        let dir = std::env::temp_dir().join(format!("solana-key-{}", uuid::Uuid::new_v4()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).unwrap();
+        let output=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","solana_executor::worker::recovery_tests::unavailable_pinned_payer_parks_and_restores_without_spending_unsigned_identity","--ignored","--nocapture"])
+            .env(CHILD,&dir).env("ENGINE_SOLANA_KEYPAIR_FILE",dir.join("payer.json"))
+            .output().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let dir = std::path::PathBuf::from(directory);
+    let path = dir.join("payer.json");
+    let payer = Keypair::new();
+    let mut f = Fixture::with_key(payer.insecure_clone()).await;
+    f.data.signing_credential = SigningCredential::SolanaEnvironment {
+        public_key: payer.pubkey(),
+    };
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut unsigned = decode_transaction_wire(
+        &b64.decode(f.attempt.signed_transaction.as_ref().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    unsigned.signatures[0] = Default::default();
+    f.data.transaction.input = SolanaTransactionInput::new_with_serialized(
+        b64.encode(encode_transaction_wire(&unsigned).unwrap()),
+    );
+    let ledger = dir.join("ledger.sqlite");
+    let url = std::env::var("TEST_REDIS_URL").unwrap();
+    let namespace = format!("{}_journal", f.namespace.replace(':', "_"));
+    RecoveryJournal::initialize(&ledger, &url, Some(namespace.clone()))
+        .await
+        .unwrap();
+    let journal = RecoveryJournal::open(&ledger, &url, Some(namespace.clone()))
+        .await
+        .unwrap();
+    recovery::install(journal.clone()).unwrap();
+    let payload = serde_json::to_value(&f.data).unwrap();
+    journal
+        .reserve_admission(
+            "solana",
+            "intent",
+            &recovery::admission_fingerprint("solana", &payload).unwrap(),
+            payload,
+        )
+        .await
+        .unwrap();
+    let pools = engine_core::pools::SignerPools::default();
+    let lock = f.handler.storage.try_acquire_lock("intent").await.unwrap();
+    let valid = || {
+        reply(
+            "isBlockhashValid",
+            json!({"context":{"slot":150},"value":true}),
+        )
+    };
+    let (rpc, seen, server) = rpc(vec![
+        valid(),
+        valid(),
+        valid(),
+        reply("sendTransaction", json!(f.attempt.signature.to_string())),
+    ])
+    .await;
+    let checkpoint = RecoveryJournal::status(&ledger).unwrap().checkpoint;
+    for count in [1, MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION + 1] {
+        assert!(
+            journal
+                .check_execution_config(&pools, Default::default())
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            f.handler
+                .execute_transaction(&rpc, &f.data, &lock, count)
+                .await,
+            Err(JobError::Nack {
+                error: SolanaExecutorError::SigningFailed { .. },
+                delay: Some(RECOVERY_PARK_DELAY),
+                ..
+            })
+        ));
+        assert_eq!(
+            journal.admission_state("solana", "intent").await.unwrap(),
+            Some(AdmissionState::Admitted)
+        );
+        assert_eq!(
+            RecoveryJournal::status(&ledger).unwrap().checkpoint,
+            checkpoint
+        );
+        assert!(!f.handler.storage.has_attempt("intent").await.unwrap());
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&Keypair::new().to_bytes().to_vec()).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&payer.to_bytes().to_vec()).unwrap(),
+    )
+    .unwrap();
+    journal
+        .check_execution_config(&pools, Default::default())
+        .await
+        .unwrap();
+    let sent = f
+        .handler
+        .execute_transaction(
+            &rpc,
+            &f.data,
+            &lock,
+            MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION + 2,
+        )
+        .await;
+    assert!(matches!(assert_nack(sent),
+        SolanaExecutorError::TransactionSent { signature, .. } if signature == f.attempt.signature.to_string()
+    ));
+    assert_eq!(RecoveryJournal::status(&ledger).unwrap().attempts, 1);
+    assert_eq!(
+        f.stored(&lock).await.signed_transaction,
+        f.attempt.signed_transaction
+    );
+    finish(server).await;
+    assert_eq!(seen.lock().unwrap().len(), 4);
+    lock.release().await.unwrap();
+    let _: () = f
+        .redis
+        .clone()
+        .del(format!("{namespace}:recovery:checkpoint"))
+        .await
+        .unwrap();
     f.cleanup().await;
 }

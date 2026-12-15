@@ -173,3 +173,73 @@ fn signed_wire_fingerprint_is_stable_across_signer_upgrades() {
         "b165dc8892c52e8909b1d3eb15228447791d702936b2d51bef3b5dc640c95e3b"
     );
 }
+
+#[test]
+fn fresh_packets_include_signatures_and_retained_encoding_obeys_its_own_bound() {
+    let payer = Keypair::new();
+    let input = |size| SolanaTransaction {
+        input: SolanaTransactionInput::new_with_instructions(vec![SolanaInstructionData {
+            program_id: Pubkey::new_unique(),
+            accounts: vec![],
+            data: Base64Engine.encode(vec![5u8; size]),
+            encoding: InstructionDataEncoding::Base64,
+        }]),
+        compute_unit_limit: None,
+        compute_unit_price: None,
+    };
+    let compile = |size| input(size).to_versioned_transaction(payer.pubkey(), Hash::new_unique());
+    let overhead = encode_transaction_wire(&compile(256).unwrap())
+        .unwrap()
+        .len()
+        - 256;
+    let payload = MAX_PACKET_BYTES - overhead;
+    assert_eq!(
+        encode_transaction_wire(&compile(payload).unwrap())
+            .unwrap()
+            .len(),
+        MAX_PACKET_BYTES
+    );
+    assert!(compile(payload + 1).is_err());
+    let large = input(MAX_TRANSACTION_WIRE_BYTES);
+    let SolanaTransactionInput::Instructions(instructions) = &large.input else {
+        unreachable!()
+    };
+    let raw = large
+        .build_from_instructions(
+            &instructions.instructions,
+            payer.pubkey(),
+            Hash::new_unique(),
+        )
+        .unwrap();
+    assert!(encode_transaction_wire(&raw).is_err());
+    assert!(decode_transaction_wire(&bincode_legacy::serialize(&raw).unwrap()).is_err());
+}
+
+#[test]
+fn nonce_advance_is_refused_for_both_fresh_input_forms() {
+    let payer = Keypair::new();
+    let ix = SolanaInstructionData {
+        program_id: Pubkey::default(),
+        accounts: vec![],
+        data: Base64Engine.encode(4u32.to_le_bytes()),
+        encoding: InstructionDataEncoding::Base64,
+    };
+    let mut tx = SolanaTransaction {
+        input: SolanaTransactionInput::new_with_instructions(vec![ix.clone()]),
+        compute_unit_limit: None,
+        compute_unit_price: None,
+    };
+    let raw = tx
+        .build_from_instructions(&[ix], payer.pubkey(), Hash::new_unique())
+        .unwrap();
+    assert!(raw.uses_durable_nonce());
+    let wire = encode_transaction_wire(&raw).unwrap();
+    assert!(decode_transaction_wire(&wire).unwrap().uses_durable_nonce());
+    for _ in 0..2 {
+        let error = tx
+            .to_versioned_transaction(payer.pubkey(), Hash::new_unique())
+            .unwrap_err();
+        assert!(error.to_string().contains("Durable nonce"));
+        tx.input = SolanaTransactionInput::new_with_serialized(Base64Engine.encode(&wire));
+    }
+}

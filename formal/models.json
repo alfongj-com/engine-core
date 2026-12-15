@@ -3682,5 +3682,47 @@
     "config": "AuthorizationNonce_independent.cfg",
     "expected": "invariant:NoIndependentPair",
     "kind": "witness"
+  },
+  {
+    "module": "SolanaPreparation",
+    "config": "SolanaPreparation.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "SolanaPreparation",
+    "config": "SolanaPreparation_oversize.cfg",
+    "expected": "invariant:AuthorizedPacket",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaPreparation",
+    "config": "SolanaPreparation_nonce.cfg",
+    "expected": "invariant:AuthorizedPacket",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaPreparation",
+    "config": "SolanaPreparation_rotated.cfg",
+    "expected": "invariant:BoundToKey",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaPreparation",
+    "config": "SolanaPreparation_exhausted.cfg",
+    "expected": "invariant:NoKeyRefusal",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaPreparation",
+    "config": "SolanaPreparation_rpc.cfg",
+    "expected": "invariant:OfflineProjection",
+    "kind": "fault"
+  },
+  {
+    "module": "SolanaPreparation",
+    "config": "SolanaPreparation_restore.cfg",
+    "expected": "invariant:NeverResumed",
+    "kind": "witness"
   }
 ]

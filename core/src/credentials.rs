@@ -321,14 +321,16 @@ fn environment_solana_keypair() -> Result<solana_keypair::Keypair, EngineError> 
     };
     let path = std::env::var_os("ENGINE_SOLANA_KEYPAIR_FILE").ok_or_else(invalid)?;
     let file = std::fs::File::open(path).map_err(|_| invalid())?;
-    let mut encoded = Vec::new();
+    let mut encoded = zeroize::Zeroizing::new(Vec::new());
     file.take(4097)
         .read_to_end(&mut encoded)
         .map_err(|_| invalid())?;
     if encoded.len() > 4096 {
         return Err(invalid());
     }
-    let bytes: Vec<u8> = serde_json::from_slice(&encoded).map_err(|_| invalid())?;
+    let bytes = zeroize::Zeroizing::new(
+        serde_json::from_slice::<Vec<u8>>(&encoded).map_err(|_| invalid())?,
+    );
     solana_keypair::Keypair::try_from(bytes.as_slice()).map_err(|_| invalid())
 }
 

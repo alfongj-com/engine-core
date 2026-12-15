@@ -330,6 +330,11 @@ impl DurableExecution for SolanaExecutorJobHandler {
 
                 let result = tokio::time::timeout(PROCESS_TIMEOUT, async {
                     let action = Self::check_claim(data, attempt).await?;
+                    // Project the already committed failure even if this
+                    // endpoint is offline or no longer configured.
+                    if let Action::Rejected(journal) = &action {
+                        return self.preparation_result(journal, data, &lock, None).await;
+                    }
                     let rpc_client = self
                         .rpc_cache
                         .get_verified(data.transaction.execution_options.chain_id)
@@ -722,19 +727,45 @@ impl SolanaExecutorJobHandler {
                     .await;
             }
             Action::Prepare(journal) => {
-                let result = if job_attempt_number > MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION {
+                // Queue delivery count includes signer outages and lease
+                // contention. It cannot permanently close a pinned local
+                // signer job merely because the key was later restored.
+                let exhausted = job_attempt_number > MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION;
+                let pinned = matches!(
+                    job_data.signing_credential,
+                    SigningCredential::SolanaEnvironment { .. }
+                        | SigningCredential::SolanaPool { .. }
+                );
+                let result = if exhausted && !pinned {
                     Err(SolanaExecutorError::MaxRetriesExceeded {
                         max_retries: MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION,
                     }
                     .fail())
                 } else {
-                    self.build_and_submit_first_attempt(
-                        rpc_client,
-                        job_data,
-                        lock,
-                        submission_commitment,
-                    )
-                    .await
+                    let result = self
+                        .build_and_submit_first_attempt(
+                            rpc_client,
+                            job_data,
+                            lock,
+                            submission_commitment,
+                        )
+                        .await;
+                    if exhausted
+                        && matches!(
+                            &result,
+                            Err(JobError::Nack {
+                                error: SolanaExecutorError::BlockhashNotVisible,
+                                ..
+                            })
+                        )
+                    {
+                        Err(SolanaExecutorError::MaxRetriesExceeded {
+                            max_retries: MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION,
+                        }
+                        .fail())
+                    } else {
+                        result
+                    }
                 };
                 return match result {
                     Err(JobError::Fail(error)) if error.is_preparation_failure() => {
@@ -995,13 +1026,6 @@ impl SolanaExecutorJobHandler {
             job_data.transaction.input,
             SolanaTransactionInput::Serialized(_)
         ) {
-            if versioned_tx.uses_durable_nonce() {
-                return Err(SolanaExecutorError::TransactionBuildFailed {
-                    inner_error: "Durable nonce transactions require a separate recovery policy"
-                        .into(),
-                }
-                .fail());
-            }
             if !rpc_client
                 .is_blockhash_valid(&actual_blockhash, submission_commitment)
                 .await
@@ -1017,15 +1041,18 @@ impl SolanaExecutorJobHandler {
 
         let signed_tx = self
             .solana_signer
-            .sign_transaction(versioned_tx, signer_address, &job_data.signing_credential)
-            .await
-            .map_err(|e| {
-                error!(
-                    transaction_id = %transaction_id,
-                    error = ?e,
-                    "Failed to sign transaction"
-                );
-                SolanaExecutorError::SigningFailed { inner_error: e }.fail()
+            .try_sign(versioned_tx, signer_address, &job_data.signing_credential)
+            .map_err(|failure| {
+                use engine_core::signer::SolanaSigningError;
+                match failure {
+                    SolanaSigningError::Invalid(inner_error) =>
+                        SolanaExecutorError::SigningFailed { inner_error }.fail(),
+                    SolanaSigningError::Unavailable(inner_error) => {
+                        warn!(transaction_id = %transaction_id, "Restore the pinned Solana signing key to resume");
+                        SolanaExecutorError::SigningFailed { inner_error }
+                            .nack(Some(RECOVERY_PARK_DELAY), RequeuePosition::Last)
+                    }
+                }
             })?;
 
         let signature = *signed_tx.signatures.first().ok_or_else(|| {
@@ -1047,7 +1074,14 @@ impl SolanaExecutorJobHandler {
             submission_attempt_number,
             base64::engine::general_purpose::STANDARD.encode(bytes),
         );
-        let wire = Self::validated_attempt_wire(job_data, &attempt)?;
+        // This wire is still private and unreserved. A failed round-trip
+        // cannot imply an unknown network result. Persist the refusal once.
+        let wire = Self::validated_attempt_wire(job_data, &attempt).map_err(|_| {
+            SolanaExecutorError::TransactionBuildFailed {
+                inner_error: "Fresh Solana transaction failed wire validation".into(),
+            }
+            .fail()
+        })?;
         // The external reservation precedes Redis. If this projection is lost,
         // restore only these retained bytes through the separate recovery budget.
         self.verify_lock(lock, transaction_id).await?;
