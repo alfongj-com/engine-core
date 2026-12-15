@@ -334,3 +334,20 @@ durably authorized higher nonce, and the receiver independently checks journal
 identity and borrowed wire before accepting each request. These are executable
 implementation checks, not additional TLC theorems. Validation and negative
 controls are recorded separately; a source hash alone does not establish them.
+
+## Direct authorizations
+
+[AuthorizationNonce](tla/AuthorizationNonce.tla) models two outstanding
+slots each for a fixed sender and a pool sender. The outer transaction
+consumes its own nonce before the authorization can consume another nonce
+on the recovered authority. The test assumes a matching authorization
+nonce, which permits the extra increment. Self and cross-sender fault
+controls each strand a reservation. Another control permits a type-4 pool
+request. A witness executes both senders' slots with a third-party authority.
+
+The [request gate](../server/src/execution_router/mod.rs), worker, signer
+and retained-wire validator check recovered authorities. Signed regression
+tests distinguish the delegate address from the authority, cover chain-zero
+signatures and protect installed keys even while draining. The model assumes
+correct recovery, exclusive control of both managed accounts and no external
+delegation change. It does not enumerate unrelated remote custodians.

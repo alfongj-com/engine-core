@@ -292,3 +292,77 @@ fn invalid_draining_lists_never_hide_missing_or_repeated_members() {
         assert!(SignerPools::read(&path).is_err());
     }
 }
+
+#[tokio::test]
+async fn type_four_never_uses_or_authorizes_an_installed_pool_member() {
+    use crate::signer::{AccountSigner, EoaSigner, EoaSigningOptions};
+    use crate::transaction::validate_direct_authorizations;
+    use alloy::{
+        consensus::{TxEip7702, TypedTransaction},
+        eips::eip7702::Authorization,
+        primitives::U256,
+        signers::{SignerSync, local::PrivateKeySigner},
+    };
+
+    // The pool registry and environment are immutable for the lifetime of a process.
+    const CHILD: &str = "ENGINE_TEST_AUTHORITY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pools::tests::type_four_never_uses_or_authorizes_an_installed_pool_member",
+            ])
+            .env(CHILD, "1")
+            .env("ENGINE_PRIVATE_KEY", "11".repeat(32))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = Temp::new();
+    let path = dir.0.join("test.json");
+    SignerPools::generate(&path, "pay", 2, 0, None).unwrap();
+    let mut pools = SignerPools::read(&path).unwrap();
+    let member = pools.0.get_mut("pay").unwrap().eligible_evm.pop().unwrap();
+    let key = pools.evm("pay", &member).unwrap();
+    install(pools).unwrap();
+    let env = SigningCredential::environment()
+        .unwrap()
+        .local_signer()
+        .unwrap();
+    let other = PrivateKeySigner::random();
+    let auth = Authorization {
+        chain_id: U256::ZERO,
+        address: Address::repeat_byte(5),
+        nonce: 1,
+    };
+    for local in [key, env] {
+        let sig = local.sign_hash_sync(&auth.signature_hash()).unwrap();
+        let signed = auth.clone().into_signed(sig);
+        assert!(validate_direct_authorizations(other.address(), &[signed], false).is_err());
+    }
+    let sig = other.sign_hash_sync(&auth.signature_hash()).unwrap();
+    let tx = TypedTransaction::Eip7702(TxEip7702 {
+        authorization_list: vec![auth.into_signed(sig)],
+        chain_id: 31337,
+        ..Default::default()
+    });
+    let signer = EoaSigner::new(thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap());
+    let result = signer
+        .sign_transaction(
+            EoaSigningOptions {
+                from: member,
+                chain_id: Some(31337),
+            },
+            &tx,
+            &SigningCredential::EvmPool {
+                pool: "pay".into(),
+                address: member,
+                finality: crate::finality::FinalityPolicy::Finalized,
+            },
+        )
+        .await;
+    assert!(
+        matches!(result,Err(EngineError::ValidationError{message}) if message.contains("type-4"))
+    );
+}

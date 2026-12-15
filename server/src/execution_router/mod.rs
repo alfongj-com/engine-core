@@ -233,7 +233,7 @@ impl ExecutionRouter {
 
             if !is_minimal_account {
                 return Err(EngineError::ValidationError {
-                    message: "EOA is not a 7702 delegated account. Batching transactions requires 7702 delegation. Please send a 7702 transaction first to upgrade the EOA.".to_string(),
+                    message: "EOA is not a 7702 delegated account. Batching transactions requires 7702 delegation. Configure delegation independently before starting the sender.".to_string(),
                 });
             }
 
@@ -507,6 +507,28 @@ fn validate_execution_request<'a>(
             });
         }
     };
+    for transaction in params {
+        if let Some(engine_core::transaction::TransactionTypeData::Eip7702(data)) =
+            &transaction.transaction_type_data
+        {
+            let Route::Eoa(eoa) = route else {
+                return Err(EngineError::ValidationError {
+                    message: "authorizationList requires direct EOA execution".into(),
+                });
+            };
+            if params.len() != 1 || transaction.to.is_none() {
+                return Err(EngineError::ValidationError {
+                    message: "authorizationList requires one EOA transaction with a recipient"
+                        .into(),
+                });
+            }
+            engine_core::transaction::validate_direct_authorizations(
+                eoa.from,
+                data.authorization_list.as_deref().unwrap_or_default(),
+                false,
+            )?;
+        }
+    }
     // CALL-based account execution does not implement contract creation. Replacing
     // an absent recipient with address(0) would silently change the user's intent.
     let supports_creation = matches!(route, Route::Eoa(_)) && params.len() == 1;
@@ -587,6 +609,54 @@ mod request_validation_tests {
         let request: SendTransactionRequest =
             serde_json::from_value(json!({"executionOptions": options, "params": params})).unwrap();
         validate_execution_request(&request.execution_options, &request.params).map(|_| ())
+    }
+
+    #[test]
+    fn direct_authorization_recovers_the_authority_before_admission() {
+        use alloy::{
+            eips::eip7702::Authorization,
+            primitives::Address,
+            signers::{SignerSync, local::PrivateKeySigner},
+        };
+        let sender = PrivateKeySigner::random();
+        let foreign = PrivateKeySigner::random();
+        let sign = |key: &PrivateKeySigner, target: Address, chain: u64| {
+            let auth = Authorization {
+                chain_id: U256::from(chain),
+                address: target,
+                nonce: 1,
+            };
+            let sig = key.sign_hash_sync(&auth.signature_hash()).unwrap();
+            auth.into_signed(sig)
+        };
+        let recipient = Address::repeat_byte(7);
+        let other = sign(&foreign, sender.address(), 31337);
+        let check = |list: serde_json::Value| {
+            let request: SendTransactionRequest = serde_json::from_value(json!({
+                "executionOptions":{"type":"EOA","chainId":31337,"from":sender.address()},
+                "params":[{"to":recipient,"authorizationList":list}]
+            }))
+            .unwrap();
+            validate_execution_request(&request.execution_options, &request.params).map(|_| ())
+        };
+        // A delegate equal to the sender is harmless when signed by a foreign authority.
+        check(json!([other])).unwrap();
+        for chain in [0, 31337] {
+            let own = sign(&sender, recipient, chain);
+            assert!(
+                matches!(check(json!([other,own])), Err(EngineError::ValidationError{message}) if message.contains("managed sender nonce"))
+            );
+        }
+        let mut invalid = json!(other);
+        invalid["r"] = json!("0x0");
+        assert!(check(json!([invalid])).is_err());
+        assert!(
+            validate(
+                Some("EOA"),
+                json!([{"to":recipient,"authorizationList":[other]},{"to":recipient}])
+            )
+            .is_err()
+        );
     }
 
     #[test]

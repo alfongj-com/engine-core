@@ -356,7 +356,7 @@
     },
     {
       "path": "executors/src/eoa/worker/transaction.rs",
-      "sha256": "9e085450cc879851c9c786c1d22831e7ca50756c1f0ca1349b119c3394224532",
+      "sha256": "4729500a3fc6558316762c1b8b97878af7d674e13b69c8693938ecec07e16d8a",
       "models": [
         "DisasterRecovery",
         "Fees",
@@ -364,7 +364,8 @@
         "SharedRead",
         "EoaDispatch",
         "EoaRecovery",
-        "Replacement"
+        "Replacement",
+        "AuthorizationNonce"
       ]
     },
     {
@@ -432,7 +433,7 @@
     },
     {
       "path": "executors/src/recovery.rs",
-      "sha256": "3a2844e5f0959ebf8256945a48fdd61ed6990b6ee5114b2357c24f72ed4c1ee1",
+      "sha256": "317852fd3f95b76608eb847f30b40d9f83b6a88981ee4562a8ec4634b31cd6ac",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
@@ -442,12 +443,13 @@
         "UserOpSend",
         "UserOpReceipt",
         "EoaRecovery",
-        "Replacement"
+        "Replacement",
+        "AuthorizationNonce"
       ]
     },
     {
       "path": "executors/src/recovery_tests.rs",
-      "sha256": "66b14c3fef9c7353599218b035d9a4c35137fc22ddb12101d1ee6a2d1456b82c",
+      "sha256": "a510cd5859aefb17d86b22cdff7dc35d94cab5581a8ac794de539acdbf7101de",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -601,14 +603,15 @@
     },
     {
       "path": "server/src/execution_router/mod.rs",
-      "sha256": "075678f9a2e170dea283bdf0f1975f5d91f9bc2df77af4703afd27a78b194e4b",
+      "sha256": "a114764ee9e5fb9253d119847f5a7ed855a84758bd4245170a43f2df37bd0974",
       "models": [
         "Admission",
         "DisasterRecovery",
         "SolanaRecovery",
         "EoaWake",
         "PoolAssignment",
-        "PoolRetry"
+        "PoolRetry",
+        "AuthorizationNonce"
       ]
     },
     {
@@ -1059,11 +1062,12 @@
     },
     {
       "path": "core/src/signer.rs",
-      "sha256": "4ae721944dae8ad5297d860c452e13c1b8f5858c42209d0ccabc29cd20abe834",
+      "sha256": "9395d38dbf32ab3a6393bb50ba168df185921c0175874896c2b2394cbd4671f3",
       "models": [
         "EoaRecovery",
         "EoaPreparationFailure",
-        "PoolAssignment"
+        "PoolAssignment",
+        "AuthorizationNonce"
       ]
     },
     {
@@ -1186,12 +1190,13 @@
     },
     {
       "path": "core/src/pools.rs",
-      "sha256": "dab694551ec01526dd7e757e2c3e576ee4bd9feb575cff127b9b464e66153892",
+      "sha256": "b00302260ec5128a6eed8c727b9eeb1b935b6c06afd7574ed198b91775734435",
       "models": [
         "PoolAssignment",
         "PoolRotation",
         "PoolStatus",
-        "PoolRetry"
+        "PoolRetry",
+        "AuthorizationNonce"
       ]
     },
     {
@@ -1213,7 +1218,7 @@
     },
     {
       "path": "core/src/pools/tests.rs",
-      "sha256": "8462cad3db35db46b8b5e58e25f078e87921cf58f0d6ff5e57835403ea272706",
+      "sha256": "d40f5611d1f67dc22ed1b77001d15b038eb3d8064d9f992fca849307cfdeddcc",
       "models": [
         "PoolAssignment",
         "PoolNetwork",
@@ -1222,10 +1227,11 @@
     },
     {
       "path": "core/src/transaction.rs",
-      "sha256": "929f7471b912c3956b8d9a0a0173443d441e8745469f83d12edf20fdf87df1fc",
+      "sha256": "7b1080b1b13dd41c32d3e6c071678db45e0ab9808750da2ded9afc570f25d7f1",
       "models": [
         "PoolAssignment",
-        "EoaRecovery"
+        "EoaRecovery",
+        "AuthorizationNonce"
       ]
     },
     {

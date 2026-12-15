@@ -128,6 +128,11 @@ impl Pool {
 }
 
 impl SignerPools {
+    /// Include draining members. Their older reservations still need protection.
+    pub(crate) fn manages_evm(&self, address: &Address) -> bool {
+        self.0.values().any(|pool| pool.evm.contains_key(address))
+    }
+
     pub fn addresses(&self) -> Vec<PoolAddresses> {
         self.0
             .iter()

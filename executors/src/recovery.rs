@@ -173,6 +173,17 @@ fn validate_eoa_wire_bytes(
 ) -> Result<Vec<u8>, EoaExecutorWorkerError> {
     let wire_bytes = validate_signed_hash(tx)?;
     let transaction = tx.tx();
+    if let TypedTransaction::Eip7702(tx) = transaction {
+        engine_core::transaction::validate_direct_authorizations(
+            request.from,
+            &tx.authorization_list,
+            matches!(
+                request.signing_credential,
+                engine_core::credentials::SigningCredential::EvmPool { .. }
+            ),
+        )
+        .map_err(eoa_required)?;
+    }
     let expected_authorizations = match &request.transaction_type_data {
         Some(engine_core::transaction::TransactionTypeData::Eip7702(data)) => {
             data.authorization_list.as_deref().unwrap_or_default()

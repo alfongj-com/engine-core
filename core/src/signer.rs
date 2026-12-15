@@ -399,6 +399,13 @@ impl AccountSigner for EoaSigner {
         transaction: &TypedTransaction,
         credentials: &SigningCredential,
     ) -> Result<String, EngineError> {
+        if let TypedTransaction::Eip7702(tx) = transaction {
+            crate::transaction::validate_direct_authorizations(
+                options.from,
+                &tx.authorization_list,
+                matches!(credentials, SigningCredential::EvmPool { .. }),
+            )?;
+        }
         match credentials {
             SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
                 Err(EngineError::ValidationError {

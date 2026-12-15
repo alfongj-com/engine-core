@@ -143,8 +143,58 @@ impl<'de> Deserialize<'de> for TransactionTypeData {
     }
 }
 
-/// EIP-7702 transaction configuration
-/// Allows delegation of EOA to smart contract logic temporarily
+/// A successful delegation consumes a nonce on its recovered authority,
+/// independently of the outer sender nonce. Reject it before admission,
+/// signing and restoration if it can consume a managed nonce. The address
+/// encoded in the authorization is the delegate, not the authority.
+pub fn validate_direct_authorizations(
+    sender: Address,
+    authorizations: &[SignedAuthorization],
+    pooled: bool,
+) -> Result<(), crate::error::EngineError> {
+    use crate::{credentials::SigningCredential, error::EngineError};
+    let invalid = |message: &str| EngineError::ValidationError {
+        message: message.into(),
+    };
+    if pooled {
+        return Err(invalid("Pool signers cannot sign type-4 transactions"));
+    }
+    if authorizations.is_empty() {
+        return Err(invalid("authorizationList must not be empty"));
+    }
+    let fixed = if std::env::var_os("ENGINE_PRIVATE_KEY").is_some() {
+        match SigningCredential::environment()? {
+            SigningCredential::Environment { address } => Some(address),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let pools = crate::pools::configured().ok();
+    for signed in authorizations {
+        // The native secp256k1 backend exposes recovery on Signature.
+        // Require canonical low-s before recovering the EIP-7702 digest.
+        let bad_signature = || invalid("Invalid EIP-7702 authorization signature");
+        let signature = signed.signature().map_err(|_| bad_signature())?;
+        if signature.normalize_s().is_some() {
+            return Err(bad_signature());
+        }
+        let authority = signature
+            .recover_address_from_prehash(&signed.inner().signature_hash())
+            .map_err(|_| bad_signature())?;
+        if authority == sender
+            || Some(authority) == fixed
+            || pools.is_some_and(|set| set.manages_evm(&authority))
+        {
+            return Err(invalid(
+                "EIP-7702 authorization cannot consume a managed sender nonce",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// EIP-7702 transaction configuration for independent third-party authorities.
 #[derive(Serialize, Deserialize, Debug, Clone, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(title = "EIP-7702 Specific Transaction Data")]

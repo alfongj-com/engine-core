@@ -482,6 +482,19 @@ impl<C: Chain> EoaExecutorWorker<C> {
         fees: &FeeReads<'a>,
     ) -> Result<TypedTransaction, EoaExecutorWorkerError> {
         crate::recovery::validate_eoa_nonce(request, nonce).await?;
+        if let Some(TransactionTypeData::Eip7702(data)) = &request.transaction_type_data {
+            engine_core::transaction::validate_direct_authorizations(
+                request.from,
+                data.authorization_list.as_deref().unwrap_or_default(),
+                matches!(
+                    request.signing_credential,
+                    SigningCredential::EvmPool { .. }
+                ),
+            )
+            .map_err(|error| EoaExecutorWorkerError::TransactionBuildFailed {
+                message: error.to_string(),
+            })?;
+        }
         // Build transaction request from stored data
         let mut tx_request = AlloyTransactionRequest::default()
             .with_from(request.from)

@@ -91,12 +91,13 @@ cover local vectors only. Verify the workload identity, credential lifetime
 and access policy of the actual service before use. Keep
 [dependency checks](design/dependency-security.md) enabled.
 
-The fixed-signer EOA route accepts direct type-4 transactions.
-**Do not use a managed sender as an authorization signer.** A successful
-[EIP-7702 authorization](https://eips.ethereum.org/EIPS/eip-7702#behavior)
-can consume another nonce on that account, including one already reserved
-for a different transfer. The fixed-signer API does not enforce this
-restriction. The pool API rejects caller-provided authorization lists.
+The fixed-signer EOA route accepts one direct type-4 transaction with a
+recipient. Engine recovers each [EIP-7702 authority](https://eips.ethereum.org/EIPS/eip-7702#behavior).
+It rejects the sender, the configured local key and installed pool members,
+including draining ones. An authorization can consume a nonce reserved for
+a different transfer. Keep other managed addresses, including externally
+configured signers unknown to this deployment, out of these lists too.
+Pool requests and pool signers reject type-4 transactions.
 Bundled EIP-7702 execution is disabled and its old queues stay untouched.
 Read [the attribution requirements](design/confirmation-identity.md).
 

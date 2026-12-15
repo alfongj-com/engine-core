@@ -120,7 +120,7 @@ fn eoa_wire_requires_exact_authorization_intent_and_valid_signer() {
         access_list: Default::default(),
         authorization_list: vec![auth.clone()],
     };
-    let signed_tx = signed(tx.into(), &signer);
+    let signed_tx = signed(tx.clone().into(), &signer);
     assert!(
         validate_eoa_wire(&request, &signed_tx).is_err(),
         "an unrequested delegation changes authority"
@@ -130,6 +130,24 @@ fn eoa_wire_requires_exact_authorization_intent_and_valid_signer() {
         max_fee_per_gas: None,
         max_priority_fee_per_gas: None,
     }));
+    assert!(
+        validate_eoa_wire(&request, &signed_tx).is_err(),
+        "even an exact self-authorization can consume another reserved nonce"
+    );
+    let foreign = PrivateKeySigner::random();
+    let auth = Authorization {
+        chain_id: U256::from(31337),
+        address: sender,
+        nonce: 0,
+    };
+    let sig = foreign.sign_hash_sync(&auth.signature_hash()).unwrap();
+    let mut tx = tx;
+    tx.authorization_list = vec![auth.into_signed(sig)];
+    let Some(TransactionTypeData::Eip7702(data)) = &mut request.transaction_type_data else {
+        unreachable!()
+    };
+    data.authorization_list = Some(tx.authorization_list.clone());
+    let signed_tx = signed(tx.into(), &signer);
     assert!(validate_eoa_wire(&request, &signed_tx).is_ok());
     assert!(
         validate_eoa_wire(&request, &signed(plain(sender).into(), &signer)).is_err(),

@@ -3652,5 +3652,35 @@
     "config": "Replacement_full.cfg",
     "expected": "invariant:NoFullReplay",
     "kind": "witness"
+  },
+  {
+    "module": "AuthorizationNonce",
+    "config": "AuthorizationNonce.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "AuthorizationNonce",
+    "config": "AuthorizationNonce_self.cfg",
+    "expected": "invariant:NoStrandedNonce",
+    "kind": "fault"
+  },
+  {
+    "module": "AuthorizationNonce",
+    "config": "AuthorizationNonce_other.cfg",
+    "expected": "invariant:NoStrandedNonce",
+    "kind": "fault"
+  },
+  {
+    "module": "AuthorizationNonce",
+    "config": "AuthorizationNonce_pool.cfg",
+    "expected": "invariant:NoPoolTypeFour",
+    "kind": "fault"
+  },
+  {
+    "module": "AuthorizationNonce",
+    "config": "AuthorizationNonce_independent.cfg",
+    "expected": "invariant:NoIndependentPair",
+    "kind": "witness"
   }
 ]

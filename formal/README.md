@@ -57,6 +57,7 @@ and local chains.
 | Delayed retries | Whole and fractional scores share a clock. [55,040 Redis decisions](queue.md#replay-the-delayed-queues) check cancellation and promotion. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
 | EVM request reads | Missing or inconsistent data leaves reservations in place. All 136 observed pairs run through real Redis. | [EoaHydration](eoa.md#eoahydration) |
 | Fee replacements and NOOPs | Durable grants before indexing, bounded history and exact replay after a crash | [Replacement](eoa.md#replacement) |
+| Type-4 authorities | Two managed senders can pipeline without an authorization consuming a reserved nonce | [AuthorizationNonce](eoa.md#direct-authorizations) |
 | EVM batch reservations | Ownership, pending membership and nonce availability are checked together. Retries preserve existing reservations. | [EoaClaim and 384 Redis inputs](eoa.md#eoaclaim) |
 | ERC-4337 send | A build failure can close only an unsigned request. A stale worker cannot override a recorded attempt or replace a retained rejection. | [UserOpSend and process tests](user-operations.md) |
 | ERC-4337 receipts | A lost send response or accepted replacement cannot change the winning hash or turn a revert into success. | [UserOpReceipt and the Rust event check](user-operations.md#useropreceipt) |
