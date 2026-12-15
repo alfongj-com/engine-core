@@ -1,10 +1,20 @@
 # Benchmark local transactions
 
-To **view the recorded results**, run `just report` from the repository root.
-Open the printed HTML path in a browser. The first charts are visible
-immediately. Select a setting to compare batches or expand a table to
-inspect individual runs, including missed rates. The file works offline
-with JavaScript disabled. It uses the [checked-in measurements](../../docs/benchmarks/README.md).
+**[View the chart](../../docs/benchmarks/signers.svg)** for a comparison
+of 1, 5, 10 and 256 signers. No setup required.
+
+For the full report, run `python3 scripts/benchmarks/report.py` or
+`just report` from the repository root. Open the printed HTML path in
+a browser. On macOS you can generate and open it in one step.
+
+```sh
+open "$(python3 scripts/benchmarks/report.py)"
+```
+
+The first charts are visible immediately. Select a setting to compare
+batches or expand a table to inspect individual runs, including missed
+rates. The file works offline with JavaScript disabled. It uses the
+[checked-in measurements](../../docs/benchmarks/README.md).
 
 For a permanent copy, give Python a new output filename. No node, validator
 or extra Python packages are needed to read the results.

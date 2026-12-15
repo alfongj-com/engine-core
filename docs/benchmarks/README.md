@@ -1,7 +1,8 @@
 # Reproduce the local benchmarks
 
-Start with [the results](../performance.md). Run `just report` to view
-the recorded data as interactive charts in a self-contained HTML file.
+Start with [the chart](signers.svg) or [the results](../performance.md).
+Run `python3 scripts/benchmarks/report.py` or `just report` and open the
+printed HTML path to explore the recorded data offline.
 For a quick test of your own machine, run `just benchmark` from the repository root.
 [Other local commands](../../scripts/benchmarks/README.md)
 

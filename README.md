@@ -62,8 +62,12 @@ a five-minute check at **250 requests/s**. One tuned Solana payer passed
 at **325/s**. [Compare two-minute runs](docs/performance.md#what-rate-passed-three-times)
 · [See five-minute results and missed offers](docs/performance.md#what-held-for-five-minutes)
 
-Run `just report` to see the offline charts or `just benchmark` to test
-your own machine. [Compare settings and rate checks](docs/performance.md#throughput-by-signer-count)
+[View the chart](docs/benchmarks/signers.svg) or run
+`python3 scripts/benchmarks/report.py` and open the printed HTML path for
+the interactive report. Both work offline. Use `just benchmark` to test
+your own machine.
+
+[Compare settings and rate checks](docs/performance.md#throughput-by-signer-count)
 · [Compare with the previous build](docs/performance.md#single-signer-comparison)
 · [Reproduce the trials](docs/benchmarks/README.md#compare-one-signer-with-5-10-or-256)
 

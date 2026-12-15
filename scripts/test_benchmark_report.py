@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
 from benchmarks import report
 
@@ -73,6 +74,26 @@ class BenchmarkReader(unittest.TestCase):
                 self.assertEqual(tuple(batches[k]), report.SIZES)
                 values = [f"{12_800 / report.med(trials, 'settled_s'):.1f}" for trials in batches[k].values()]
                 self.assertIn('| ' + ' | '.join(values) + ' |', text, (doc, k))
+
+    def test_static_chart_labels_and_bar_lengths_match_the_settled_rates(self):
+        rows = report.load('signers')
+        batches = report.batches(rows)
+        chart = ElementTree.parse(report.DATA / 'signers.svg')
+        for k in report.OVERVIEW:
+            for n in report.SIZES:
+                with self.subTest(profile=k, signers=n):
+                    batch = report.BATCH / report.med(batches[k][n], 'settled_s')
+                    passing, = (r for r in rows if r['workload'] == k and r['members'] == n
+                                and r['load_s'] == 300 and r['qualified'])
+                    final_minute = passing['terminal_tps']
+                    point = chart.find(f".//{{*}}g[@id='{k}-{n}']")
+                    self.assertIsNotNone(point)
+                    labels = [t.text for t in point.findall('{*}text')]
+                    self.assertEqual(labels, [str(n), f'{batch:.1f}', f'{final_minute:.1f}'])
+                    # Each pair shares the same 216-unit axis from 0 to 600 TPS.
+                    upper, lower = point.findall('{*}rect')
+                    self.assertAlmostEqual(float(upper.get('width')) * 600 / 216, batch, delta=.002)
+                    self.assertAlmostEqual(float(lower.get('width')) * 600 / 216, final_minute, delta=.002)
 
     def test_paced_comparison_uses_final_minute_of_three_runs_at_one_offer(self):
         rows = report.load('signers')

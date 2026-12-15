@@ -1,8 +1,9 @@
 # Local transaction benchmarks
 
-Run `just report` from the repository root and open the printed HTML path
-for charts and per-run tables. The file works offline with JavaScript
-disabled. The main results are also below.
+[View the chart](benchmarks/signers.svg) or open the full report for
+interactive charts and per-run tables. From the repository root, run
+`python3 scripts/benchmarks/report.py` or `just report` and open the
+printed HTML path. The report works offline with JavaScript disabled.
 
 | Question | Where to look |
 | --- | --- |
@@ -29,6 +30,13 @@ A shard is a funded address. **256 is the largest roster per chain in one
 pool.** Every signer handled transfers in every trial. The client used
 the same 64 submission slots at every size. Each run started with fresh
 addresses and a fresh journal. Only one chain ran at a time.
+
+![Batch and final-minute settlement rates by chain, settings and address count](benchmarks/signers.svg)
+
+The blue bars include the wait for the last transfer in each batch.
+The green bars count settlements during the last minute of a separate
+[five-minute test](#what-held-for-five-minutes). The offered rate varied
+by setting. Each green bar shows a rate we observed under that load.
 
 ### How quickly did the pool settle a batch?
 
