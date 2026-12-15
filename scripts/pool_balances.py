@@ -20,7 +20,10 @@ GENESIS = {
     "solana:devnet": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
 }
 BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-LOOPBACK = ("127.0.0.1", "::1", "localhost")
+LOOPBACK = ("127.0.0.1", "::1")
+EVM_BATCH = 64
+READ_METHODS = {"eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+                "getGenesisHash", "getSlot", "getMultipleAccounts"}
 MAX_PUBLIC_BYTES = 4 * 1024 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
 
@@ -88,11 +91,13 @@ def members(raw, name, family):
 
 
 class Rpc:
-    """One direct connection. No redirects, environment proxies or implicit retries."""
-    def __init__(self, url, chain):
+    """Direct, read-only RPC with one reconnect if the peer closes the socket."""
+    def __init__(self, url, chain, *, reconnect=True):
+        self.reconnect = reconnect
         endpoint = urlsplit(url)
         local = endpoint.hostname in LOOPBACK
-        require(endpoint.hostname and endpoint.username is None and not endpoint.fragment
+        require(endpoint.hostname and endpoint.username is None and endpoint.password is None
+                and not endpoint.fragment
                 and (endpoint.scheme == "https" or (local and endpoint.scheme == "http")),
                 "Set ENGINE_POOL_RPC_URL to an HTTPS or loopback HTTP endpoint")
         require(chain != "solana:local" or local, "solana:local requires a loopback RPC endpoint")
@@ -101,19 +106,54 @@ class Rpc:
         self.path = (endpoint.path or "/") + ("?" + endpoint.query if endpoint.query else "")
         self.serial = 0
 
-    def __call__(self, method, params):
+    def _request(self, method, params):
+        require(method in READ_METHODS, "Only read-only RPC methods are supported")
         self.serial += 1
-        body = {"jsonrpc": "2.0", "id": self.serial, "method": method, "params": params}
-        self.conn.request("POST", self.path, json.dumps(body), {"Content-Type": "application/json"})
-        with self.conn.getresponse() as response:
-            require(response.status == 200, "RPC transport failed")
-            raw = response.read(MAX_RESPONSE + 1)
+        return {"jsonrpc": "2.0", "id": self.serial, "method": method, "params": params}
+
+    def _post(self, payload):
+        body = json.dumps(payload)
+        for attempt in range(2):
+            try:
+                self.conn.request("POST", self.path, body, {"Content-Type": "application/json"})
+                with self.conn.getresponse() as response:
+                    require(response.status == 200, "RPC transport failed")
+                    raw = response.read(MAX_RESPONSE + 1)
+                break
+            except (ConnectionResetError, BrokenPipeError):
+                # RemoteDisconnected is a ConnectionResetError. Reuse the same
+                # read IDs and block tag on a fresh connection, at most once.
+                self.conn.close()
+                if attempt or not self.reconnect:
+                    raise
         require(len(raw) <= MAX_RESPONSE, "Oversized RPC response")
-        reply = json.loads(raw, object_pairs_hook=unique)
+        return json.loads(raw, object_pairs_hook=unique)
+
+    @staticmethod
+    def _result(reply, pending):
         require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
-                and type(reply.get("id")) is int and reply["id"] == self.serial
+                and type(reply.get("id")) is int and reply["id"] in pending
                 and "error" not in reply and "result" in reply, "RPC error or mismatched reply")
+        pending.remove(reply["id"])
         return reply["result"]
+
+    def __call__(self, method, params):
+        request = self._request(method, params)
+        return self._result(self._post(request), {request["id"]})
+
+    def balances(self, addresses, tag):
+        if len(addresses) == 1:
+            return [self("eth_getBalance", [addresses[0], tag])]
+        requests = [self._request("eth_getBalance", [a, tag]) for a in addresses]
+        replies = self._post(requests)
+        require(isinstance(replies, list) and len(replies) == len(requests),
+                "Incomplete RPC batch. Try --evm-batch-size 1 for a provider without batch support")
+        pending = {request["id"] for request in requests}
+        results = {}
+        for reply in replies:
+            value = self._result(reply, pending)
+            results[reply["id"]] = value
+        return [results[request["id"]] for request in requests]
 
     def close(self):
         self.conn.close()
@@ -125,7 +165,9 @@ def quantity(text):
     return int(text, 16)
 
 
-def evm_balances(rpc, chain, addresses):
+def evm_balances(rpc, chain, addresses, batch_size=EVM_BATCH):
+    require(1 <= batch_size <= EVM_BATCH, "Use --evm-batch-size between 1 and 64")
+
     def check_network():
         require(f"evm:{quantity(rpc('eth_chainId', []))}" == chain, "EVM chain ID mismatch")
 
@@ -138,7 +180,9 @@ def evm_balances(rpc, chain, addresses):
     check_network()
     number, block_hash = header("latest")
     tag = hex(number)
-    amounts = [quantity(rpc("eth_getBalance", [address, tag])) for address in addresses]
+    amounts = []
+    for start in range(0, len(addresses), batch_size):
+        amounts.extend(quantity(value) for value in rpc.balances(addresses[start:start + batch_size], tag))
     require(header(tag) == (number, block_hash), "EVM block changed during balance check")
     check_network()
     return amounts, {"blockNumber": str(number), "blockHash": block_hash}
@@ -184,7 +228,10 @@ def check(args, raw, url):
             and int(args.minimum) < 2**(256 if evm else 64), "Provide a positive minimum in wei or lamports")
     addresses = members(raw, args.pool, "evm" if evm else "solana")
     with closing(Rpc(url, args.chain)) as rpc:
-        amounts, context = (evm_balances if evm else solana_balances)(rpc, args.chain, addresses)
+        if evm:
+            amounts, context = evm_balances(rpc, args.chain, addresses, args.evm_batch_size)
+        else:
+            amounts, context = solana_balances(rpc, args.chain, addresses)
     minimum = int(args.minimum)
     return {"pool": args.pool, "chain": args.chain, "unit": "wei" if evm else "lamports",
             "minimum": args.minimum, "belowMinimum": sum(amount < minimum for amount in amounts),
@@ -197,6 +244,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--pool", required=True)
     parser.add_argument("--chain", required=True, help="evm:<ID> or solana:local, solana:devnet, solana:mainnet")
+    parser.add_argument("--evm-batch-size", type=int, default=EVM_BATCH,
+                        help="EVM balances per POST, 1 to 64 (default 64, use 1 to disable batches)")
     parser.add_argument("--minimum", required=True, help="positive decimal wei or lamports per address")
     try:
         report = check(parser.parse_args(), sys.stdin.buffer.read(MAX_PUBLIC_BYTES + 1),

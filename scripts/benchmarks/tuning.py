@@ -41,7 +41,7 @@ def probe(target, url):
     require(url, 'Set ENGINE_TUNE_RPC_URL to use --probe-rpc')
     evm = target.startswith('evm:')
     try:
-        with closing(Rpc(url, target)) as rpc:
+        with closing(Rpc(url, target, reconnect=False)) as rpc:
             if evm:
                 require(f"evm:{quantity(rpc('eth_chainId', []))}" == target, 'RPC chain ID mismatch')
             else:

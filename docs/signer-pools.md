@@ -80,8 +80,12 @@ minimum, `1` means at least one was below it and `2` means the check could
 not complete. Repeat after extending a pool and during operation. The check
 includes [draining members](#pause-and-resume-individual-addresses).
 
-Use a trusted HTTPS RPC outside loopback. EVM reads use a single recent
-block height and recheck its hash and the chain ID. Solana reads use
+Use a trusted HTTPS RPC. Plain HTTP requires a literal `127.0.0.1` or
+`[::1]` address. The checker retries a dropped connection once. EVM reads
+pin one recent block height and recheck its hash and the chain ID. The
+default batch of 64 balances per POST checks 256 addresses in eight
+requests including those checks. Use `--evm-batch-size 1` for providers
+without JSON-RPC batch support. Solana reads use
 finalized slots in batches of up to 100 accounts and check genesis on
 both sides of the read. `solana:local` requires loopback and accepts a
 custom genesis. Balances can change after sampling. The check excludes
