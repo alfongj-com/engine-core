@@ -227,12 +227,12 @@ ExecCommit(c) ==
                       starts, callToken, callKind, connection, falseCommit,
                       cancelReborrow, lateCancel>>
 
-(* A hook-free retry can run with no WATCH session. The lease key,
+(* A current completion runs with no WATCH session. The lease key,
    active membership and caller token are checked inside one Redis
    command. Failed guards and lost replies without execution stutter.
    Consuming the lease invalidates every watched session, even when
    the script reply is lost and a second caller retries the same token. *)
-DirectRetry(c,t,k) ==
+DirectCommit(c,t,k) ==
     /\ starts < MaxCalls /\ pc[c] = "idle" /\ t \in issued
     /\ active /\ activeToken = t
     /\ LeaseKey(t) \in leaseLive \/ RetryFault = "expiry"
@@ -243,12 +243,15 @@ DirectRetry(c,t,k) ==
     /\ commits' = Append(commits, [token |-> t, valid |-> Valid(t), kind |-> k])
     /\ leaseLive' = leaseLive \ {LeaseKey(t)}
     /\ active' = FALSE /\ activeToken' = 0
-    /\ pending' = (k = "nack" \/ RetryFault = "both")
+    /\ pending' = (k = "nack" \/ (k = "delay" /\ RetryFault = "both"))
     /\ delayed' = (k = "delay")
+    /\ successes' = IF k = "ack" THEN successes \cup {generation} ELSE successes
+    /\ failures' = IF k = "fail" THEN failures \cup {generation} ELSE failures
+    /\ dedup' = (dedup /\ ~(k \in {"ack","fail"} /\ ActiveIdempotency))
     /\ dirty' = IF RetryFault = "watch" THEN dirty
                 ELSE Invalidate(LeaseKey(t), NoSession)
-    /\ UNCHANGED <<generation, issued, tokenGeneration, data, meta, dedup,
-                   successes, failures, cancelOwner, pc, owners, watched, falseCommit,
+    /\ UNCHANGED <<generation, issued, tokenGeneration, data, meta,
+                   cancelOwner, pc, owners, watched, falseCommit,
                    cancelReborrow, lateCancel>>
 
 (* Cancelled completion future/transport failure: its exclusive physical
@@ -295,7 +298,7 @@ Next == \/ \E delay \in BOOLEAN : Push(delay)
         \/ Cancel \/ ResetDedup
         \/ \E c \in Callers, t \in Tokens, k \in Kinds, s \in Sessions : Begin(c,t,k,s)
         \/ \E c \in Callers : Watch(c) \/ Read(c) \/ ExecAbort(c) \/ ExecCommit(c) \/ DropConnection(c)
-        \/ \E c \in Callers, t \in Tokens, k \in {"nack","delay"} : DirectRetry(c,t,k)
+        \/ \E c \in Callers, t \in Tokens, k \in Kinds : DirectCommit(c,t,k)
         \/ \E g \in Generations : Prune(g)
 Spec == Init /\ [][Next]_vars
 
@@ -333,6 +336,7 @@ ActiveRelease == ActiveIdempotency /\ ~Live => ~dedup
 NoResetReuse == ~(generation = 2 /\ 1 \in failures /\ active)
 
 Direct(c) == connection[c] = NoSession /\ callToken[c] # 0
+NoDirectSuccess == ~(generation \in successes /\ \E c \in Callers : Direct(c) /\ callKind[c] = "ack")
 NoDirectDelay == ~(delayed /\ \E c \in Callers : Direct(c) /\ callKind[c] = "delay")
 NoDirectRace ==
     ~(\E c \in Callers, s \in Sessions :

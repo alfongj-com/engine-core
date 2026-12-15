@@ -11,13 +11,12 @@ a fixed set of lanes.
 The model has one reusable job ID, up to two admissions, two lease issuances,
 two concurrent completion callers, two physical Redis sessions, and two
 completion invocations. Callers can finish an old borrowed job or duplicate a
-completion. For watched completions the client pipelines `WATCH` and `EXISTS` in one round trip, on one
-exclusive connection. It requires both replies before issuing `MULTI/EXEC`.
-The model retains distinct commands. Expiry, competing completion or connection
-abandonment may interleave between them. Success,
-permanent failure, immediate nack, delayed nack, cancellation, and pruning are
-available transitions. A caller can abandon its connection at every completion
-step.
+completion. Current queues use one Redis script per completion. The
+model also keeps the earlier watched-session path to check interleavings
+with legacy workers and retain counterexamples to the previous design.
+Expiry, competing completions, retries, cancellation and pruning can
+interleave with those earlier commands. Current scripts have no session
+state between calls.
 
 There is **no lease-renewal operation in current twmq**. Expiry and reborrow
 create a fresh lease key; this model makes no claim about a future renewal API.
@@ -124,17 +123,33 @@ diagnostic types before consuming the lease, removing the active entry,
 trimming the diagnostic list and selecting one destination. A missing lease
 leaves the job alone, including when another worker has borrowed it again.
 
-- With no queued hook commands, `DirectRetry` covers a single script call.
-  The deletion invalidates competing watches. A missing reply permits both
-  outcomes in the model, a committed transition or no transition.
-- With hook writes, `ExecCommit` covers the commands and an inline `EVAL`
-  in one watched transaction. A script-cache flush cannot turn that command
-  into a cache miss after the hook has run. Both queue types use this
-  protocol. Only Redis commands queued by the hook are
-  fenced. External hook effects have no such guarantee.
+With no hook writes the worker sends just the retry arguments. With hook
+writes, [the completion adapter](../twmq/src/transaction.rs) submits a
+parameterized [Lua script](../twmq/src/transaction.lua). The first pass
+checks the lease key, token, active entry, lane, deduplication, destination
+types and command shapes. The second pass applies the staged hook writes
+and the transition in that same Redis turn. A missing response permits
+either a committed result or no effect. Repeating a consumed lease is a
+no-op. A missed cache lookup loads the same fixed script.
 
-The execution timer includes direct calls. Their lack of a separate
-connection checkout and `WATCH` is expected. [Redis tests](../twmq/src/requeue_tests.rs)
+[HookCommit](tla/HookCommit.tla) models validation failures at either
+end of a hook and transition pair, expiry, repairs and two submissions
+of the same completion. It checks that neither side commits alone and
+that one lease can commit only once. The model treats validation as a
+predicate. The [Redis regression](../twmq/src/lease_tests.rs) exercises
+bad source and destination key types, lease metadata and owner checks,
+followed by repair and two retries.
+
+Hook authors should use `queue_job` for admission. The raw hook API
+accepts single-key `HSET`, `HDEL`, `LPUSH`, `RPUSH`, `LTRIM`, `SREM`,
+`SADD`, `SET` and `DEL` with one field, member or value where applicable.
+`INCR`, `INCRBY` and `HINCRBY` require one counter operation per key and
+exact Lua integers. Only the fixed queue, admission and lock scripts
+are recognized. Unsupported commands are refused before writing.
+Keep application keys disjoint from queue internals and overlapping
+conditional operations. Only the queued Redis writes are fenced.
+
+[Redis tests](../twmq/src/requeue_tests.rs)
 cover order, fractional and whole-second delays, duplicate calls, expired
 and changed owners, diagnostic retention, a competing watched write and
 malformed keys. They compare Redis values before and after rejected direct
@@ -218,8 +233,8 @@ and cancellation hooks have separate checks.
 A producer's lease protects the commands in its completion pipeline.
 The [hook](../twmq/src/hooks.rs) now also respects **the destination's**
 deduplication policy. It uses the same [admission script](../twmq/src/enqueue.rs)
-as a direct or lane push. Inside `EXEC` it uses `EVAL` so script-cache eviction
-cannot cause a `NOSCRIPT` miss. A duplicate does nothing, even if the caller
+as a direct or lane push. The same admission code is embedded in the
+completion script. A duplicate does nothing, even if the caller
 supplies different data, a different lane or a new delay. The return value of
 the Rust push methods still echoes the submission. Use `get_job` to read
 the payload that won. This internal queue policy is distinct from the
@@ -261,10 +276,8 @@ prevents it.
 | `Poll` | [Single queue](../twmq/src/lib.rs) and [lane queue](../twmq/src/multilane.rs) reap leases, settle cancellations, promote due delays and borrow in one Lua turn. |
 | `Expire` | Redis TTL expiration removes the lease key and invalidates sessions watching it. No wall-clock duration is modeled. |
 | `Cancel` | [cancel_job](../twmq/src/lib.rs), [Multilane cancellation](../twmq/src/multilane.rs): immediate pending/delayed removal or an ID-keyed deferred cancellation. |
-| `Begin`, `Watch`, `Read` | [TransactionConnections](../twmq/src/transaction.rs): exclusive checkout, then `WATCH lease_key`, then `EXISTS`. Missing lease triggers `UNWATCH` and clean return. |
-| `ExecCommit`, `ExecAbort` | [commit_if_leased](../twmq/src/transaction.rs): `Some` commits the hook+queue pipeline; nil executes no commands and retries. Ack/fail/nack writes come from [completion](../twmq/src/lib.rs). |
-| `DirectRetry` | [commit_retry](../twmq/src/requeue.rs) checks and consumes the lease and routes the job in one script. |
-| `DropConnection` | The checked-out connection is dropped on error/cancelled future instead of returning abandoned `WATCH` state to the pool. |
+| `DirectCommit` | [Fenced completion](../twmq/src/transaction.rs) and [fast retry](../twmq/src/requeue.rs) check and consume the lease in a single script. |
+| `Begin`, `Watch`, `Read`, `ExecCommit`, `ExecAbort`, `DropConnection` | Earlier watched clients. Retained as additional interleavings and negative controls. |
 | `Prune` | [Single queue](../twmq/src/lib.rs) and [lane queue](../twmq/src/multilane.rs) trim one terminal list and remove records only if no live or retained reference remains. Final deletion clears deferred cancellation. |
 
 The model uses ghost admission numbers in `generation`, `cancelOwner`
@@ -411,6 +424,7 @@ lease, and call budgets. This does not suppress invariant checking.
 | `QueueLease_sticky.cfg`, `QueueLease_sweep.cfg` | Both must violate `ActiveRelease` if cancellation leaves a stale deduplication entry. |
 | `QueueLease_combined.cfg` | Pass with reuse, cancellation, pruning, guarded resets and concurrent callers. |
 | `QueueLease_permanent.cfg` | Pass; dedup persists until pruning, then ID reuse is permitted. |
+| `QueueLease_direct_success.cfg` | Witness a direct acknowledgement by the current queue protocol. |
 | `QueueLease_retry_race.cfg` | Witness a direct retry invalidating a competing watch. |
 | `QueueLease_retry_delay.cfg` | Witness delayed reentry through the direct path. |
 | `QueueLease_retry_expiry.cfg` | A direct retry ignores expiry and violates `FencedEffects`. |
@@ -450,13 +464,14 @@ a syntax error, timeout, or arbitrary nonzero exit is not an expected failure.
 
 ## Assumptions and reductions
 
-1. **Redis execution and data types.** Each Lua call and successful EXEC is
-   indivisible relative to other clients. All queued commands have valid key
-   types and complete successfully. Redis does **not** roll back earlier commands
-   on a Lua runtime error or an EXEC command error; that behavior is excluded
-   from the atomic successful-transition model. The actual error path returns
-   without replaying a partially executed pipeline. Its separate regression is
-   [completion_error_does_not_replay_partially_executed_commands](../twmq/src/lease_tests.rs#L412).
+1. **Redis execution and data types.** The model assumes a trusted primary
+   with the required permissions, memory and compatible data layouts.
+   Expected wrong types and malformed operations are rejected before the
+   write pass. An unexpected runtime error during writes, an ACL change or
+   a resource failure can still leave partial effects. Redis has no rollback
+   for such a script error. The implementation does not retry ambiguous
+   transport failures. A competing legacy client is modeled only for
+   well-formed commands.
 2. **Storage continuity.** No eviction, flushed keys, restore to older data,
    failed persistence, replication rollback, or out-of-band key edits.
    Expiry of the lease itself is included. Safety under Redis data loss is not
@@ -483,8 +498,7 @@ a syntax error, timeout, or arbitrary nonzero exit is not an expected failure.
    audit event. Arbitrary handler code, direct side effects inside hooks, outgoing
    HTTP/blockchain effects, lost replies, serializer behavior, and queue-error
    deserialization hooks are not verified. After a successful commit, repeating
-   the same completion is modeled and fenced. Rust's ten-conflict retry bound
-   affects termination, which is not claimed here.
+   the same completion is modeled and fenced. No termination claim follows.
 
 ## Implementation evidence
 

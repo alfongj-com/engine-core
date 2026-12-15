@@ -487,13 +487,15 @@
     },
     {
       "path": "executors/src/solana_executor/storage.rs",
-      "sha256": "7820d480aa9ad958f5a544ecaa01def5f3694c1caff365242859eb6bc22b15b8",
+      "sha256": "2aac6ea113a8fc7828fb60176980a81fc6a921460738128a0ad8a17a48849507",
       "models": [
         "Admission",
         "SolanaRecovery",
         "SolanaRetainedAttempt",
         "SolanaProcessingLease",
-        "SolanaAttemptCAS"
+        "SolanaAttemptCAS",
+        "QueueLease",
+        "HookCommit"
       ]
     },
     {
@@ -679,7 +681,7 @@
     },
     {
       "path": "server/src/queue/manager.rs",
-      "sha256": "1bf375a014f4a5cdfc309499625fed100d7bfd04f9bb270de498fd8744378b73",
+      "sha256": "cb2878acf7b8a4f7b06d7ace01e054bd663fe6fcae076fda630956a39e6258ea",
       "models": [
         "SolanaRecovery",
         "Admission",
@@ -687,7 +689,9 @@
         "WorkerSlots",
         "ServiceDrain",
         "StatusFanout",
-        "EoaDispatch"
+        "EoaDispatch",
+        "QueueLease",
+        "HookCommit"
       ]
     },
     {
@@ -746,7 +750,7 @@
     },
     {
       "path": "twmq/src/lease_tests.rs",
-      "sha256": "ab31ec0fa61541198c0c3c039de83697f84496efe955bd74a5589d51143ad7bb",
+      "sha256": "2ba6027b836fafc72f2d5871374e495a17d8f4ed8fe8bd1e4bac5ca24a5f19e2",
       "models": [
         "QueueLease",
         "EoaWake",
@@ -755,26 +759,28 @@
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "b9279f6691e8f7039c6dacdc3a9f2bc22b1f1782d859dc9f00c7437cbe05f64a",
+      "sha256": "57952941320ea2e704bb2e369a0e80ddd5382d6ebf5177f02c52f3f1ced8759b",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
         "EoaWake",
         "QueueDeadline",
         "WorkerGeneration",
-        "WorkerSlots"
+        "WorkerSlots",
+        "HookCommit"
       ]
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "00ecdbca02e0780a59ca687c433fc0689b832148a45621acccf266d702ba826e",
+      "sha256": "e9e3ee5a367e060178f1a88ce4300979827382217e78bad7726d2a7fc1488be2",
       "models": [
         "QueueLease",
         "SolanaProcessingLease",
         "LaneOrder",
         "WorkerSlots",
         "QueueDeadline",
-        "EoaWake"
+        "EoaWake",
+        "HookCommit"
       ]
     },
     {
@@ -797,9 +803,10 @@
     },
     {
       "path": "twmq/src/transaction.rs",
-      "sha256": "6fb597f53b065153084841f3931802ee197014f696755c6c0681c635554ef2de",
+      "sha256": "e3a5d7c86fda05d8a69454b735147b11f184b6d8dbc7a8d7bf0f047141440b4d",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "HookCommit"
       ]
     },
     {
@@ -1381,7 +1388,7 @@
     },
     {
       "path": "twmq/src/metrics.rs",
-      "sha256": "a4b9cc95d668219d4e01d04a8b2c7b7e0290562889730fb7024a39cdaef97405",
+      "sha256": "41d92373ac47add37a1fe257a9f61c4fa996da00c342bc2e6496bb6575f73600",
       "models": [
         "QueueLease"
       ]
@@ -1463,14 +1470,15 @@
     },
     {
       "path": "twmq/src/hooks.rs",
-      "sha256": "026d40cd0e3e5960100f11958cebbde75ce52cc50a89c3a1ebd1f1baa44489ca",
+      "sha256": "c6e6f882796da01b1194cbd06c936b906d3c27a681fdf38c4ca0af74dcd4065e",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "HookCommit"
       ]
     },
     {
       "path": "twmq/src/queue.rs",
-      "sha256": "f1e2611900105036abf674442027ed2d0d2d8d17ac31c9b66e9aacadfbdefd7c",
+      "sha256": "48e31d922a03904a418e2519bd9881a55a0ea882f489976dde6039f858b8d773",
       "models": [
         "QueueLease",
         "WorkerGeneration",
@@ -1570,11 +1578,12 @@
     },
     {
       "path": "twmq/src/requeue.rs",
-      "sha256": "0f09a10469a321cfaa14c525bbb164895e44b22f807c483d0e8f5dd60864d31d",
+      "sha256": "0235ce8adca845203f861cc888192009c3535c736ead9f4ff164ccf205c5f494",
       "models": [
         "QueueLease",
         "QueueDeadline",
-        "EoaWake"
+        "EoaWake",
+        "HookCommit"
       ]
     },
     {
@@ -1659,9 +1668,11 @@
     },
     {
       "path": "executors/src/external_bundler/deployment.rs",
-      "sha256": "706c62b3d316d86b37cf4d407e9a77f1a495f2cf819740fcc9549736bc981f6d",
+      "sha256": "50880cb2c31cf4b8b48acfee266a0987358ddf0991514ef3be6ca241f0939de9",
       "models": [
-        "UserOpSend"
+        "UserOpSend",
+        "QueueLease",
+        "HookCommit"
       ]
     },
     {
@@ -1777,7 +1788,7 @@
     },
     {
       "path": "twmq/tests/redis/prune.rs",
-      "sha256": "70b9b3cc8e038ca4f8371cb06581e030d125a62d907ad719dab791d83155e8f7",
+      "sha256": "012f80a29c4a6b3e364d90ac07029753c9e40d74dccf03a8b32e5f3af2bf73c9",
       "models": [
         "QueueLease"
       ]
@@ -1792,12 +1803,13 @@
     },
     {
       "path": "twmq/src/enqueue.rs",
-      "sha256": "cd8f2d68bfa23cc7ee9ec7453d16355ed488d9369d81cb48754147a3ff85cb84",
+      "sha256": "a9bf73231f13a3047ca4fe8ee08637c60451067eb470409e6a1101499c6be9b2",
       "models": [
         "QueueLease",
         "LaneOrder",
         "QueueDeadline",
-        "EoaWake"
+        "EoaWake",
+        "HookCommit"
       ]
     },
     {
@@ -1861,7 +1873,7 @@
     },
     {
       "path": "server/tests/pool_retries/mod.rs",
-      "sha256": "d00ab8159ac8d8999c2a418c9de02d08fb90ae81dec2a785110d1e016131219d",
+      "sha256": "862743a9973e0762bc638a0cee5ceb28dde75579f442eb1f4fae074a9f5284d7",
       "models": [
         "PoolRetry"
       ]
@@ -1903,10 +1915,18 @@
     },
     {
       "path": "twmq/src/cancellation.rs",
-      "sha256": "696964c2e7a9519af99e00c1e3d1da21ab755fb9b1a3ccaaa2b32e05acf3d053",
+      "sha256": "a39a646be84a528848f9dfb1d035edd45effc8eea8780a8a05f1701215aa97d6",
       "models": [
         "QueueLease",
         "WorkerSlots"
+      ]
+    },
+    {
+      "path": "twmq/src/transaction.lua",
+      "sha256": "5b686f690efc463dcb7437f4311e91a2c5a1df0b67f011142f551e04c0c91a25",
+      "models": [
+        "QueueLease",
+        "HookCommit"
       ]
     }
   ],

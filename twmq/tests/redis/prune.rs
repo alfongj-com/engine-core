@@ -55,7 +55,7 @@ impl DurableExecution for Handler {
         _: SuccessHookData<'_, u64>,
         tx: &mut TransactionContext<'_>,
     ) {
-        // Count committed outcomes inside the actual lease-watched transaction.
+        // Count committed outcomes inside the actual lease-fenced script.
         tx.pipeline()
             .cmd("HINCRBY")
             .arg(&self.outcomes)

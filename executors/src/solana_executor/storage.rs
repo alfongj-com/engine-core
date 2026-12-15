@@ -356,16 +356,7 @@ impl SolanaTransactionStorage {
     ) {
         pipeline
             .cmd("EVAL")
-            .arg(
-                r#"
-            if redis.call('HGET', KEYS[1], 'fingerprint') == ARGV[3]
-                and (ARGV[4] == '0' or redis.call('EXISTS', KEYS[2]) == 0) then
-                redis.call('HSET', KEYS[1], 'state', ARGV[1])
-                redis.call('EXPIRE', KEYS[1], ARGV[2])
-            end
-            return 1
-        "#,
-            )
+            .arg(twmq::hooks::FINISH_ADMISSION)
             .arg(2)
             .arg(self.admission_key(transaction_id))
             .arg(self.attempt_key(transaction_id))

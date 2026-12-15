@@ -37,8 +37,8 @@ pub use queue::IdempotencyMode;
 pub use redis;
 use tracing::Instrument;
 
-// Runs *inside* the lease-watched EXEC. Redis scripts do not roll back on
-// type errors. Fail before consuming the lease if any target is malformed.
+// This transition is validated together with all hook operations before
+// the first write. A drain may need to reschedule instead of finishing.
 const COMPLETE_DRAIN: &str = r#"
     local types = {'zset','string','hash','hash','set','list','list','hash'}
     for i, expected in ipairs(types) do
@@ -51,6 +51,7 @@ const COMPLETE_DRAIN: &str = r#"
     if redis.call('SISMEMBER', KEYS[5], id) ~= 1 or redis.call('HEXISTS', KEYS[3], id) ~= 1 then
         return redis.error_reply('missing active drain owner')
     end
+    if ARGV.check_only then return 1 end
     redis.call('DEL', KEYS[2])
     redis.call('HDEL', KEYS[3], id)
     redis.call('HDEL', KEYS[4], 'lease_token')
@@ -453,7 +454,6 @@ where
     pub redis: ConnectionManager,
     #[cfg(test)]
     pub(crate) poll_count: std::sync::atomic::AtomicUsize,
-    pub(crate) transaction_connections: transaction::TransactionConnections,
     pub(crate) keys: QueueKeys,
     pub(crate) generation: Option<generation::LeaseGeneration>,
     pub handler: Arc<H>,
@@ -477,7 +477,6 @@ impl<H: DurableExecution> Queue<H> {
             redis,
             #[cfg(test)]
             poll_count: std::sync::atomic::AtomicUsize::new(0),
-            transaction_connections: transaction::TransactionConnections::new(client),
             keys: QueueKeys::new(name),
             generation: None,
             name: name.to_string(),
@@ -1045,6 +1044,7 @@ impl<H: DurableExecution> Queue<H> {
                 self.handler
                     .on_success(job, success_hook_data, &mut tx_context)
                     .await;
+                tx_context.check()?;
                 self.add_success_operations(
                     job,
                     &lease_key,
@@ -1066,10 +1066,11 @@ impl<H: DurableExecution> Queue<H> {
                 self.handler
                     .on_nack(job, nack_hook_data, &mut tx_context)
                     .await;
+                tx_context.check()?;
                 let keys = self.keys();
                 return crate::requeue::Retry {
                     redis: &self.redis,
-                    transactions: &self.transaction_connections,
+                    dedup: &keys.dedupe_set,
                     lease: &lease_key,
                     meta: &meta_key,
                     errors: &self.job_errors_list_name(job.id()),
@@ -1095,15 +1096,21 @@ impl<H: DurableExecution> Queue<H> {
                 self.handler
                     .on_fail(job, fail_hook_data, &mut tx_context)
                     .await;
+                tx_context.check()?;
                 self.add_fail_operations(job, &lease_key, &meta_key, error, &mut hook_pipeline)?;
             }
         }
 
-        if self
-            .transaction_connections
-            .commit_if_leased(QueueType::Single, &lease_key, hook_pipeline)
-            .await?
-        {
+        let owner = crate::transaction::Lease {
+            key: &lease_key,
+            meta: &meta_key,
+            active: &self.keys().active_hash,
+            dedup: &self.keys().dedupe_set,
+            lane: None,
+            id: job.id(),
+            token: &job.lease_token,
+        };
+        if owner.commit(&self.redis, hook_pipeline).await? {
             if result.is_ok() {
                 self.post_success_completion().await?;
             } else {
@@ -1132,6 +1139,7 @@ impl<H: DurableExecution> Queue<H> {
         self.handler
             .on_queue_error(job, queue_error_hook_data, &mut tx_context)
             .await;
+        tx_context.check()?;
 
         // Add fail operations to pipeline
         let now = SystemTime::now()
@@ -1172,11 +1180,16 @@ impl<H: DurableExecution> Queue<H> {
             hook_pipeline.srem(&keys.dedupe_set, &job.id);
         }
 
-        if self
-            .transaction_connections
-            .commit_if_leased(QueueType::Single, &lease_key, hook_pipeline)
-            .await?
-        {
+        let owner = crate::transaction::Lease {
+            key: &lease_key,
+            meta: &meta_key,
+            active: &self.keys().active_hash,
+            dedup: &self.keys().dedupe_set,
+            lane: None,
+            id: &job.id,
+            token: lease_token,
+        };
+        if owner.commit(&self.redis, hook_pipeline).await? {
             self.post_fail_completion().await?;
         }
         Ok(())

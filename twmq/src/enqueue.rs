@@ -1,4 +1,4 @@
-//! Queue admission for ordinary pushes, lanes and lease-watched hooks.
+//! Queue admission for ordinary pushes, lanes and lease-fenced hooks.
 use std::{
     sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
@@ -16,7 +16,7 @@ use crate::{
 // Keep the duplicate check ahead of *all* writes, including cancellation
 // cleanup. A retry (NACK) remains the same admission and never runs this code.
 // Only the multilane variant supplies the lane index and ID.
-const PUSH: &str = r#"
+pub(crate) const PUSH: &str = r#"
     local cancel, delayed, pending, data, meta, dedup, lanes = unpack(KEYS)
     local id, payload, now, due, position, lane = unpack(ARGV)
     if redis.call('SISMEMBER', dedup, id) == 1 then return 0 end
@@ -32,6 +32,8 @@ const PUSH: &str = r#"
     if redis.call('HEXISTS', meta, 'lease_token') == 1 then
         return redis.error_reply('missing dedup entry for active job')
     end
+
+    if ARGV.check_only then return 1 end
 
     -- A terminal owner may have finished before the next cancel sweep.
     -- The replacement must not inherit its cancellation or timestamps.

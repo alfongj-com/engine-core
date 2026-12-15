@@ -413,28 +413,16 @@ async fn cancellation_after_nack_removes_delayed_work() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
-async fn completion_error_does_not_replay_partially_executed_commands() {
+async fn malformed_hook_never_writes_its_prefix() {
     let queue = queue().await;
-    let lease = format!("twmq:{}:test-lease", queue.name());
     let invalid = format!("twmq:{}:wrong-type", queue.name());
     let effects = format!("twmq:{}:effects", queue.name());
     let mut observer = queue.redis.clone();
-    let _: () = observer.set_ex(&lease, 1, 30).await.unwrap();
     let _: () = observer.set(&invalid, "string").await.unwrap();
     let mut pipeline = redis::pipe();
     pipeline.incr(&effects, 1).hset(&invalid, "field", "value");
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        queue.transaction_connections.commit_if_leased(
-            crate::metrics::QueueType::Single,
-            &lease,
-            pipeline,
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(result.is_err());
-    assert_eq!(observer.get::<_, u64>(&effects).await.unwrap(), 1);
+    assert!(transaction::notify(&observer, &pipeline).await.is_err());
+    assert!(!observer.exists::<_, bool>(&effects).await.unwrap());
     cleanup(&mut observer, &format!("twmq:{}", queue.name())).await;
 }
 
@@ -1366,5 +1354,214 @@ async fn delayed_hook_keeps_its_original_payload_and_deadline() {
     assert_delay_score(deadline, before, after, delay);
     assert_eq!(q.count(JobStatus::Pending).await.unwrap(), 0);
     assert!(q.pop_batch_jobs(1).await.unwrap().is_empty());
+    cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
+}
+
+struct GuardedProducer {
+    target: Arc<Queue<Handler>>,
+    drain: Option<String>,
+}
+impl DurableExecution for GuardedProducer {
+    type JobData = u64;
+    type Output = u64;
+    type ErrorData = TestError;
+    async fn process(&self, job: &BorrowedJob<u64>) -> JobResult<u64, TestError> {
+        Ok(*job.data())
+    }
+    fn drain_zset(&self, _: &u64) -> Option<String> {
+        self.drain.clone()
+    }
+    async fn on_success(
+        &self,
+        _: &BorrowedJob<u64>,
+        _: SuccessHookData<'_, u64>,
+        tx: &mut TransactionContext<'_>,
+    ) {
+        self.enqueue(tx);
+    }
+    async fn on_nack(
+        &self,
+        _: &BorrowedJob<u64>,
+        _: NackHookData<'_, TestError>,
+        tx: &mut TransactionContext<'_>,
+    ) {
+        self.enqueue(tx);
+    }
+}
+impl GuardedProducer {
+    fn enqueue(&self, tx: &mut TransactionContext<'_>) {
+        tx.pipeline().incr(&self.target.handler.counter, 1);
+        tx.queue_job(self.target.clone().job(42).with_id("hook"))
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn no_partial_commit_on_either_side_of_a_hooked_lease_transition() {
+    let mut partial = vec![];
+    for fault in [
+        "retry",
+        "drain",
+        "push",
+        "meta",
+        "owner",
+        "terminal",
+        "destination_owner",
+    ] {
+        let target = queue().await;
+        let name = format!("guarded:{}", nanoid::nanoid!());
+        let drain = format!("twmq:{name}:drain");
+        let source = Arc::new(
+            Queue::new(
+                &redis_url(),
+                &name,
+                Some(QueueOptions {
+                    idempotency_mode: IdempotencyMode::Active,
+                    ..Default::default()
+                }),
+                GuardedProducer {
+                    target: target.clone(),
+                    drain: (fault == "drain").then(|| drain.clone()),
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        source
+            .push(JobOptions::new(7).with_id("item"))
+            .await
+            .unwrap();
+        let job = source.pop_batch_jobs(1).await.unwrap().pop().unwrap();
+        let mut conn = target.redis.clone();
+        let lease = job.queue_lease().unwrap().lease_key();
+        let meta = source.job_meta_hash_name("item");
+        let target_meta = target.job_meta_hash_name("hook");
+        let broken = match fault {
+            "retry" => source.job_errors_list_name("item"),
+            "drain" => drain,
+            "push" => target.pending_list_name(),
+            "terminal" => source.success_list_name(),
+            "owner" => source.active_hash_name(),
+            "meta" => meta.clone(),
+            _ => target_meta.clone(),
+        };
+        let _: () = match fault {
+            "meta" | "destination_owner" => {
+                conn.hset(&broken, "lease_token", "other").await.unwrap()
+            }
+            "owner" => conn.hdel(&broken, "item").await.unwrap(),
+            _ => conn.set(&broken, "invalid-type").await.unwrap(),
+        };
+        let outcome = || {
+            if fault == "retry" {
+                Err(JobError::Nack {
+                    error: TestError,
+                    delay: None,
+                    position: RequeuePosition::Last,
+                })
+            } else {
+                Ok(7)
+            }
+        };
+        let result = source.complete_job(&job, outcome()).await;
+        if result.is_ok()
+            || !conn.exists::<_, bool>(lease).await.unwrap()
+            || conn
+                .exists::<_, bool>(&target.handler.counter)
+                .await
+                .unwrap()
+            || conn
+                .sismember::<_, _, bool>(target.dedupe_set_name(), "hook")
+                .await
+                .unwrap()
+        {
+            partial.push(fault);
+        } else {
+            let _: () = match fault {
+                "meta" => conn
+                    .hset(&broken, "lease_token", &job.lease_token)
+                    .await
+                    .unwrap(),
+                "owner" => conn.hset(&broken, "item", 1).await.unwrap(),
+                _ => conn.del(&broken).await.unwrap(),
+            };
+            for _ in 0..2 {
+                source.complete_job(&job, outcome()).await.unwrap();
+            }
+            assert!(!conn.exists::<_, bool>(lease).await.unwrap());
+            assert_eq!(
+                conn.get::<_, u64>(&target.handler.counter).await.unwrap(),
+                1
+            );
+            assert_eq!(target.count(JobStatus::Pending).await.unwrap(), 1);
+        }
+        cleanup(&mut conn, &format!("twmq:{}", target.name())).await;
+        cleanup(&mut conn, &format!("twmq:{name}")).await;
+    }
+    assert!(partial.is_empty(), "partial transitions in {partial:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn hook_preflight_rejects_invalid_commands_and_ignored_preparation_errors() {
+    let q = queue().await;
+    let mut conn = q.redis.clone();
+    let key = &q.handler.counter;
+    let other = format!("{key}:other");
+    for fault in [
+        "unsupported",
+        "shape",
+        "alias",
+        "counter",
+        "range",
+        "script",
+    ] {
+        let mut pipeline = redis::pipe();
+        pipeline.incr(key, 1);
+        match fault {
+            "unsupported" => {
+                pipeline.cmd("ECHO").arg("invalid");
+            }
+            "shape" => {
+                pipeline.cmd("HSET").arg(&other).arg("field");
+            }
+            "alias" => {
+                pipeline.lpush(&other, 1).hdel(&other, "a");
+            }
+            "counter" => {
+                let _: () = conn.set(&other, "NaN").await.unwrap();
+                pipeline.incr(&other, 1);
+            }
+            "range" => {
+                pipeline.ltrim(&other, 0, isize::MAX);
+            }
+            _ => {
+                pipeline.cmd("EVAL").arg("return 1").arg(0);
+            }
+        }
+        assert!(
+            transaction::notify(&conn, &pipeline).await.is_err(),
+            "{fault}"
+        );
+        assert!(!conn.exists::<_, bool>(key).await.unwrap());
+        let _: () = conn.del(&other).await.unwrap();
+    }
+    let mut overlap = redis::pipe();
+    let meta = q.job_meta_hash_name("overlap");
+    overlap.hset(&meta, "lease_token", "bad");
+    TransactionContext::borrowed(&mut overlap, q.name())
+        .queue_job(q.clone().job(8).with_id("overlap"))
+        .unwrap();
+    assert!(transaction::notify(&conn, &overlap).await.is_err());
+    assert!(!conn.exists::<_, bool>(&meta).await.unwrap());
+    let mut pipeline = redis::pipe();
+    let mut context = TransactionContext::borrowed(&mut pipeline, q.name());
+    let _ = context.queue_job(q.clone().job(7).with_delay(crate::job::DelayOptions {
+        delay: Duration::MAX,
+        position: RequeuePosition::First,
+    }));
+    context.queue_job(q.clone().job(8)).unwrap();
+    assert!(context.check().is_err());
     cleanup(&mut conn, &format!("twmq:{}", q.name())).await;
 }

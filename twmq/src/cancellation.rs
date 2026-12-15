@@ -64,8 +64,6 @@ pub(super) async fn notify<H: DurableExecution>(
             &mut context,
         )
         .await;
-    if !pipeline.is_empty() {
-        pipeline.query_async::<()>(&mut redis.clone()).await?;
-    }
-    Ok(())
+    context.check()?;
+    crate::transaction::notify(redis, &pipeline).await
 }

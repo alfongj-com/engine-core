@@ -53,7 +53,7 @@ and local chains.
 | Server restart | A new journal owner can reclaim an earlier execution lease. A stale pop cannot steal a newer lease. | [WorkerGeneration and 60 Redis decisions](queue.md#workergeneration) |
 | Lane order | Oldest-first service, bounded batches and the next turn, with 1,134 Redis replays | [LaneOrder](queue.md#laneorder) |
 | Worker lifecycle | A lost reply or handler panic preserves recovery. Graceful stop joins active handlers and waits for owned journal work. | [WorkerSlots and ServiceDrain](queue.md#shutdown-correspondence) |
-| Queue ownership | Stale leases cannot commit. [Queue retries](queue.md#queue-retries) invalidate competing watches. Aborted EXEC, exclusive sessions, ID reuse and cancellation are checked. | [Queue model and Redis regressions](queue.md) |
+| Queue ownership | Stale leases cannot commit. [Queue completions](queue.md#queue-retries) validate hooks and transition together. Checks cover ID reuse, cancellation and races with legacy sessions. | [Queue model and Redis regressions](queue.md) |
 | Delayed retries | Whole and fractional scores share a clock. [55,040 Redis decisions](queue.md#replay-the-delayed-queues) check cancellation and promotion. | [QueueDeadline and Rust rounding proofs](queue.md#queuedeadline) |
 | EVM request reads | Missing or inconsistent data leaves reservations in place. All 136 observed pairs run through real Redis. | [EoaHydration](eoa.md#eoahydration) |
 | Fee replacements and NOOPs | Durable grants before indexing, bounded history and exact replay after a crash | [Replacement](eoa.md#replacement) |

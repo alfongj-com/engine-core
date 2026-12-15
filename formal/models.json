@@ -3802,5 +3802,47 @@
     "config": "QueueLease_sweep.cfg",
     "expected": "invariant:ActiveRelease",
     "kind": "fault"
+  },
+  {
+    "module": "QueueLease",
+    "config": "QueueLease_direct_success.cfg",
+    "expected": "invariant:NoDirectSuccess",
+    "kind": "witness"
+  },
+  {
+    "module": "HookCommit",
+    "config": "HookCommit.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "HookCommit",
+    "config": "HookCommit_prefix.cfg",
+    "expected": "invariant:AllOrNone",
+    "kind": "fault"
+  },
+  {
+    "module": "HookCommit",
+    "config": "HookCommit_trailing.cfg",
+    "expected": "invariant:AllOrNone",
+    "kind": "fault"
+  },
+  {
+    "module": "HookCommit",
+    "config": "HookCommit_stale.cfg",
+    "expected": "invariant:OnlyOwner",
+    "kind": "fault"
+  },
+  {
+    "module": "HookCommit",
+    "config": "HookCommit_twice.cfg",
+    "expected": "invariant:Unique",
+    "kind": "fault"
+  },
+  {
+    "module": "HookCommit",
+    "config": "HookCommit_recover.cfg",
+    "expected": "invariant:NeverRetried",
+    "kind": "witness"
   }
 ]

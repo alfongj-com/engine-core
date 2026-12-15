@@ -63,18 +63,23 @@ impl QueueManager {
             .map_err(|error| EngineError::ValidationError {
                 message: error.to_string(),
             })?;
-        // Create transaction registry
+        // Share multiplexed sockets across related nonblocking commands.
+        // Isolate the high-volume EOA and Solana paths from each other
+        // and from webhooks. Queue commits have no connection-local state.
+        let (control, eoa, solana) = tokio::try_join!(
+            redis_client.get_connection_manager(),
+            redis_client.get_connection_manager(),
+            redis_client.get_connection_manager(),
+        )?;
         let transaction_registry = Arc::new(TransactionRegistry::new(
-            redis_client.get_connection_manager().await?,
+            control.clone(),
             queue_config.execution_namespace.clone(),
         ));
 
         // Create deployment cache and lock
-        let deployment_cache = RedisDeploymentCache::new(redis_client.clone())
-            .await?
+        let deployment_cache = RedisDeploymentCache::from_manager(control.clone())
             .with_namespace(queue_config.execution_namespace.clone());
-        let deployment_lock = RedisDeploymentLock::new(redis_client.clone())
-            .await?
+        let deployment_lock = RedisDeploymentLock::from_manager(control.clone())
             .with_namespace(queue_config.execution_namespace.clone());
 
         // Create webhook queue
@@ -120,7 +125,7 @@ impl QueueManager {
             .name(webhook_queue_name)
             .options(queue_config.worker_options(queue_config.webhook_workers))
             .handler(webhook_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -137,7 +142,7 @@ impl QueueManager {
             .name(userop_confirm_queue_name)
             .options(queue_config.worker_options(queue_config.userop_confirm_workers))
             .handler(confirm_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -153,7 +158,7 @@ impl QueueManager {
             .name(eip7702_confirm_queue_name)
             .options(queue_config.worker_options(queue_config.userop_confirm_workers))
             .handler(eip7702_confirm_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -177,7 +182,7 @@ impl QueueManager {
             .name(external_bundler_send_queue_name)
             .options(queue_config.worker_options(queue_config.external_bundler_send_workers))
             .handler(send_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -206,7 +211,7 @@ impl QueueManager {
             .name(eip7702_send_queue_name)
             .options(queue_config.worker_options(queue_config.external_bundler_send_workers))
             .handler(eip7702_send_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -223,12 +228,12 @@ impl QueueManager {
         );
 
         let eoa_executor_handler = EoaExecutorJobHandler {
-            redis_client: redis_client.clone(),
+            redis_client,
             chain_service: chain_service.clone(),
             eoa_signer: eoa_signer.clone(),
             webhook_queue: webhook_queue.clone(),
             namespace: queue_config.execution_namespace.clone(),
-            redis: redis_client.get_connection_manager().await?,
+            redis: eoa.clone(),
             authorization_cache,
             max_inflight: queue_config.eoa_max_inflight,
             broadcast_concurrency: queue_config.eoa_broadcast_concurrency,
@@ -246,7 +251,7 @@ impl QueueManager {
                 ..queue_config.worker_options(queue_config.eoa_executor_workers)
             })
             .handler(eoa_executor_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(eoa)
             .build()
             .await?
             .arc();
@@ -266,11 +271,11 @@ impl QueueManager {
                 .status_batching_enabled
                 .then_some(solana_config.status_batch_window),
         ));
-        let solana_storage = SolanaTransactionStorage::new(
-            redis_client.get_connection_manager().await?,
-            queue_config.execution_namespace.clone(),
-        )
-        .with_completed_transaction_ttl_seconds(queue_config.completed_transaction_ttl_seconds);
+        let solana_storage =
+            SolanaTransactionStorage::new(solana.clone(), queue_config.execution_namespace.clone())
+                .with_completed_transaction_ttl_seconds(
+                    queue_config.completed_transaction_ttl_seconds,
+                );
         let solana_executor_handler = SolanaExecutorJobHandler {
             confirmation_poll_interval: std::time::Duration::from_secs(
                 queue_config.solana_confirmation_poll_interval_seconds,
@@ -286,7 +291,7 @@ impl QueueManager {
             .name(solana_executor_queue_name)
             .options(queue_config.worker_options(queue_config.solana_executor_workers))
             .handler(solana_executor_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(solana)
             .build()
             .await?
             .arc();

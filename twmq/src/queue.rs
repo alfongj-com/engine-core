@@ -99,7 +99,7 @@ pub struct HasHandler;
 enum RedisSource {
     Url(String),
     Client(Client),
-    ConnectionManager(ConnectionManager, Client),
+    ConnectionManager(ConnectionManager),
 }
 
 // Builder with typestate pattern
@@ -157,15 +157,19 @@ impl<H: DurableExecution, N, Hn> QueueBuilder<H, NoRedis, N, Hn> {
         }
     }
 
-    /// Set an existing manager and its source client (same server, database and auth).
-    /// The client creates isolated connections for lease-protected transactions.
+    /// Use an existing multiplexed manager. The source client parameter is
+    /// retained for compatibility. A completion needs no private sockets.
     pub fn redis_connection_manager(
         self,
         manager: ConnectionManager,
-        source_client: Client,
+        _source_client: Client,
     ) -> QueueBuilder<H, HasRedis, N, Hn> {
+        self.redis_manager(manager)
+    }
+
+    pub fn redis_manager(self, manager: ConnectionManager) -> QueueBuilder<H, HasRedis, N, Hn> {
         QueueBuilder {
-            redis_source: Some(RedisSource::ConnectionManager(manager, source_client)),
+            redis_source: Some(RedisSource::ConnectionManager(manager)),
             name: self.name,
             options: self.options,
             handler: self.handler,
@@ -225,13 +229,10 @@ impl<H: DurableExecution> QueueBuilder<H, HasRedis, HasName, HasHandler> {
         let name = self.name.unwrap();
         let handler = self.handler.unwrap();
 
-        let (redis, client) = match redis_source {
-            RedisSource::Url(url) => {
-                let client = Client::open(url)?;
-                (client.get_connection_manager().await?, client)
-            }
-            RedisSource::Client(client) => (client.get_connection_manager().await?, client),
-            RedisSource::ConnectionManager(manager, client) => (manager, client),
+        let redis = match redis_source {
+            RedisSource::Url(url) => Client::open(url)?.get_connection_manager().await?,
+            RedisSource::Client(client) => client.get_connection_manager().await?,
+            RedisSource::ConnectionManager(manager) => manager,
         };
 
         let keys = crate::QueueKeys::new(&name);
@@ -239,7 +240,6 @@ impl<H: DurableExecution> QueueBuilder<H, HasRedis, HasName, HasHandler> {
             redis,
             #[cfg(test)]
             poll_count: std::sync::atomic::AtomicUsize::new(0),
-            transaction_connections: crate::transaction::TransactionConnections::new(client),
             keys,
             generation: None,
             name,

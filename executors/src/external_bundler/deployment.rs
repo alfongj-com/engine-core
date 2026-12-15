@@ -38,10 +38,14 @@ struct LockData {
 
 impl RedisDeploymentCache {
     pub async fn new(client: twmq::redis::Client) -> Result<Self, TwmqError> {
-        Ok(Self {
-            connection_manager: ConnectionManager::new(client).await?,
+        Ok(Self::from_manager(ConnectionManager::new(client).await?))
+    }
+
+    pub fn from_manager(connection_manager: ConnectionManager) -> Self {
+        Self {
+            connection_manager,
             namespace: None,
-        })
+        }
     }
 
     pub fn with_namespace(mut self, namespace: Option<String>) -> Self {
@@ -78,10 +82,14 @@ impl DeploymentCache for RedisDeploymentCache {
 
 impl RedisDeploymentLock {
     pub async fn new(client: twmq::redis::Client) -> Result<Self, TwmqError> {
-        Ok(Self {
-            connection_manager: ConnectionManager::new(client).await?,
+        Ok(Self::from_manager(ConnectionManager::new(client).await?))
+    }
+
+    pub fn from_manager(connection_manager: ConnectionManager) -> Self {
+        Self {
+            connection_manager,
             namespace: None,
-        })
+        }
     }
 
     pub fn with_namespace(mut self, namespace: Option<String>) -> Self {
@@ -156,7 +164,7 @@ impl RedisDeploymentLock {
         };
         pipeline
             .cmd("EVAL")
-            .arg(RELEASE_OWNED_LOCK)
+            .arg(twmq::hooks::RELEASE_OWNED_LOCK)
             .arg(2)
             .arg(self.lock_key(chain_id, account_address))
             .arg(self.cache_key(chain_id, account_address))
@@ -287,16 +295,6 @@ fn deployment_key(
         None => format!("{prefix}:{chain_id}:{address}"),
     }
 }
-
-const RELEASE_OWNED_LOCK: &str = r#"
-local value = redis.call('GET', KEYS[1])
-if not value then return 0 end
-local ok, data = pcall(cjson.decode, value)
-if not ok or type(data) ~= 'table' or data.lock_id ~= ARGV[1] then return 0 end
-redis.call('DEL', KEYS[1])
-if ARGV[2] ~= '' then redis.call('SETEX', KEYS[2], 3600, ARGV[2]) end
-return 1
-"#;
 
 #[cfg(test)]
 #[path = "deployment_tests.rs"]

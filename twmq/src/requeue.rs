@@ -1,9 +1,9 @@
 //! Lease-checked retries use the same operation for a single queue and
-//! each lane. Hook writes join it in the watched transaction. Without
-//! hook writes, only one Redis script is needed.
+//! each lane. Hooked retries validate and apply their effects in one
+//! script. The no-hook fast path sends only the retry arguments.
 use super::*;
 
-const REQUEUE: &str = r#"
+pub(crate) const REQUEUE: &str = r#"
     if not redis.call('GET', KEYS[1]) then return 0 end
     local id = ARGV[1]
     if redis.call('HGET', KEYS[3], 'lease_token') ~= ARGV[2]
@@ -32,6 +32,7 @@ const REQUEUE: &str = r#"
         if not delayed then return redis.error_reply('wake requires a delay') end
         if redis.call('ZCARD', KEYS[6]) > 0 then due = '0' else wake = true end
     end
+    if ARGV.check_only then return 1 end
     redis.call('DEL', KEYS[1])
     redis.call('HDEL', KEYS[2], id)
     redis.call('HDEL', KEYS[3], 'lease_token', 'wake_on_arrival')
@@ -52,7 +53,7 @@ static SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(REQ
 
 pub(super) struct Retry<'a> {
     pub redis: &'a ConnectionManager,
-    pub transactions: &'a transaction::TransactionConnections,
+    pub dedup: &'a str,
     pub lease: &'a str,
     pub meta: &'a str,
     pub active: &'a str,
@@ -129,17 +130,25 @@ impl Retry<'_> {
             )
             .await?;
         } else {
-            // EVAL works even after a script-cache flush. A missing EVALSHA
-            // inside EXEC would let hook writes commit without the retry.
+            // The transaction adapter recognizes only the fixed retry
+            // body and calls it directly in its validation and write passes.
             hooks
                 .cmd("EVAL")
                 .arg(REQUEUE)
                 .arg(targets.len())
                 .arg(targets)
                 .arg(args);
-            self.transactions
-                .commit_if_leased(kind, self.lease, hooks)
-                .await?;
+            transaction::Lease {
+                key: self.lease,
+                meta: self.meta,
+                token: &job.lease_token,
+                active: self.active,
+                id: job.id(),
+                lane: self.lane,
+                dedup: self.dedup,
+            }
+            .commit(self.redis, hooks)
+            .await?;
         }
         Ok(())
     }

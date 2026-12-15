@@ -326,6 +326,32 @@ async fn projected_retries() {
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
+    // Inspect physical IDs on the disposable fixture. Concurrent workers
+    // share handles without sharing any WATCH or MULTI state.
+    let queues = &state.queue_manager;
+    let mut sockets = Vec::new();
+    for manager in [
+        &queues.webhook_queue.redis,
+        &queues.eip7702_send_queue.redis,
+        &queues.eip7702_confirm_queue.redis,
+        &queues.external_bundler_send_queue.redis,
+        &queues.userop_confirm_queue.redis,
+        &queues.eoa_executor_queue.redis,
+        &queues.eoa_executor_queue.handler.redis,
+        &queues.solana_executor_queue.redis,
+    ] {
+        let socket: i64 = twmq::redis::cmd("CLIENT")
+            .arg("ID")
+            .query_async(&mut manager.clone())
+            .await
+            .unwrap();
+        sockets.push(socket);
+    }
+    assert_eq!(sockets[..5], [sockets[0]; 5]);
+    assert_eq!(sockets[5], sockets[6]);
+    sockets.sort_unstable();
+    sockets.dedup();
+    assert_eq!(sockets.len(), 3);
     let cases: Vec<Case> = serde_json::from_str(ROWS).unwrap();
     let old = SignerPools::read(&dir.join("old")).unwrap();
     let mut intents = BTreeMap::new();
