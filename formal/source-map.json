@@ -19,20 +19,22 @@
     },
     {
       "path": "core/src/finality.rs",
-      "sha256": "264a2a29d399c79f89b5df20d71311832ccd6de553ac53dfed8cc72e9ab84490",
+      "sha256": "6b6b7a4fbb073e5d2812d467ed8c43faf9201ec0a59f99edd066682afb50eace",
       "models": [
         "Finality",
         "DepthCheckpoint",
         "CheckpointRace",
-        "DepthPoll"
+        "DepthPoll",
+        "ReceiptPage"
       ]
     },
     {
       "path": "core/src/finality_tests.rs",
-      "sha256": "32963ae19ae04e72057363e1b41173646a89ae3a29042ef7b1fca3807a3a2a69",
+      "sha256": "64ce1d239005551f0640ecf4da5e45181930bf80099120be3763ae832c1d7ff5",
       "models": [
         "Finality",
-        "DepthCheckpoint"
+        "DepthCheckpoint",
+        "ReceiptPage"
       ]
     },
     {
@@ -230,7 +232,7 @@
     },
     {
       "path": "executors/src/eoa/worker/confirm.rs",
-      "sha256": "d1e5096f9368e2a588c24df2aaf25c67b9974141f9ac4d603b4d21b68226c4ff",
+      "sha256": "b72a6b098d511d73879e12e2c330716b061bb30304abf8f27bd19f6fcba57b32",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -240,7 +242,8 @@
         "DepthPoll",
         "EoaDispatch",
         "EoaPoll",
-        "Replacement"
+        "Replacement",
+        "ReceiptPage"
       ]
     },
     {
@@ -400,19 +403,20 @@
     },
     {
       "path": "executors/src/finality.rs",
-      "sha256": "0053f11388a09fab463ba2caba2bb2c01dfa7058fd7cce527bb223c98c681c3b",
+      "sha256": "b4831c2c00b440643f5511c62847aa7721ad7582b9e08e5b316214d4b70f060e",
       "models": [
         "DisasterRecovery",
         "Finality",
         "DepthCheckpoint",
         "CheckpointRace",
         "DepthPoll",
-        "ReceiptProbe"
+        "ReceiptProbe",
+        "ReceiptPage"
       ]
     },
     {
       "path": "executors/src/finality_tests.rs",
-      "sha256": "c4a9088163c4d20a17346bef06ce57793baf471e5a871378a379ba84eb87680b",
+      "sha256": "cdc29ff6f5877b6ebba8d000cce51a07894cd6564e95e3a6b111c5d7077f36d0",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -422,7 +426,8 @@
         "UserOpSend",
         "UserOpReceipt",
         "EoaPoll",
-        "EoaDispatch"
+        "EoaDispatch",
+        "ReceiptPage"
       ]
     },
     {

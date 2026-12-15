@@ -2700,6 +2700,7 @@ dependencies = [
  "engine-aa-types",
  "engine-solana-core",
  "fs2",
+ "futures",
  "libc",
  "moka",
  "percent-encoding",

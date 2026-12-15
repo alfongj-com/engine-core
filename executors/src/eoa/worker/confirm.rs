@@ -31,7 +31,6 @@ use crate::{
 use super::dispatch::{self, MAX_RECEIPTS_PER_POLL};
 
 const RECEIPT_RPC_CONCURRENCY: usize = 32;
-const FINALITY_RPC_CONCURRENCY: usize = 8;
 
 const NONCE_STALL_LIMIT_MS: u64 = 60_000; // 1 minute in milliseconds - after this time, attempt gas bump
 
@@ -352,7 +351,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
         self.store.update_health_data(&health).await?;
         // Check prior settled history even if this wallet currently has no
         // receipt candidates (for example latest nonce fell after a deep reorg).
-        crate::finality::check_continuity(&self.chain)
+        let previous = crate::finality::check_continuity(&self.chain)
             .await
             .map_err(crate::recovery::eoa_error)?;
         let candidate_count = measure_eoa(
@@ -388,52 +387,33 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
         // Process confirmed transactions
         let mut successes = Vec::new();
-        // Block evidence is shared only within this cycle. Distinct blocks are
-        // checked concurrently with a separate bound; no stale/global cache can
-        // suppress continuity checks or cross endpoint/policy boundaries.
-        let mut blocks = std::collections::HashMap::new();
-        for tx in &confirmed_txs {
-            use alloy::consensus::TxReceipt;
-            if tx
-                .receipt
-                .inner
-                .status_or_post_state()
-                .as_eip658()
-                .is_some()
-            {
-                blocks
-                    .entry((tx.receipt.block_number, tx.receipt.block_hash))
-                    .or_insert_with(|| tx.receipt.clone());
-            }
+        // Share only within this endpoint, policy and poll. Receipt lookup
+        // already matched each durable transaction hash. Validate execution
+        // status per receipt before grouping by exact block identity.
+        let mut positions = std::collections::HashMap::new();
+        let mut blocks = Vec::new();
+        let mut checked = Vec::with_capacity(confirmed_txs.len());
+        for tx in confirmed_txs {
+            let Ok(Some(block)) = engine_core::finality::ReceiptBlock::from_receipt(
+                tx.receipt.transaction_hash,
+                &tx.receipt,
+            ) else {
+                continue;
+            };
+            let position = *positions.entry(block).or_insert_with(|| {
+                blocks.push(block);
+                blocks.len() - 1
+            });
+            checked.push((tx, position));
         }
-        let block_assessments: std::collections::HashMap<_, _> =
-            futures::stream::iter(blocks.into_iter().map(|(key, receipt)| async move {
-                (
-                    key,
-                    crate::finality::assess(&self.chain, receipt.transaction_hash, &receipt).await,
-                )
-            }))
-            .buffer_unordered(FINALITY_RPC_CONCURRENCY)
-            .collect()
-            .await;
+        let block_assessments = crate::finality::assess_page(&self.chain, previous, &blocks)
+            .await
+            .map_err(crate::recovery::eoa_error)?;
         // Queue a bounded number of terminal decisions together. Keep the
         // transaction, its receipt and its policy witness in the same future.
-        let candidates = confirmed_txs.into_iter().filter_map(|tx| {
-            use alloy::consensus::TxReceipt;
-            if tx
-                .receipt
-                .inner
-                .status_or_post_state()
-                .as_eip658()
-                .is_none()
-            {
-                return None;
-            }
+        let candidates = checked.into_iter().filter_map(|(tx, position)| {
             let expected_hash = tx.receipt.transaction_hash;
-            let key = (tx.receipt.block_number, tx.receipt.block_hash);
-            let Some(assessment) = block_assessments.get(&key) else {
-                return None;
-            };
+            let assessment = block_assessments.get(position)?;
             let finality = match assessment {
                 Ok(FinalityAssessment::Finalized(evidence)) => evidence.clone(),
                 Ok(_) => return None, // Inclusion/orphaning never authorizes cleanup or a new nonce.

@@ -37,6 +37,7 @@ solana-rpc-client-api = { workspace = true }
 engine-solana-core = { version = "0.1.0", path = "../solana-core" }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 fs2 = "0.4.3"
+futures = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 prometheus = { workspace = true }

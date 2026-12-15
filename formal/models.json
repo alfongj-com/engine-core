@@ -3898,5 +3898,41 @@
     "config": "PendingRemoval_retry.cfg",
     "expected": "invariant:NoCommitAfterArrival",
     "kind": "witness"
+  },
+  {
+    "module": "ReceiptPage",
+    "config": "ReceiptPage.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "ReceiptPage",
+    "config": "ReceiptPage_stale.cfg",
+    "expected": "invariant:FreshEvidence",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptPage",
+    "config": "ReceiptPage_blind.cfg",
+    "expected": "invariant:Monotone",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptPage",
+    "config": "ReceiptPage_split.cfg",
+    "expected": "invariant:OneBoundary",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptPage",
+    "config": "ReceiptPage_skip.cfg",
+    "expected": "invariant:StableProgress",
+    "kind": "fault"
+  },
+  {
+    "module": "ReceiptPage",
+    "config": "ReceiptPage_retry.cfg",
+    "expected": "invariant:NoRetryWitness",
+    "kind": "witness"
   }
 ]

@@ -149,152 +149,228 @@ fn inconsistent(message: &'static str) -> EngineError {
     }
 }
 
-/// Validate a receipt against canonical block identity and a covering policy
-/// checkpoint. Both success and reverted receipts pass the same finality gate.
-/// Null blocks are unknown, not evidence authorizing resubmission/new identity.
-pub async fn assess_receipt_finality<R: TxReceipt>(
-    chain: &impl Chain,
-    expected_hash: B256,
-    receipt: &TransactionReceipt<R>,
-) -> Result<FinalityAssessment, EngineError> {
-    let policy = chain.finality_policy();
-    policy.validate(chain.chain_id())?;
-    if receipt.transaction_hash != expected_hash {
-        return Err(inconsistent(
-            "Receipt transaction hash does not match stored attempt",
-        ));
-    }
-    // Pre-EIP-658 post-state roots must not be coerced to successful execution.
-    if receipt.inner.status_or_post_state().as_eip658().is_none() {
-        return Err(inconsistent("Receipt does not contain an execution status"));
-    }
-    let (Some(block_number), Some(block_hash)) = (receipt.block_number, receipt.block_hash) else {
-        return Ok(FinalityAssessment::Pending { canonical: false });
-    };
-    let provider = chain.provider();
-    let Some(block) = provider
-        .get_block_by_number(BlockNumberOrTag::Number(block_number))
-        .await
-        .map_err(|error| error.to_engine_error(chain))?
-    else {
-        return Ok(FinalityAssessment::Pending { canonical: false });
-    };
-    if block.header.number != block_number {
-        return Err(inconsistent(
-            "RPC returned the wrong canonical block number",
-        ));
-    }
-    if block.header.hash != block_hash {
-        return Ok(FinalityAssessment::Orphaned);
-    }
+/// The identity shared by receipts in one block. Validate every receipt's
+/// hash and status separately before sharing any block-level evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReceiptBlock {
+    number: u64,
+    hash: B256,
+}
 
-    let tag = match policy {
-        FinalityPolicy::Finalized => BlockNumberOrTag::Finalized,
-        FinalityPolicy::Depth { .. } => BlockNumberOrTag::Latest,
-    };
-    let Some(observed_head) = provider
+impl ReceiptBlock {
+    pub fn from_receipt<R: TxReceipt>(
+        expected_hash: B256,
+        receipt: &TransactionReceipt<R>,
+    ) -> Result<Option<Self>, EngineError> {
+        if receipt.transaction_hash != expected_hash {
+            return Err(inconsistent(
+                "Receipt transaction hash does not match stored attempt",
+            ));
+        }
+        if receipt.inner.status_or_post_state().as_eip658().is_none() {
+            return Err(inconsistent("Receipt does not contain an execution status"));
+        }
+        Ok(receipt
+            .block_number
+            .zip(receipt.block_hash)
+            .map(|(number, hash)| Self { number, hash }))
+    }
+}
+
+type Assessment = Result<FinalityAssessment, EngineError>;
+const FINALITY_RPC_CONCURRENCY: usize = 8;
+
+struct Observation {
+    block: ReceiptBlock,
+    // Only an unresolved entry proceeds to the next phase.
+    outcome: Option<Assessment>,
+}
+
+async fn read_block(
+    chain: &impl Chain,
+    tag: BlockNumberOrTag,
+) -> Result<Option<ReceiptBlock>, EngineError> {
+    let Some(block) = chain
+        .provider()
         .get_block_by_number(tag)
         .await
         .map_err(|error| error.to_engine_error(chain))?
     else {
-        return Ok(FinalityAssessment::Pending { canonical: true });
+        return Ok(None);
     };
-    let depth = match policy {
-        FinalityPolicy::Finalized => 0,
-        FinalityPolicy::Depth { confirmations } => confirmations,
-    };
-    let boundary = match decision::coverage(block_number, observed_head.header.number, depth) {
-        decision::Coverage::Overflow => {
-            return Err(inconsistent(
-                "Finality depth exceeds representable block height",
-            ));
-        }
-        decision::Coverage::Pending => {
-            return Ok(FinalityAssessment::Pending { canonical: true });
-        }
-        decision::Coverage::Qualified(height) => height,
-    };
-    // Only the qualified boundary may be persisted. Keep the tip for
-    // the independent recheck below, without copying the entire block.
-    let checkpoint_hash = if depth == 0 {
-        observed_head.header.hash
-    } else {
-        let Some(block) = provider
-            .get_block_by_number(BlockNumberOrTag::Number(boundary))
-            .await
-            .map_err(|error| error.to_engine_error(chain))?
-        else {
-            return Ok(FinalityAssessment::Pending { canonical: true });
-        };
-        if block.header.number != boundary {
-            return Err(inconsistent(
-                "RPC returned the wrong depth boundary block number",
-            ));
-        }
-        block.header.hash
-    };
-
-    // The receipt can be orphaned between the first read and the head read.
-    let Some(rechecked_block) = provider
-        .get_block_by_number(BlockNumberOrTag::Number(block_number))
-        .await
-        .map_err(|error| error.to_engine_error(chain))?
-    else {
-        return Ok(FinalityAssessment::Pending { canonical: false });
-    };
-    if rechecked_block.header.number != block_number {
+    if matches!(tag, BlockNumberOrTag::Number(n) if block.header.number != n) {
         return Err(inconsistent(
             "RPC returned the wrong canonical block number",
         ));
     }
-    if rechecked_block.header.hash != block_hash {
-        return Ok(FinalityAssessment::Orphaned);
+    Ok(Some(ReceiptBlock {
+        number: block.header.number,
+        hash: block.header.hash,
+    }))
+}
+
+async fn compare_canonical(chain: &impl Chain, observations: &mut [Observation]) {
+    use futures::{StreamExt, stream};
+    stream::iter(observations)
+        .for_each_concurrent(FINALITY_RPC_CONCURRENCY, |entry| async move {
+            if entry.outcome.is_some() {
+                return;
+            }
+            entry.outcome =
+                match read_block(chain, BlockNumberOrTag::Number(entry.block.number)).await {
+                    Ok(Some(actual)) if actual == entry.block => None,
+                    Ok(Some(_)) => Some(Ok(FinalityAssessment::Orphaned)),
+                    Ok(None) => Some(Ok(FinalityAssessment::Pending { canonical: false })),
+                    Err(error) => Some(Err(error)),
+                };
+        })
+        .await;
+}
+
+// Independent reads from a load-balanced endpoint must never settle
+// different hashes at a single height, including the qualified boundary.
+fn consistent_blocks(boundary: ReceiptBlock, observations: &[Observation]) -> bool {
+    let mut seen = std::collections::HashMap::new();
+    for entry in observations.iter().filter(|r| r.outcome.is_none()) {
+        let block = entry.block;
+        if (block.number == boundary.number && block != boundary)
+            || (observations.len() > 1
+                && seen
+                    .insert(block.number, block.hash)
+                    .is_some_and(|previous| previous != block.hash))
+        {
+            return false;
+        }
     }
-    // Re-read the selected checkpoint by number rather than accepting height
-    // alone. A mixed-backend/fork response must not silently complete the job.
-    let Some(rechecked) = provider
-        .get_block_by_number(BlockNumberOrTag::Number(boundary))
-        .await
-        .map_err(|error| error.to_engine_error(chain))?
-    else {
-        return Ok(FinalityAssessment::Pending { canonical: true });
+    true
+}
+
+/// Bracket one policy head with both canonical reads for *every* qualified
+/// receipt block. The head and depth boundary are never cached across pages.
+/// A missing or orphaned block does not suppress another block's proof.
+async fn page_boundary(
+    chain: &impl Chain,
+    policy: FinalityPolicy,
+    observations: &mut [Observation],
+) -> Result<Option<ReceiptBlock>, EngineError> {
+    compare_canonical(chain, observations).await;
+    if observations.iter().all(|r| r.outcome.is_some()) {
+        return Ok(None);
+    }
+    let (tag, depth) = match policy {
+        FinalityPolicy::Finalized => (BlockNumberOrTag::Finalized, 0),
+        FinalityPolicy::Depth { confirmations } => (BlockNumberOrTag::Latest, confirmations),
     };
-    if rechecked.header.number != boundary
-        || rechecked.header.hash != checkpoint_hash
-        || (boundary == block_number && checkpoint_hash != block_hash)
-    {
+    let Some(head) = read_block(chain, tag).await? else {
+        return Ok(None);
+    };
+    let mut qualified = None;
+    for entry in observations.iter_mut().filter(|r| r.outcome.is_none()) {
+        match decision::coverage(entry.block.number, head.number, depth) {
+            decision::Coverage::Overflow => {
+                entry.outcome = Some(Err(inconsistent(
+                    "Finality depth exceeds representable block height",
+                )));
+            }
+            decision::Coverage::Pending => {
+                entry.outcome = Some(Ok(FinalityAssessment::Pending { canonical: true }));
+            }
+            decision::Coverage::Qualified(height) => qualified = Some(height),
+        }
+    }
+    let Some(height) = qualified else {
+        return Ok(None);
+    };
+    let boundary = if depth == 0 {
+        head
+    } else {
+        let Some(block) = read_block(chain, BlockNumberOrTag::Number(height)).await? else {
+            return Ok(None);
+        };
+        block
+    };
+
+    compare_canonical(chain, observations).await;
+    if observations.iter().all(|r| r.outcome.is_some()) {
+        return Ok(None);
+    }
+    // Keep the original order even when the boundary equals a receipt block.
+    // A changing head is transient. Only qualified history can become durable.
+    let Some(rechecked) = read_block(chain, BlockNumberOrTag::Number(boundary.number)).await?
+    else {
+        return Ok(None);
+    };
+    if rechecked != boundary {
         return Err(inconsistent(
             "Finality checkpoint changed during receipt reconciliation",
         ));
     }
-
-    // Preserve the original within-assessment head consistency check. A tip
-    // replacement causes a transient error, not a durable continuity conflict:
-    // only the depth-qualified boundary is returned for journal persistence.
-    if observed_head.header.number != boundary {
-        let Some(rechecked_head) = provider
-            .get_block_by_number(BlockNumberOrTag::Number(observed_head.header.number))
-            .await
-            .map_err(|error| error.to_engine_error(chain))?
-        else {
-            return Ok(FinalityAssessment::Pending { canonical: true });
+    if !consistent_blocks(boundary, observations) {
+        return Err(inconsistent(
+            "Contradictory block hashes in one receipt page",
+        ));
+    }
+    if boundary != head {
+        let Some(tip) = read_block(chain, BlockNumberOrTag::Number(head.number)).await? else {
+            return Ok(None);
         };
-        if rechecked_head.header.number != observed_head.header.number
-            || rechecked_head.header.hash != observed_head.header.hash
-        {
+        if tip != head {
             return Err(inconsistent(
                 "Observed head changed during depth reconciliation",
             ));
         }
     }
+    Ok(Some(boundary))
+}
 
-    Ok(FinalityAssessment::Finalized(FinalityEvidence {
-        block_number,
-        block_hash,
-        checkpoint_number: boundary,
-        checkpoint_hash,
-        policy,
-    }))
+/// Assess distinct blocks from one endpoint and policy. The result order is
+/// the input order. All successful proofs use the exact same checkpoint.
+/// Callers still own the durable checkpoint compare-and-swap and chain fence.
+pub async fn assess_receipt_blocks(chain: &impl Chain, blocks: &[ReceiptBlock]) -> Vec<Assessment> {
+    let policy = chain.finality_policy();
+    let mut observations: Vec<_> = blocks
+        .iter()
+        .map(|&block| Observation {
+            block,
+            outcome: None,
+        })
+        .collect();
+    let boundary = match policy.validate(chain.chain_id()) {
+        Ok(()) => page_boundary(chain, policy, &mut observations).await,
+        Err(error) => Err(error),
+    };
+    observations
+        .into_iter()
+        .map(|entry| {
+            entry.outcome.unwrap_or_else(|| match &boundary {
+                Err(error) => Err(error.clone()),
+                Ok(None) => Ok(FinalityAssessment::Pending { canonical: true }),
+                Ok(Some(checkpoint)) => Ok(FinalityAssessment::Finalized(FinalityEvidence {
+                    block_number: entry.block.number,
+                    block_hash: entry.block.hash,
+                    checkpoint_number: checkpoint.number,
+                    checkpoint_hash: checkpoint.hash,
+                    policy,
+                })),
+            })
+        })
+        .collect()
+}
+
+/// A single receipt uses the same checks as a one-block page.
+pub async fn assess_receipt_finality<R: TxReceipt>(
+    chain: &impl Chain,
+    expected_hash: B256,
+    receipt: &TransactionReceipt<R>,
+) -> Result<FinalityAssessment, EngineError> {
+    chain.finality_policy().validate(chain.chain_id())?;
+    let Some(block) = ReceiptBlock::from_receipt(expected_hash, receipt)? else {
+        return Ok(FinalityAssessment::Pending { canonical: false });
+    };
+    assess_receipt_blocks(chain, &[block])
+        .await
+        .pop()
+        .ok_or_else(|| inconsistent("Missing receipt assessment"))?
 }
 
 #[cfg(test)]

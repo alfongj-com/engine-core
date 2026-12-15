@@ -100,6 +100,7 @@ struct State {
     userop_lookups: Vec<Value>,
     match_userop_hash: bool,
     head: u64,
+    heads: std::collections::VecDeque<u64>,
     block_hash: B256,
     block_overrides: std::collections::BTreeMap<u64, B256>,
     unsupported: bool,
@@ -143,6 +144,7 @@ impl Fixture {
             userop_lookups: vec![],
             match_userop_hash: false,
             head: 9,
+            heads: Default::default(),
             block_hash: B256::repeat_byte(10),
             block_overrides: Default::default(),
             unsupported: false,
@@ -233,7 +235,7 @@ impl Fixture {
                                 json!({"error":{"code":-32602,"message":"finalized unsupported"}})
                             } else {
                                 let n = if tag == "finalized" || tag == "latest" {
-                                    state.head
+                                    state.heads.pop_front().unwrap_or(state.head)
                                 } else {
                                     u64::from_str_radix(tag.trim_start_matches("0x"), 16).unwrap()
                                 };
@@ -1261,12 +1263,136 @@ async fn userop_confirmation_rejects_projection_substitution_before_rpc() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+fn page_block(number: u64, hash: u8) -> finality::ReceiptBlock {
+    let mut tx: TransactionReceipt =
+        serde_json::from_value(receipt(number.is_multiple_of(2))).unwrap();
+    tx.block_number = Some(number);
+    tx.block_hash = Some(B256::repeat_byte(hash));
+    finality::ReceiptBlock::from_receipt(tx.transaction_hash, &tx)
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn concurrent_blocks_share_one_head_and_isolate_unqualified_or_orphaned_receipts() {
+    use engine_core::finality::FinalityPolicy;
+    let mut f = Fixture::new().await;
+    let mut blocks: Vec<_> = (1..=10).map(|n| page_block(n, n as u8)).collect();
+    blocks.extend([page_block(13, 13), page_block(7, 99)]);
+    for depth in [0, 2] {
+        f.chain.policy = if depth == 0 {
+            FinalityPolicy::Finalized
+        } else {
+            FinalityPolicy::Depth {
+                confirmations: depth,
+            }
+        };
+        {
+            let mut state = f.state.lock().unwrap();
+            state.calls.clear();
+            state.heads = [12 + depth, 13 + depth].into();
+        }
+        let results = assess_page(&f.chain, None, &blocks).await.unwrap();
+        for (index, result) in results[..10].iter().enumerate() {
+            let Ok(FinalityAssessment::Finalized(proof)) = result else {
+                panic!("qualified block deferred: {result:?}");
+            };
+            assert_eq!(proof.block_number, index as u64 + 1);
+            assert_eq!(proof.checkpoint_number, 12);
+            assert_eq!(proof.checkpoint_hash, B256::repeat_byte(12));
+        }
+        assert!(matches!(
+            results[10],
+            Ok(FinalityAssessment::Pending { canonical: true })
+        ));
+        assert!(matches!(results[11], Ok(FinalityAssessment::Orphaned)));
+        let state = f.state.lock().unwrap();
+        assert_eq!(
+            state.heads.len(),
+            1,
+            "one shared head even beyond the RPC concurrency limit"
+        );
+        // 12 initial reads and 10 rechecks, plus head and boundary recheck.
+        // Depth also reads the boundary and rechecks the unqualified tip.
+        assert_eq!(state.calls.len(), if depth == 0 { 24 } else { 26 });
+    }
+    f.cleanup().await;
+}
+
+async fn racing_page(f: &Fixture, journal: &Arc<recovery::RecoveryJournal>, depth: u64) {
+    let previous = check_continuity(&f.chain).await.unwrap();
+    assert!(previous.is_none());
+    let winner = FinalityEvidence {
+        block_number: 10,
+        block_hash: B256::repeat_byte(10),
+        checkpoint_number: 12,
+        checkpoint_hash: B256::repeat_byte(12),
+        policy: f.chain.policy,
+    };
+    // A competing worker advances after this page observed the empty journal.
+    assert!(
+        journal
+            .commit_checkpoint(31337, None, winner.clone())
+            .await
+            .unwrap()
+    );
+    f.state.lock().unwrap().heads = [11 + depth, 12 + depth].into();
+    let blocks = [page_block(9, 9), page_block(10, 10)];
+    let results = assess_page(&f.chain, previous, &blocks).await.unwrap();
+    assert!(
+        results.iter().all(
+            |r| matches!(r, Ok(FinalityAssessment::Finalized(e)) if e.checkpoint_number == 12)
+        )
+    );
+    assert!(f.state.lock().unwrap().heads.is_empty());
+    assert_eq!(
+        journal.load_checkpoint(31337).await.unwrap(),
+        Some(winner.clone())
+    );
+
+    // On a second race the candidate disappears during the fresh canonical
+    // read. Returning the stale page, even with the newer boundary, is unsafe.
+    let mut trace = observations::Replies::new();
+    let mut add = |tag, n: u64| trace.push_back((tag, Some((n, B256::repeat_byte(n as u8)))));
+    add("0xa", 10);
+    add(if depth == 0 { "finalized" } else { "latest" }, 11 + depth);
+    if depth > 0 {
+        add("0xb", 11);
+    }
+    add("0xa", 10);
+    add("0xb", 11);
+    if depth > 0 {
+        add("0xd", 13);
+    }
+    add("0xc", 12);
+    trace.push_back(("0xa", Some((10, B256::repeat_byte(99)))));
+    f.state.lock().unwrap().scripted = Some(trace);
+    let results = assess_page(&f.chain, None, &blocks[1..]).await.unwrap();
+    assert!(matches!(results[0], Ok(FinalityAssessment::Orphaned)));
+    assert!(f.state.lock().unwrap().scripted.take().unwrap().is_empty());
+    assert_eq!(journal.load_checkpoint(31337).await.unwrap(), Some(winner));
+    f.state
+        .lock()
+        .unwrap()
+        .block_overrides
+        .insert(12, B256::repeat_byte(99));
+    assert!(check_continuity(&f.chain).await.is_err());
+}
+
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_still_halt() {
     const CHILD: &str = "ENGINE_TEST_DEPTH_BOUNDARY_CHILD";
     let Ok(scenario) = std::env::var(CHILD) else {
-        for scenario in ["depth-success", "depth-revert", "finalized", "legacy-depth"] {
+        for scenario in [
+            "depth-success",
+            "depth-revert",
+            "finalized",
+            "legacy-depth",
+            "race-depth",
+            "race-finalized",
+        ] {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "finality::tests::depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_still_halt", "--ignored", "--nocapture"])
                 .env(CHILD, scenario)
@@ -1293,7 +1419,7 @@ async fn depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_
         .unwrap();
     let journal = RecoveryJournal::open(&path, &url, namespace).await.unwrap();
     recovery::install(journal.clone()).unwrap();
-    let depth = scenario != "finalized";
+    let depth = !matches!(scenario.as_str(), "finalized" | "race-finalized");
     f.chain.policy = if depth {
         FinalityPolicy::Depth { confirmations: 2 }
     } else {
@@ -1302,7 +1428,9 @@ async fn depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_
     f.state.lock().unwrap().head = 12;
     let candidate: TransactionReceipt =
         serde_json::from_value(receipt(scenario != "depth-revert")).unwrap();
-    if scenario == "legacy-depth" {
+    if scenario.starts_with("race-") {
+        racing_page(&f, &journal, if depth { 2 } else { 0 }).await;
+    } else if scenario == "legacy-depth" {
         // Existing deployment records used the unqualified latest tip. They
         // cannot silently be reinterpreted/downgraded to the new boundary.
         let old = FinalityEvidence {

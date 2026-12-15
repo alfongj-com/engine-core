@@ -32,6 +32,26 @@ boundary configurations.
 | `Commit` | Consumer of `FinalityAssessment::Finalized`: terminal success or execution failure, with policy/evidence retained. |
 | `Crash` | Discard local observations and reconcile the same durable identity. Identity persistence is delegated to the separate recovery models. |
 
+## Multiple blocks in a poll
+
+[ReceiptPage](tla/ReceiptPage.tla) covers two eligible blocks, one competing
+advance and a bounded retry. It composes the per-receipt observations above
+with the journal compare-and-swap. Controls exercise stale evidence after
+an orphan, checkpoint regression, mixed boundaries and a dropped retry.
+
+The [core assessor](../core/src/finality.rs) checks up to eight blocks at
+once. First it reads every receipt block by number. It samples one head
+and, for depth, its qualified boundary. It then rechecks qualified blocks,
+the boundary and any distinct tip. Only proofs with a consistent hash per
+height can pass. [The executor](../executors/src/finality.rs) commits the
+shared boundary once. Losing a race starts new continuity and canonical
+reads, up to three attempts. A lagging head leaves the page pending.
+
+[Redis and journal regressions](../executors/src/finality_tests.rs) include
+a mixed page wider than eight, a competing checkpoint and an orphan during
+retry. The observation replay below still checks the individual read order.
+These checks assume the configured RPC serves a consistent chain.
+
 ## Replay finalized receipts
 
 `python3 formal/replay.py` rechecks the positive finalized-policy configuration
