@@ -243,6 +243,23 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(snapshot["injected_preflight_bypass"], 1)
         self.assertTrue(any(e["event"] == "injected_preflight_bypass" for e in snapshot["audit"]["tail"]))
 
+    def test_rejected_upload_in_flight_receives_503_without_a_reset(self):
+        proxy = self.proxy(FaultPlan(max_inflight=1))
+        self.assertTrue(proxy.slots.acquire(blocking=False))
+        self.addCleanup(proxy.slots.release)
+        # Force the rejection between the client's header and body writes.
+        # Neither the partial upload nor the drain may reach the upstream.
+        payload = b"x" * (256 * 1024)
+        with socket.create_connection(("127.0.0.1", proxy.server.server_port), timeout=2) as client:
+            client.sendall(f"POST / HTTP/1.1\r\nContent-Length: {len(payload)}\r\n\r\n".encode())
+            self.assertEqual(client.recv(1), b"H")
+            client.sendall(payload)
+            client.shutdown(socket.SHUT_WR)
+            with client.makefile("rb") as stream:
+                self.assertTrue(stream.read().startswith(b"TTP/1.1 503 "))
+        self.assertEqual(proxy.snapshot()["proxy_overloads"], 1)
+        self.assertEqual(self.upstream.calls, [])
+
     def test_proxy_capacity_rejects_instead_of_hiding_unbounded_work(self):
         entered, release = threading.Event(), threading.Event()
         self.upstream.result = lambda _call: (entered.set(), release.wait(3), "0x1")[-1]
@@ -253,7 +270,8 @@ class ProxyTests(unittest.TestCase):
         try:
             with self.assertRaises(urllib.error.HTTPError) as error:
                 post(proxy.url, "eth_blockNumber", [])
-            self.assertEqual(error.exception.code, 503)
+            with error.exception:
+                self.assertEqual(error.exception.code, 503)
             self.assertEqual(proxy.snapshot()["proxy_overloads"], 1)
         finally:
             release.set()

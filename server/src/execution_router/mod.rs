@@ -218,14 +218,17 @@ impl ExecutionRouter {
         rpc_credentials: RpcCredentials,
         signing_credential: SigningCredential,
     ) -> Result<(), EngineError> {
-        let transaction = if transactions.len() > 1 {
-            let chain = self
-                .chains
+        let retired = matches!(rpc_credentials, RpcCredentials::Configured)
+            && !self.chains.is_configured(base_execution_options.chain_id);
+        let chain = || {
+            self.chains
                 .get_chain(base_execution_options.chain_id)
                 .map_err(|e| EngineError::InternalError {
                     message: format!("Failed to get chain: {e}"),
-                })?;
-            let delegated_account = DelegatedAccount::new(eoa_execution_options.from, chain);
+                })
+        };
+        let transaction = if transactions.len() > 1 {
+            let delegated_account = DelegatedAccount::new(eoa_execution_options.from, chain()?);
             let is_minimal_account = self
                 .authorization_cache
                 .is_minimal_account(&delegated_account, None)
@@ -252,6 +255,11 @@ impl ExecutionRouter {
                 value: U256::ZERO,
             }
         } else {
+            // Validate fallback RPC configuration before any new admission.
+            // Only an archived pool lookup must skip provider construction.
+            if !retired {
+                chain()?;
+            }
             transactions[0].clone()
         };
 
@@ -269,11 +277,7 @@ impl ExecutionRouter {
             transaction_type_data: transaction.transaction_type_data,
         };
 
-        if matches!(
-            eoa_transaction_request.rpc_credentials,
-            RpcCredentials::Configured
-        ) && !self.chains.is_configured(eoa_transaction_request.chain_id)
-        {
+        if retired {
             // Never look up a fallback RPC or project new work. A retired
             // chain may still have terminal or quarantined deduplication IDs.
             use crate::recovery::RetryAdmission;

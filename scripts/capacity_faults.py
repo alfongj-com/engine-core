@@ -305,8 +305,30 @@ class RpcFaultProxy:
                 if not owner.slots.acquire(blocking=False):
                     with owner.condition:
                         owner.overloads += 1
-                    request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    self.shutdown_request(request)
+                    # Closing with the request body still in flight can
+                    # reset the client between its header and body writes.
+                    # Half-close after the rejection, then drain only this
+                    # bounded upload. Never create a waiting worker.
+                    deadline = time.monotonic() + 0.25
+                    remaining = 2 * 1024 * 1024 + 65536
+                    try:
+                        request.settimeout(0.25)
+                        request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        request.shutdown(socket.SHUT_WR)
+                        while remaining:
+                            wait = deadline - time.monotonic()
+                            if wait <= 0:
+                                break
+                            request.settimeout(wait)
+                            chunk = request.recv(min(65536, remaining))
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                    except OSError:
+                        # A disconnected overload caller needs no response.
+                        pass
+                    finally:
+                        self.shutdown_request(request)
                     return
                 with owner.condition:
                     owner.active_connections += 1
