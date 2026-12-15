@@ -72,9 +72,14 @@ class ParallelChecks(unittest.TestCase):
                 folders[name] = cwd
                 self.assertEqual((cwd / "Gate.tla").read_text(), "source")
                 self.assertEqual(Path(command[command.index("-metadir") + 1]).parent, cwd)
+                java_tmp = Path(next(option.partition("=")[2] for option in command
+                                     if option.startswith("-Djava.io.tmpdir=")))
+                self.assertEqual(java_tmp.parent, cwd)
+                (java_tmp / "TLC.tla").write_text(name)
                 (cwd / "same-trace").write_text(name)
                 gate.wait()
                 self.assertEqual((cwd / "same-trace").read_text(), name)
+                self.assertEqual((java_tmp / "TLC.tla").read_text(), name)
                 trace = "Error: Invariant Fence is violated.\nError: The behavior up to this point is:\nState 1:"
                 return CompletedProcess(command, 12, trace)
 

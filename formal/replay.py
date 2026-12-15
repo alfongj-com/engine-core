@@ -101,7 +101,10 @@ def observe(directory, model, observer, expected_states, config=None, *, imports
     cfg = (HERE / f"tla/{config or model}.cfg").read_text()
     (directory / f"{observer}.cfg").write_text(cfg + "\nPROPERTY Capture\n")
     emitted = directory / f"{observer}.log"
-    command = [os.environ.get("JAVA", "java"), "-XX:+UseParallelGC", "-Xmx1g",
+    java_tmp = directory / "jdk"
+    java_tmp.mkdir(exist_ok=True)
+    command = [os.environ.get("JAVA", "java"), f"-Djava.io.tmpdir={java_tmp.resolve()}",
+               "-XX:+UseParallelGC", "-Xmx1g",
                "-cp", str(check.tlc_jar()), "tlc2.TLC", "-workers", "1", "-seed", "1",
                "-fp", "0", "-userFile", emitted.name, observer]
     result = subprocess.run(command, cwd=directory, timeout=180, text=True,

@@ -270,7 +270,12 @@ def run_model(case, java, jar, results, timeout):
         # A periodic liveness check can find the expected cycle before TLC has
         # explored the remaining transitions and checked their safety invariants.
         liveness = ["-lncheck", "final"] if case["expected"] == "liveness" else []
-        command = [java, "-XX:+UseParallelGC", "-XX:ActiveProcessorCount=2", "-Xmx2g", "-cp", str(jar), "tlc2.TLC",
+        # TLC 1.7.4 also unpacks its bundled standard modules into
+        # java.io.tmpdir. A separate -metadir alone leaves those files shared.
+        java_tmp = work / "jdk"
+        java_tmp.mkdir()
+        command = [java, f"-Djava.io.tmpdir={java_tmp}", "-XX:+UseParallelGC",
+                   "-XX:ActiveProcessorCount=2", "-Xmx2g", "-cp", str(jar), "tlc2.TLC",
                    "-workers", "1", "-seed", "1", "-fp", "0", "-cleanup",
                    "-metadir", str(work / "states"), "-coverage", "999", *liveness,
                    "-config", case["config"], case["module"] + ".tla"]
