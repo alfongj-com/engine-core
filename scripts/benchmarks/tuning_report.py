@@ -96,7 +96,7 @@ def render(summary):
     mobile = ''.join(f'td:nth-child({i})::before{{content:"{h}"}}' for i, h in enumerate(headings, 1))
     misses = ''.join(f'tbody tr:nth-child({i}) td:nth-child(9){{color:var(--clay)}}'
                      for i, row in enumerate(runs, 1) if not row['passed'])
-    info = ('No transfers were submitted. The first offer exceeds the configured limits.'
+    info = ('No transfers were submitted. None of the requested offers fit this profile.'
             if summary.get('constraint') else 'No audited trial is available yet.')
     if rows:
         info = (f"Signed transfers ran on a disposable {escape(profile['execution_chain'])} validator. "
@@ -115,6 +115,7 @@ bounded backlogs and complete observations. Draining after the load ends cannot 
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
 <title>Engine Core | Tuning {network}</title><style>{css}
+h1{{text-wrap:balance}}
 .lead+.card{{margin-top:18px}}
 .track path{{vector-effect:non-scaling-stroke}}
 .pass,td:nth-child(9){{color:var(--teal)}}.miss{{color:var(--clay)}}
@@ -136,6 +137,7 @@ min-width:0;padding:5px 0;white-space:normal;border:0;overflow-wrap:anywhere}}
 td::before{{color:var(--sub);text-align:left;font-weight:600;min-width:5rem}}{mobile}
 .measurement{{flex-shrink:0}}
 }}
+@media screen and (max-width:460px){{pre{{font-size:.75rem}}}}
 @media print{{.scroll{{display:block;max-height:none;overflow:visible}}
 table{{font-size:.68rem}}td,th{{white-space:normal;overflow-wrap:anywhere;padding:3px}}
 .measurement{{display:block}}td:nth-child(2),td:nth-child(9){{min-width:0}}}}</style></head>

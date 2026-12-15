@@ -90,6 +90,21 @@ class Profiles(unittest.TestCase):
         self.assertEqual({s.window for s in settings(limited)}, {5, 20})
         self.assertEqual(len(settings(sol())), 16)
 
+    def test_a_short_id_prefix_does_not_exclude_higher_rates_for_large_pools(self):
+        for parser in (evm, sol):
+            args = parser('--signers', '256', '--rates', '5', '10', '25')
+            profile = tune.chain_profile(args)
+            self.assertEqual(profile['idle_offers'], {'256': [5, 10]})
+            self.assertIsNone(tune.capacity_hint(settings(args), args.rates, profile))
+            measure = mock.Mock(return_value={'passed': True})
+            chosen = tune.search(args.rates, settings(args), profile, measure)
+            self.assertEqual(chosen[1], 25)
+            self.assertEqual([c.args[1] for c in measure.call_args_list], [25, 25, 25])
+            hint = tune.capacity_hint(settings(args), [5, 10], profile)
+            self.assertIn('longer', hint)
+            longer = parser('--signers', '256', '--target-tps', '5', '--seconds', '480')
+            self.assertNotIn('idle_offers', tune.chain_profile(longer))
+
     def test_plan_is_offline_and_never_builds_or_creates_output(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as out, \
                 mock.patch('tune.probe') as read, mock.patch('tune.preflight') as check:

@@ -18,7 +18,8 @@ import subprocess
 import sys
 import tempfile
 
-from benchmarks.tuning import CADENCE, Invalid, capacity_hint, network, probe, search, settings, skip_reason
+from benchmarks.tuning import (CADENCE, Invalid, capacity_hint, idle_offers, network, probe,
+                               search, settings, skip_reason)
 from capacity_campaign import SOLANA_LEDGER_SHRED_LIMIT, private_json, rate_assessment
 from pool_benchmark import qualification_failures, trial
 from pool_fixture import DEFAULT_GAS_LIMIT, build_binaries, local_fixture, preflight
@@ -120,6 +121,9 @@ def chain_profile(args, observed=None):
             raise Invalid(f'Allow for block depth before measuring. Use --seconds {60 + warmup} or more.')
     else:
         profile.update(solana_recipients=args.solana_recipients or 1, commitment='finalized')
+    if not args.smoke:
+        if skipped := idle_offers(args, profile):
+            profile['idle_offers'] = skipped
     return profile
 
 
@@ -254,7 +258,7 @@ def describe(args, profile, candidates):
     if args.max_p99_ms or args.max_rpc_rps:
         print(f"Budgets: admission p99 {args.max_p99_ms or 'unlimited'} ms, "
               f"peak RPC {args.max_rpc_rps or 'unlimited'} methods/s.")
-    hint = capacity_hint(candidates, args.rates[0], profile)
+    hint = capacity_hint(candidates, args.rates, profile)
     if hint:
         print(hint)
     if args.plan:
@@ -318,7 +322,7 @@ def run(args):
     observed = probe(args.target, url) if args.probe_rpc else None
     profile = chain_profile(args, observed)
     describe(args, profile, candidates)
-    hint = None if args.smoke else capacity_hint(candidates, args.rates[0], profile)
+    hint = None if args.smoke else capacity_hint(candidates, args.rates, profile)
     if not hint:
         preflight((args.chain,), args.solana_bin_dir)
     directory = args.out or Path(tempfile.mkdtemp(prefix='engine-tune-'))

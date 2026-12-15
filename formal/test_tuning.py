@@ -24,8 +24,19 @@ class TuningPolicy(unittest.TestCase):
         offers = (10, 20, 30)
         configs = (Setting(1, window=32), Setting(2, window=16))
         profile = dict(block_seconds=1, gas_limit=1_000_000)
+        self.exercise(offers, configs, profile, list(product(offers, configs)))
+
+    def test_both_ends_of_the_offer_range_can_be_ineligible(self):
+        offers = (10, 20, 30)
+        a, b = Setting(1, window=20), Setting(2, window=16)
+        profile = dict(block_seconds=1, gas_limit=1_000_000, idle_offers={'2': [10]})
+        self.exercise(offers, (a, b), profile, [(10, a), (20, a), (20, b), (30, b)])
+        # No first offer covers either roster and no last offer fits the gas limit.
+        profile.update(gas_limit=21_000 * 25, idle_offers={'1': [10], '2': [10]})
+        self.exercise(offers, (a, b), profile, [(20, a), (20, b)])
+
+    def exercise(self, offers, configs, profile, keys):
         phases = ('screen', 'repeat', 'hold')
-        keys = list(product(offers, configs))
         prefixes = set()
         selected = set()
 
@@ -35,6 +46,7 @@ class TuningPolicy(unittest.TestCase):
 
             def issue(setting, rate, phase):
                 key = rate, setting
+                self.assertIn(key, keys)
                 index = order.get(key, 0)
                 self.assertLess(index, 3)
                 self.assertEqual(phase, phases[index])
@@ -53,7 +65,7 @@ class TuningPolicy(unittest.TestCase):
             # offer must be excluded by an actual miss at that or a lower
             # offer. With no result, every configuration must be excluded.
             eligible = [(r, s) for r in reversed(offers) for s in configs
-                        if not any(f == s and k <= r for k, f in missed)]
+                        if (r, s) in keys and not any(f == s and k <= r for k, f in missed)]
             if selection is None:
                 self.assertEqual(eligible, [])
                 selected.add(None)

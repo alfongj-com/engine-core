@@ -113,9 +113,11 @@ winning filenames. **`trial-*.json`** contains per-second samples, signer
 counts, the settlement audit outcome and optional RPC measurements.
 
 The search favors fewer addresses, then smaller windows or worker pools.
-A miss rules out that setting at the same and higher rates. The automatic
-search tries higher offers until a screen has no pass. It then tries to
-confirm the highest screened offer, falling back if needed.
+It checks how the scheduled IDs would route before starting. If a short
+sample leaves a signer idle, it skips that pair and still considers larger
+offers. A measured miss rules out that setting at the same and higher
+rates. The automatic search tries to confirm the highest screened offer,
+falling back if needed.
 `--target-tps` never falls back to a lower rate. This bounded search can
 miss a viable setting after a transient slowdown.
 

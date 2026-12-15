@@ -7,6 +7,7 @@ from statistics import median
 import time
 
 from pool_balances import GENESIS, Invalid, Rpc, quantity, require, solana_key, u64
+from pool_fixture import expected_member
 
 
 # Local block intervals, not settlement guarantees. See docs/tuning.md for
@@ -129,21 +130,51 @@ def settings(args):
             for n in args.signers for w in args.workers for p, b in ((1, 5), (5, 25))]
 
 
+def idle_offers(args, profile):
+    """Check the same ID prefixes as the load driver before paying for a screen.
+
+    Routing depends on membership position, not the generated key material.
+    Once every bucket is reached, every longer prefix covers the roster too.
+    """
+    skipped = {}
+    for count in args.signers:
+        pool = {'name': 'payments', args.chain: list(range(count))}
+        remaining = set(pool[args.chain])
+        index = 0
+        for rate in args.rates:
+            while remaining and index < args.seconds * rate:
+                identifier = f'{args.chain}-{index}'
+                remaining.discard(expected_member(pool, args.chain, identifier, profile.get('chain_id')))
+                index += 1
+            if not remaining:
+                break
+            skipped.setdefault(str(count), []).append(rate)
+    return skipped
+
+
+IDLE = 'the scheduled IDs leave some signers unused'
+
+
 def skip_reason(setting, rate, profile):
-    """Prune undersized EVM trials before creating a large undrainable queue."""
+    """Prune undersized EVM windows and workloads that cannot exercise the pool."""
     if setting.window:
         per_block = math.ceil(rate * profile['block_seconds'])
         if per_block * 21000 > profile['gas_limit']:
             return 'one block of arrivals exceeds the simulated gas limit'
         if per_block > setting.members * setting.window:
             return 'one block of arrivals exceeds the combined nonce windows'
+    if rate in profile.get('idle_offers', {}).get(str(setting.members), ()):
+        return IDLE
     return None
 
 
-def capacity_hint(candidates, rate, profile):
+def capacity_hint(candidates, offers, profile):
     """State the constraint that rules out *all* candidates, if any."""
-    if not all(skip_reason(s, rate, profile) for s in candidates):
+    if any(not skip_reason(s, r, profile) for r in offers for s in candidates):
         return None
+    rate = offers[0]
+    if any(skip_reason(s, rate, profile) == IDLE for s in candidates):
+        return ('No feasible offer exercises every signer. Try fewer signers or a longer --seconds interval.')
     transfers = math.ceil(rate * profile['block_seconds'])
     if transfers * 21000 > profile['gas_limit']:
         return (f'One block of {transfers:,} transfers needs {transfers * 21000:,} gas. '
@@ -184,9 +215,9 @@ def search(offers, candidates, profile, measure):
 
     passed_rates = []
     for rate in offers:
-        if next(available(rate), None) is None:
-            break
-        passed_rates.append(rate)
+        # A larger offer can cover a roster the shorter ID prefix missed.
+        if next(available(rate), None) is not None:
+            passed_rates.append(rate)
     for rate in reversed(passed_rates):
         for setting, first in available(rate):
             second = attempt(setting, rate, 'repeat')
