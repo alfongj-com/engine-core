@@ -117,7 +117,7 @@ only verified bytes replace the destination after successful completion.
 ```sh
 cargo fmt --manifest-path formal/rust/Cargo.toml --check
 python3 -m unittest discover -s formal -p 'test_*.py' -v
-python3 formal/check.py --timeout 360
+python3 formal/check.py --timeout 360 --jobs 2
 python3 formal/replay.py
 cargo test --locked --manifest-path formal/rust/Cargo.toml
 python3 formal/rust/check.py --timeout 600 --jobs 2
@@ -136,6 +136,12 @@ a private directory and saves the exact configuration under
 `formal/results/configs/`. Positive and custom configurations remain
 under `formal/tla/`. The result includes a digest of the actual input for
 both forms. CI runs both formal suites and the real Redis regressions. It needs no RPC service, wallets or paid API key.
+
+Kani uses `--jobs` first for the production harnesses and then for the
+independent mutation builds. Each mutation has its own source copy and
+target directory, even if the shell sets `CARGO_TARGET_DIR`. The proof
+crate has no dependencies to cache. Sharing the compiled crate would
+risk checking another mutation's code.
 
 ## Keeping models tied to code
 

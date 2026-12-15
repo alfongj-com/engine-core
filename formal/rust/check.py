@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify production Rust policy and arithmetic and require specific mutation counterexamples."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -96,15 +97,19 @@ def verify(manifest, output, label, timeout, jobs, harness=None, expected_failur
     report.unlink(missing_ok=True)
     command = ["cargo", "kani", "--manifest-path", str(manifest),
                "--output-format", "terse", "-Z", "unstable-options", "-Z", "stubbing",
-               "--harness-timeout", f"{timeout}s", "--export-json", str(report),
-               "-j", str(jobs)]
+               "--harness-timeout", f"{timeout}s", "--export-json", str(report)]
     if harness:
         command += ["--harness", "proofs::" + harness, "--exact"]
+    else:
+        command += ["-j", str(jobs)]
     print(f"Checking {label}...", flush=True)
     started = time.monotonic()
     with log.open("w") as stream:
+        # The proof crate has no dependencies. Never reuse another mutation's
+        # compiled crate or solver input, even with a global CARGO_TARGET_DIR.
+        env = dict(os.environ, CARGO_TARGET_DIR=str(manifest.parent / "target"))
         process = subprocess.Popen(command, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
+                                   start_new_session=True, env=env)
         try:
             code = process.wait(timeout=timeout * (len(HARNESS_NAMES) if not harness else 1) + 120)
         finally:
@@ -113,13 +118,17 @@ def verify(manifest, output, label, timeout, jobs, harness=None, expected_failur
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-            process.wait()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
     require(report.exists(), f"{label}: verifier did not produce JSON; see {log}")
     data = json.loads(report.read_text())
     require(data["tools"]["kani"] == VERSION, "Unexpected verifier version")
     results = data["verification_results"]["results"]
     expected = {"proofs::" + name for name in ([harness] if harness else HARNESS_NAMES)}
-    require({result["harness_id"] for result in results} == expected,
+    require(len(results) == len(expected) and {result["harness_id"] for result in results} == expected,
             f"{label}: missing or unexpected harnesses")
     failed_checks = [check for result in results for check in result["checks"]
                      if check["status"] == "Failure"]
@@ -144,11 +153,33 @@ def verify(manifest, output, label, timeout, jobs, harness=None, expected_failur
                               for check in failed_checks]}
 
 
+def verify_mutations(mutations, output, timeout, jobs):
+    # Each command proves exactly one harness. The executor sets the total
+    # solver budget. Production and mutation checks never overlap.
+    def run(mutation):
+        label, source, old, new, harness, assertion = mutation
+        with tempfile.TemporaryDirectory(prefix="engine-rust-mutation-") as directory:
+            mirror = Path(directory)
+            for path in INPUTS:
+                target = mirror / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / path, target)
+            target = mirror / source
+            text = target.read_text()
+            require(text.count(old) == 1, f"{label}: production mutation anchor changed")
+            target.write_text(text.replace(old, new))
+            return verify(mirror / "formal/rust/Cargo.toml", output, label,
+                          timeout, jobs, harness, assertion)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        yield from pool.map(run, mutations)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "formal/rust/results")
     parser.add_argument("--timeout", type=int, default=300)
-    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--jobs", type=int, default=2, help="concurrent proofs or independent mutation builds")
     args = parser.parse_args()
     require(30 <= args.timeout <= 3600 and 1 <= args.jobs <= 8, "Invalid resource bounds")
     version = subprocess.check_output(["cargo", "kani", "--version"], text=True)
@@ -157,7 +188,9 @@ def main():
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     hashes = fingerprints()
-    outcome = {"status": "incomplete", "kani_version": VERSION, "source_sha256": hashes, "runs": []}
+    outcome = {"status": "incomplete", "kani_version": VERSION, "source_sha256": hashes,
+               "jobs": args.jobs, "runs": []}
+    started = time.monotonic()
     try:
         mutations = [
             ("noncanonical_sender", USEROP_EVENT, "sender[..12] == [0; 12]", "true",
@@ -398,22 +431,11 @@ def main():
             labels.add(label)
         outcome["runs"].append(verify(ROOT / "formal/rust/Cargo.toml", output, "production",
                                       args.timeout, args.jobs))
-        for label, source, old, new, harness, assertion in mutations:
-            with tempfile.TemporaryDirectory(prefix="engine-rust-mutation-") as directory:
-                mirror = Path(directory)
-                for path in INPUTS:
-                    target = mirror / path
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(ROOT / path, target)
-                target = mirror / source
-                text = target.read_text()
-                require(text.count(old) == 1, f"{label}: production mutation anchor changed")
-                target.write_text(text.replace(old, new))
-                outcome["runs"].append(verify(mirror / "formal/rust/Cargo.toml", output, label,
-                                              args.timeout, 1, harness, assertion))
+        outcome["runs"].extend(verify_mutations(mutations, output, args.timeout, args.jobs))
         require(fingerprints() == hashes, "Source changed during verification")
         outcome["status"] = "pass"
     finally:
+        outcome["wall_seconds"] = round(time.monotonic() - started, 3)
         (output / "summary.json").write_text(json.dumps(outcome, indent=2) + "\n")
     print(json.dumps(outcome, indent=2))
 
