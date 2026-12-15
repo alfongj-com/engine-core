@@ -85,7 +85,11 @@ impl ExecutionRouter {
                 message: "Configured RPC access requires x-engine-signing-token without Thirdweb RPC headers".into()
             });
         }
-        if operator_rpc && (!configured || !matches!(route, Route::Eoa(_))) {
+        // Only a single pool request may be a read-only retry of a
+        // retired chain. execute_eoa checks its complete fingerprint.
+        let pool_retry =
+            matches!(signing_credential, SigningCredential::EvmPool { .. }) && params.len() == 1;
+        if operator_rpc && ((!configured && !pool_retry) || !matches!(route, Route::Eoa(_))) {
             return Err(EngineError::ValidationError {
                 message: "Configured RPC credentials require an explicitly configured chain and EOA execution".into()
             });
@@ -214,14 +218,13 @@ impl ExecutionRouter {
         rpc_credentials: RpcCredentials,
         signing_credential: SigningCredential,
     ) -> Result<(), EngineError> {
-        let chain = self
-            .chains
-            .get_chain(base_execution_options.chain_id)
-            .map_err(|e| EngineError::InternalError {
-                message: format!("Failed to get chain: {e}"),
-            })?;
-
         let transaction = if transactions.len() > 1 {
+            let chain = self
+                .chains
+                .get_chain(base_execution_options.chain_id)
+                .map_err(|e| EngineError::InternalError {
+                    message: format!("Failed to get chain: {e}"),
+                })?;
             let delegated_account = DelegatedAccount::new(eoa_execution_options.from, chain);
             let is_minimal_account = self
                 .authorization_cache
@@ -266,6 +269,31 @@ impl ExecutionRouter {
             transaction_type_data: transaction.transaction_type_data,
         };
 
+        if matches!(
+            eoa_transaction_request.rpc_credentials,
+            RpcCredentials::Configured
+        ) && !self.chains.is_configured(eoa_transaction_request.chain_id)
+        {
+            // Never look up a fallback RPC or project new work. A retired
+            // chain may still have terminal or quarantined deduplication IDs.
+            use crate::recovery::RetryAdmission;
+            return match crate::recovery::retry_admission(
+                "eoa",
+                &eoa_transaction_request.transaction_id,
+                &eoa_transaction_request,
+            )
+            .await?
+            {
+                RetryAdmission::Terminal => Ok(()),
+                RetryAdmission::Active => Err(EngineError::RecoveryRequired {
+                    message: "Restore the original endpoint for this active transaction".into(),
+                }),
+                RetryAdmission::Missing => Err(EngineError::ValidationError {
+                    message: "This chain has no configured EVM endpoint".into(),
+                }),
+            };
+        }
+
         let eoa_executor_store = EoaExecutorStore::new(
             self.redis.clone(),
             self.namespace.clone(),
@@ -302,6 +330,12 @@ impl ExecutionRouter {
                     });
                 }
                 other => {
+                    // A broken capacity read can be the first symptom of
+                    // lost Redis continuity. Preserve the recovery contract
+                    // without adding an extra round trip to healthy writes.
+                    engine_core::recovery::ensure_healthy()
+                        .await
+                        .map_err(crate::recovery::recovery_error)?;
                     return Err(EngineError::from(TwmqError::Runtime {
                         message: format!("Cannot check EOA admission capacity: {other}"),
                     }));

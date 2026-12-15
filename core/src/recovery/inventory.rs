@@ -138,6 +138,29 @@ impl RecoveryJournal {
         Ok(snapshot)
     }
 
+    /// An individual pool read can exceed the page byte budget. Check
+    /// the exact same scope predicate inside the snapshot before decoding
+    /// an admission, any of its attempts or terminal evidence in Rust.
+    pub async fn pool_execution_snapshot(
+        self: &Arc<Self>,
+        pool: &str,
+        id: &str,
+    ) -> Result<Option<ExecutionSnapshot>> {
+        let (pool, id) = (pool.to_owned(), id.to_owned());
+        let snapshot = self
+            .db(move |conn| {
+                if !conn.prepare_cached(SNAPSHOT_COST)?.exists([&id, &pool])? {
+                    return Ok(None);
+                }
+                read_execution(conn, &id)?
+                    .ok_or(RecoveryError::Storage)
+                    .map(Some)
+            })
+            .await?;
+        self.ensure_healthy().await?;
+        Ok(snapshot)
+    }
+
     /// Capture an ordered page under the owner's DB lock. Never give a
     /// caller provisional data or expose a prefix if any read fails.
     pub async fn pool_execution_page(

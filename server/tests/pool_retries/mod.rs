@@ -210,19 +210,23 @@ fn change_roster(dir: &std::path::Path, old: &PoolAddresses) {
 }
 
 async fn serve(
-    chain: &str,
+    chain: Option<&str>,
     client: twmq::redis::Client,
     namespace: &str,
 ) -> (EngineServerState, String, EngineServer) {
     let config = thirdweb_engine::EvmRpcConfig {
-        endpoints: [(
-            "31337".into(),
-            engine_core::chain::RpcEndpointConfig {
-                url: chain.into(),
-                ..Default::default()
-            },
-        )]
-        .into(),
+        endpoints: chain
+            .into_iter()
+            .map(|url| {
+                (
+                    "31337".into(),
+                    engine_core::chain::RpcEndpointConfig {
+                        url: url.into(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
         ..Default::default()
     };
     let state = state_with_config(
@@ -316,7 +320,7 @@ async fn projected_retries() {
     );
     let rpc = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     let mut redis = client.get_connection_manager().await.unwrap();
-    let (state, base, mut server) = serve(&chain, client, namespace).await;
+    let (state, base, mut server) = serve(Some(&chain), client.clone(), namespace).await;
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
@@ -403,9 +407,54 @@ async fn projected_retries() {
                 );
             }
         }
+        // Retiring the endpoint cannot make an archived ID new, or
+        // permit a changed request. Exercise the actual HTTP router.
+        let (_, retired_url, mut retired) = serve(None, client, namespace).await;
+        let mut retired_count = 0;
+        for case in cases
+            .iter()
+            .filter(|c| c.family == "evm" && c.full == 0 && matches!(c.answer, "archived" | "held"))
+        {
+            let t = &intents[&case.key()];
+            case.submit(&http, &retired_url, t, false).await;
+            Case {
+                request: "changed",
+                answer: "conflict",
+                ..*case
+            }
+            .submit(&http, &retired_url, t, false)
+            .await;
+            retired_count += 1;
+        }
+        assert!(retired_count > 0);
+        retired.shutdown().await.unwrap();
+
         let after = RecoveryJournal::status(&path).unwrap();
         assert_eq!(before.checkpoint, after.checkpoint);
         assert_eq!(count, cases.len());
+        // A wrong-type capacity key plus a lost checkpoint used to
+        // surface as a generic 500 before the reservation health gate.
+        let _: () = redis
+            .del(format!("{namespace}:recovery:checkpoint"))
+            .await
+            .unwrap();
+        for key in &keys {
+            let _: () = redis.set(key, "unavailable").await.unwrap();
+        }
+        let case = cases
+            .iter()
+            .find(|c| c.family == "evm" && c.answer == "resume")
+            .unwrap();
+        Case {
+            answer: "held",
+            ..*case
+        }
+        .submit(&http, &base, &intents[&case.key()], false)
+        .await;
+        assert_eq!(
+            RecoveryJournal::status(&path).unwrap().admissions,
+            before.admissions
+        );
         if let Some(out) = std::env::var_os("ENGINE_TLC_RETRY_RESULTS") {
             std::fs::write(
                 PathBuf::from(out).join("retries"),

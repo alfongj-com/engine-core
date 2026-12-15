@@ -1232,7 +1232,7 @@ async fn status_waits_for_continuity_and_keeps_the_first_winning_evidence() {
         assert!(state.projection_pending && state.terminal == 1);
         let reader = tokio::spawn({
             let j = j.clone();
-            async move { j.execution_snapshot("a").await }
+            async move { j.pool_execution_snapshot("pay", "a").await }
         });
         let page = tokio::spawn({
             let j = j.clone();
@@ -1284,4 +1284,39 @@ async fn status_waits_for_continuity_and_keeps_the_first_winning_evidence() {
         drop(j);
         f.cleanup(&[]).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn pool_snapshot_filters_before_rust_payload_and_evidence_decoding() {
+    let fixture = Fixture::fresh();
+    fixture.initialize().await;
+    let journal = fixture.open().await;
+    let mut input = request("other");
+    input["signingCredential"] = json!(crate::credentials::SigningCredential::EvmPool {
+        pool: "elsewhere".into(),
+        address: alloy::primitives::Address::repeat_byte(0x11),
+        finality: crate::finality::FinalityPolicy::Finalized,
+    });
+    admit(&journal, "eoa", "other", input).await;
+    // Valid SQLite JSON, with an unrelated field exceeding serde_json's
+    // recursion limit. Decoding even one out-of-scope row would fail.
+    journal.db(|conn| {
+        let nested = format!("{}0{}", "[".repeat(150), "]".repeat(150));
+        conn.execute("UPDATE admissions SET payload=json_set(payload,'$.extra',json(?)) WHERE id='other'", [nested])?;
+        Ok(())
+    }).await.unwrap();
+    assert!(
+        journal
+            .pool_execution_snapshot("pay", "other")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        journal
+            .pool_execution_snapshot("elsewhere", "other")
+            .await
+            .is_err()
+    );
 }

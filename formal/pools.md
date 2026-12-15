@@ -594,7 +594,10 @@ while an acknowledgement is pending and after losing the checkpoint.
 [Kani](rust/src/lib.rs) compares the production subtraction rule with
 a wider sum for all three row lengths and any remaining budget. The
 HTTP limit of 32 positions and the eight concurrent permits have
-executable boundary tests. The byte budget applies to the stored fields
+executable boundary tests. [StatusReaders](tla/StatusReaders.tla) models
+the shared GET and page budget with three readers competing for two slots.
+A disconnect leaves the permit with the database task. Both routes check
+pool membership before deserializing an admission in Rust. The byte budget applies to the stored fields
 loaded for matching positions. It does not bound SQLite's internal work,
 the decoded Rust heap size or latency. Each request is independent.
 

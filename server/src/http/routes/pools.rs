@@ -272,20 +272,46 @@ pub async fn submit_solana(
 #[utoipa::path(get, path="/pools/{pool}/transactions/{id}", tag="Pools", operation_id="getPoolTransaction",
     params(("pool"=String, Path), ("id"=String, Path), ("x-engine-signing-token"=String, Header)),
     responses((status=200, description="Durable status and public identity", body=SuccessResponse<PoolStatus>),
-              (status=404, description="No such pool transaction")))]
+              (status=404, description="No such pool transaction"),
+              (status=429, description="Too many concurrent status reads"),
+              (status=503, description="Evidence unavailable or inconsistent")))]
 /// Read the durable assignment and outcome, including after queue history expires.
 pub async fn pool_status(
     _: PoolAuth,
     Path((pool, id)): Path<(String, String)>,
 ) -> Result<Response, ApiEngineError> {
     validate_id(&id)?;
-    let Some(status) = status::load(&journal()?, &pool, &id).await? else {
-        return Ok(unknown_transaction());
-    };
-    Ok(Json(SuccessResponse::new(status)).into_response())
+    Ok(status_read(async move {
+        let Some(status) = status::load(&journal()?, &pool, &id).await? else {
+            return Ok(unknown_transaction());
+        };
+        Ok(Json(SuccessResponse::new(status)).into_response())
+    })
+    .await?)
 }
 
-static PAGE_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static STATUS_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+/// A disconnected HTTP caller must not return capacity while the database
+/// snapshot or its publication check is still running. GET and POST share
+/// the same admission budget and never wait in an unbounded queue.
+async fn status_read(
+    read: impl Future<Output = Result<Response, EngineError>> + Send + 'static,
+) -> Result<Response, EngineError> {
+    let slot = STATUS_READERS
+        .try_acquire()
+        .map_err(|_| EngineError::Overloaded {
+            message: "Too many concurrent status reads".into(),
+        })?;
+    tokio::spawn(async move {
+        let _slot = slot;
+        read.await
+    })
+    .await
+    .map_err(|_| EngineError::RecoveryRequired {
+        message: "Status read interrupted".into(),
+    })?
+}
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -318,15 +344,7 @@ pub async fn pool_statuses(
     for id in &ids {
         validate_id(id)?;
     }
-    // A cancelled HTTP future must not return capacity while the detached
-    // database read or its publication check is still running.
-    let slot = PAGE_READERS
-        .try_acquire()
-        .map_err(|_| EngineError::Overloaded {
-            message: "Too many concurrent status pages".into(),
-        })?;
-    let read = tokio::spawn(async move {
-        let _slot = slot;
+    Ok(status_read(async move {
         let page = journal()?
             .pool_execution_page(pool.clone(), ids)
             .await
@@ -343,10 +361,7 @@ pub async fn pool_statuses(
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Json(SuccessResponse::new(rows)).into_response())
-    });
-    Ok(read.await.map_err(|_| EngineError::RecoveryRequired {
-        message: "Status page interrupted".into(),
-    })??)
+    }).await?)
 }
 
 fn unknown_transaction() -> Response {

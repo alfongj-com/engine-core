@@ -274,7 +274,8 @@ send the same transfer under another ID.
 - A page can load at most 1 MiB of matching stored requests, latest EVM
   attempts and terminal witnesses. Repetitions count. On HTTP `413`,
   split the page or use the GET for one large record.
-- Start with one reader. At most eight pages can run at once. Back off
+- Start with one reader. Single-ID GETs and status pages share eight slots.
+  Disconnecting retains the slot until the underlying read ends. Back off
   with jitter on `429`. An unhealthy journal returns `503`. Keep all
   unresolved rows and investigate the recovery status.
 - Each page has its own snapshot. An older response can arrive later.

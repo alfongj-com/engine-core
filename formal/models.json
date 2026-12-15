@@ -3724,5 +3724,35 @@
     "config": "SolanaPreparation_restore.cfg",
     "expected": "invariant:NeverResumed",
     "kind": "witness"
+  },
+  {
+    "module": "StatusReaders",
+    "config": "StatusReaders.cfg",
+    "expected": "pass",
+    "kind": "positive"
+  },
+  {
+    "module": "StatusReaders",
+    "config": "StatusReaders_get.cfg",
+    "expected": "invariant:Bound",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusReaders",
+    "config": "StatusReaders_cancel.cfg",
+    "expected": "invariant:CapacityHeld",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusReaders",
+    "config": "StatusReaders_foreign.cfg",
+    "expected": "invariant:Scoped",
+    "kind": "fault"
+  },
+  {
+    "module": "StatusReaders",
+    "config": "StatusReaders_mixed.cfg",
+    "expected": "invariant:NoMix",
+    "kind": "witness"
   }
 ]

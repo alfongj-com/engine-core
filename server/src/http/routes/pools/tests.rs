@@ -168,3 +168,41 @@ fn solana_rejects_extra_signers_ambiguous_inputs_and_oversized_compiled_messages
         );
     }
 }
+
+#[tokio::test]
+async fn disconnected_status_reads_hold_the_shared_get_and_page_budget() {
+    let held = STATUS_READERS.try_acquire_many(7).unwrap();
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, finish) = tokio::sync::oneshot::channel();
+    let request = tokio::spawn(status_read(async move {
+        entered.send(()).unwrap();
+        finish.await.unwrap();
+        Ok(unknown_transaction())
+    }));
+    started.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    let id = "intent".to_owned();
+    let single = pool_status(PoolAuth, Path(("pay".into(), id.clone()))).await;
+    let page = pool_statuses(
+        PoolAuth,
+        Path("pay".into()),
+        EngineJson(StatusRequest {
+            transaction_ids: vec![id],
+        }),
+    )
+    .await;
+    for response in [single, page] {
+        let response = response.unwrap_err().into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()["retry-after"], "1");
+    }
+    release.send(()).unwrap();
+    let released =
+        tokio::time::timeout(std::time::Duration::from_secs(2), STATUS_READERS.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+    drop((held, released));
+    assert_eq!(STATUS_READERS.available_permits(), 8);
+}

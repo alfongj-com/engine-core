@@ -73,7 +73,7 @@ pub(super) async fn load(
     id: &str,
 ) -> Result<Option<PoolStatus>, EngineError> {
     let Some(snapshot) = journal
-        .execution_snapshot(id)
+        .pool_execution_snapshot(pool, id)
         .await
         .map_err(crate::recovery::recovery_error)?
     else {

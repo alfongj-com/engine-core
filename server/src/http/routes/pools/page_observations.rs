@@ -191,7 +191,7 @@ pub(super) async fn pages(
         (StatusCode::OK, json!({"result":vec![Value::Null;32]}))
     );
     {
-        let permits = super::super::super::PAGE_READERS
+        let permits = super::super::super::STATUS_READERS
             .try_acquire_many(8)
             .unwrap();
         let (code, body) = post(app, "pay", &auth, accepted.clone()).await;
