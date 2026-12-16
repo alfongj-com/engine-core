@@ -186,7 +186,7 @@ on your own hardware before choosing a deployment size.
    existing pool, [add or drain members](signer-pools.md#5-add-or-retire-addresses)
    while preserving the keys for unfinished work.
 2. Copy the reviewed values into your [service environment](operations.md#observe-and-tune)
-   or [Compose environment file](../server/DOCKER.md#1-set-up-a-new-private-environment-file).
+   or [Compose environment file](../server/DOCKER.md#1-create-private-settings-for-engine-and-redis).
    Queue settings affect **the whole Engine process**. The tuner never
    edits a deployment, provisions permanent keys or changes finality.
 3. Validate representative calls on staging with headroom. Watch unsigned

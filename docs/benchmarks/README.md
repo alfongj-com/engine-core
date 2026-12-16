@@ -941,14 +941,16 @@ versions. [Signing dependencies and remaining risks](../design/dependency-securi
 ### Verification results
 
 The [verification suite](../../formal/README.md) checks behavior separately
-from timing. The macOS workspace and Redis runs recorded **551 Rust
-test passes**. These include targeted executions of tests that require
-a disposable Redis. We also ran 22 Rust reference tests, 298 Python
-driver tests, 28 Node.js tests, 50 runner checks and all
-18 local process scenarios. The scenarios include crashes, lost
+from timing. On [08adf98](https://github.com/alfongj-com/engine-core/commit/08adf98734205fcde4aa6680079af6d529912e5e),
+`just test` recorded **580 Rust test passes** on macOS, including
+targeted runs against a disposable Redis, 327 Python tests and 32 Node.js
+tests. `just verify` also passed 61 runner checks and 24 Rust reference tests.
+The [Linux run](https://github.com/alfongj-com/engine-core/actions/runs/49676051097)
+passed all 15 local-chain scenarios. All 12 scenarios that reported a
+duplicate effect count reported zero. These runs exercise crashes, lost
 responses, queue loss, Redis rollback and EVM reorgs.
 
-Two more local checks exercised pool recovery and size limits.
+Two earlier local checks exercised pool recovery and size limits.
 
 - Eight successive process kills raced overlapping submissions to both
   families. On the last cut, 558 IDs had durable records and clients had
@@ -962,8 +964,14 @@ Two more local checks exercised pool recovery and size limits.
 
 ### Linux and Docker
 
-The Linux arm64 builder passed the same 551 Rust test executions with
-a disposable Redis and no external network during the tests. The build
+The updated [Compose deployment](../../server/DOCKER.md) uses an
+authenticated, memory-bounded Redis primary. We checked credential
+handling, health, provisioning, restart, reattachment and adding signers.
+Run the [demo](../../LOCAL_TESTING.md#fastest-end-to-end-check) with
+disposable keys before setting up a persistent journal.
+
+In an earlier deployment check the Linux arm64 builder passed 551 Rust
+test executions with a disposable Redis and no external network. The build
 context included 293 files and excluded planted test keys, a journal,
 environment files and local settings. We ran the [Compose deployment](../../server/DOCKER.md)
 on a disposable virtual machine. Its chain was a separate local Anvil node.
@@ -983,13 +991,19 @@ These deployment checks are separate from the throughput runs.
 
 ### State space and Rust checks
 
-- TLC exhausted 68 positive configurations across 47 models. The sum of
-  per-configuration distinct state counts was 11,704,833. Another 374 fault
-  cases, 129 reachability witnesses and 20 boundary cases produced their
+The macOS and [Linux checks](https://github.com/alfongj-com/engine-core/actions/runs/49676051006)
+agreed on every model outcome, Rust assertion and replay observation on
+`08adf98`. This snapshot counts a configuration as successful only when it
+produces the specified result.
+
+- TLC exhausted 77 positive configurations across 56 models. The sum of
+  per-configuration distinct state counts was 11,695,593. Another 408 fault
+  cases, 141 reachability witnesses and 20 boundary cases produced their
   required counterexamples. [Per-model results](models.csv)
-- Kani verified 43 properties and the suite rejected 101 deliberately broken
-  variants. Two harnesses check [fee composition](../../formal/fees.md#exact-arithmetic-argument)
-  using symbolic helper returns. The [history invariant](../../formal/pools.md#history-invariant)
+- Kani verified 45 properties. The suite rejected 107 deliberately broken
+  variants at their named assertions. The [fee proofs](../../formal/fees.md#exact-arithmetic-argument)
+  cover every `u32` multiplier for the capped replacement calculation.
+  The [history invariant](../../formal/pools.md#history-invariant)
   covers sequences of journal policy decisions. [108 database cases](../../formal/pools.md#journal-transition-tests)
   check the real SQLite and Redis transitions against the decision table.
 - [Model replay](../../formal/pools.md#replay-the-journal) exercised all 2,514

@@ -184,16 +184,24 @@ senders control of the same account or move a pending request to a pool.
 2. Keep the journal path, Redis deployment, execution namespace, signing
    credentials, chain identities and finality policies. Verify the active
    queues have positive worker counts and lease durations. Do **not**
-   initialize the journal again. Start only one owner.
-3. Check health and reconcile a known operation before restoring live
+   initialize the journal again.
+3. If you use the bundled Redis, [configure its private password and memory limits](../server/DOCKER.md#1-create-private-settings-for-engine-and-redis).
+   Recreating Redis changes its process identity. Keep Engine stopped while
+   you [verify and reattach the existing stores](../server/DOCKER.md#restart-and-recovery).
+4. Start one owner. Check health and reconcile a known operation before restoring live
    traffic. A successful startup advances the checkpoint. Old untagged
    execution leases may have to expire. Preserve the latest authority if
    anything fails. A backup made before cutover can be stale after startup.
 
-Two changes affect operators. The administrative idempotency reset now
-returns HTTP 400 for protected or busy queues. Local overload responses
-carry `Retry-After`. Use the [retry rules](signer-pools.md#retry-rules)
-and keep the ID and payload unchanged.
+The administrative idempotency reset returns HTTP 400 for protected or
+busy queues. Local overload responses carry `Retry-After`. Use the
+[retry rules](signer-pools.md#retry-rules) and keep the ID and payload unchanged.
+
+A stalled EVM intent now has a [replacement schedule and history budget](design/eoa-fee-recovery.md#replacement-schedule).
+Replacements stop at 64 signed identities including the original, or when
+the combined payload and wire history would exceed 32 MiB. At the limit, Engine
+can replay and settle existing attempts. Reconcile a blocked nonce before
+sending more work on that address.
 
 For a deployment without a recovery journal, follow the separate
 [legacy cutover](upgrade-from-legacy.md).
@@ -260,6 +268,11 @@ work around an uncertain send. A quarantined transaction can still be included.
 [Recovery protocol and fault boundaries](design/redis-disaster-recovery.md)
 
 ## Rust integration compatibility
+
+Review custom TWMQ hooks before upgrading. Prefer `queue_job` for dispatch.
+The [supported Redis commands](../formal/queue.md#queue-retries) are checked
+before any hook writes. Other commands fail the completion. Keep application
+keys separate from queue state.
 
 Recompile clients that import workspace crates. Exhaustive matches on
 `SigningCredential` must handle the new `EvmPool` and `SolanaPool` variants.
