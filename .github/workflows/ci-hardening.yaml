@@ -70,6 +70,7 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
           python3 -m unittest discover -s scripts -p 'capacity*test.py' -v
+          python3 scripts/benchmarks/report.py /tmp/engine-core-results.html
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
@@ -184,6 +185,7 @@ jobs:
             /tmp/local-redis-*.json
             /tmp/local-solana-*.json
             /tmp/pooled-journal-replay.json
+            /tmp/engine-core-results.html
           if-no-files-found: ignore
       - name: Dependency advisories
         run: |

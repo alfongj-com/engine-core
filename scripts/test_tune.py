@@ -441,26 +441,46 @@ class RecordedTuning(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / 'docs/benchmarks/tuning.csv'
         with path.open() as f:
             evidence = list(csv.DictReader(f))
-        campaigns = [evm('--rates', '20', '40', '80', '120', '--signers', '1', '2', '5', '--max-window', '128'),
-                     tune.arguments('--chain solana --chain-id local --target-tps 200 --signers 1 2'.split())]
-        self.assertEqual({r['chain'] for r in evidence}, {a.target for a in campaigns})
-        for args in campaigns:
-            rows = [r for r in evidence if r['chain'] == args.target]
-            order = iter(rows)
+        campaigns = {
+            'evm-10': '--chain evm --chain-id 10 --rates 20 40 80 120 --signers 1 2 5 --max-window 128',
+            'solana-local': '--chain solana --chain-id local --target-tps 200 --signers 1 2',
+            'evm-256': '--chain evm --chain-id 31337 --rates 100 150 200 --signers 256 --windows 50 --concurrency 2',
+            'evm-auto': '--chain evm --chain-id 31337 --target-tps 200 --signers 256 --windows 50',
+            'solana-300': '--chain solana --chain-id local --target-tps 300 --signers 1 --workers 320 384 512',
+            'evm-width': '--chain evm --chain-id 31337 --target-tps 200 --signers 256 --windows 50 --concurrency 1 2 4',
+        }
+        self.assertEqual({r['search'] for r in evidence}, set(campaigns))
+        for name, flags in campaigns.items():
+            with self.subTest(search=name):
+                rows = [r for r in evidence if r['search'] == name]
+                self.replay_search(tune.arguments(flags.split()), rows)
 
-            def replay(setting, rate, phase):
-                row = next(order)
-                self.assertEqual((int(row['offer_tps']), row['phase']), (rate, phase))
-                self.assertEqual(int(row['load_s']), args.hold_seconds if phase == 'hold' else args.seconds)
-                self.assertEqual(int(row['scheduled']), rate * int(row['load_s']))
-                self.assertEqual(sum(map(int, row['per_signer'].split())), int(row['settled']))
-                self.assertEqual(int(row['settled']), int(row['accepted']))
-                self.assertEqual(setting, Setting(int(row['signers']), window=int(row['window'] or 0),
-                                                 workers=int(row['workers']), concurrency=int(row['concurrency'] or 32),
-                                                 poll_seconds=int(row['poll_s'] or 1),
-                                                 status_batch_ms=int(row['status_batch_ms'] or 5)))
-                return dict(passed=row['passed'] == 'True', trial=row['trial'])
+    def replay_search(self, args, rows):
+        self.assertEqual([int(r['trial']) for r in rows], list(range(1, len(rows) + 1)))
+        self.assertEqual({r['chain'] for r in rows}, {args.target})
+        order = iter(rows)
 
-            _, _, picked = tune.search(args.rates, settings(args), tune.chain_profile(args), replay)
-            self.assertIsNone(next(order, None))
-            self.assertEqual([p['trial'] for p in picked], [r['trial'] for r in rows if r['selected'] == 'True'])
+        def replay(setting, rate, phase):
+            row = next(order)
+            self.assertEqual((int(row['offer_tps']), row['phase']), (rate, phase))
+            self.assertEqual(int(row['load_s']), args.hold_seconds if phase == 'hold' else args.seconds)
+            self.assertEqual(int(row['scheduled']), rate * int(row['load_s']))
+            counts = list(map(int, row['per_signer'].split()))
+            self.assertEqual(len(counts), setting.members)
+            self.assertEqual(sum(counts), int(row['settled']))
+            self.assertEqual(int(row['settled']), int(row['accepted']))
+            self.assertIn(row['selected'], ('True', 'False'))
+            self.assertEqual(row['passed'], str(not row['reason']))
+            if row['passed'] == 'True':
+                self.assertEqual(row['scheduled'], row['settled'])
+                self.assertGreater(min(counts), 0)
+            self.assertEqual(setting, Setting(int(row['signers']), window=int(row['window'] or 0),
+                                             workers=int(row['workers']), concurrency=int(row['concurrency'] or 32),
+                                             poll_seconds=int(row['poll_s'] or 1),
+                                             status_batch_ms=int(row['status_batch_ms'] or 5)))
+            return dict(passed=row['passed'] == 'True', trial=row['trial'])
+
+        choice = tune.search(args.rates, settings(args), tune.chain_profile(args), replay)
+        self.assertIsNone(next(order, None))
+        picked = choice[2] if choice else []
+        self.assertEqual([p['trial'] for p in picked], [r['trial'] for r in rows if r['selected'] == 'True'])

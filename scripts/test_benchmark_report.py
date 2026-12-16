@@ -43,7 +43,9 @@ class BenchmarkReader(unittest.TestCase):
         cls.data = {k: report.load(k) for k in ('single', 'steady', 'pools')}
 
     def test_chart_text_bars_and_radio_panels_are_in_the_file(self):
-        source = dict(self.data, signers=report.load('signers'))
+        source = dict(self.data, signers=report.load('signers'), repeat=report.load('repeat'),
+                      confirm=report.load('confirm'), sized=report.load('sized'), width=report.load('width'),
+                      mixed=report.load('mixed'))
         document = report.report(source)
         parsed = Markup(document)
         self.assertEqual(parsed.scripts, [{'type': 'application/json', 'id': 'data'}])
@@ -51,6 +53,9 @@ class BenchmarkReader(unittest.TestCase):
         self.assertNotIn('https://', document)
         self.assertIn("default-src 'none'", document)
         self.assertEqual(len(set(parsed.ids)), len(parsed.ids))
+        for section in ('batches', 'workers', 'traffic', 'five-minutes', 'mixed', 'baseline', 'method'):
+            self.assertIn(f'href="#{section}"', document)
+            self.assertIn(section, parsed.ids)
         self.assertEqual(parsed.labels, [control['id'] for control in parsed.inputs])
         for control in parsed.inputs:
             self.assertEqual(control['type'], 'radio')
@@ -59,13 +64,16 @@ class BenchmarkReader(unittest.TestCase):
             self.assertEqual([True for r in parsed.inputs if r['name'] == name and 'checked' in r], [True])
         html, payload = document.split('<script type="application/json" id="data">')
         self.assertEqual(json.loads(payload.split('</script>')[0]), source)
-        self.assertIn('2.32× faster', html)
-        self.assertIn('3.52× faster', html)
+        for table, key in [('single', 'settled_s'), ('steady', 'last_s')]:
+            for family in ('evm', 'solana'):
+                main, new = [report.med([r for r in source[table] if r['family'] == family
+                                         and r['build'] == build], key) for build in ('main', 'new')]
+                self.assertIn(f'{main / new:.2f}× faster', html)
         self.assertGreater(parsed.bars, 35)
         self.assertEqual(html.split('</section>')[0].count('class="track"'), 16)
 
     def test_published_tables_match_audited_medians(self):
-        rows = report.load('signers')
+        rows = report.load('repeat')
         batches = report.batches(rows)
         self.assertEqual(len([r for r in rows if r['mode'] == 'batch']), 48)
         for doc in ('README.md', 'docs/performance.md'):
@@ -75,21 +83,163 @@ class BenchmarkReader(unittest.TestCase):
                 values = [f"{12_800 / report.med(trials, 'settled_s'):.1f}" for trials in batches[k].values()]
                 self.assertIn('| ' + ' | '.join(values) + ' |', text, (doc, k))
 
+    def test_comparison_validates_both_batch_sets_and_each_fixed_offer(self):
+        source = dict(self.data, signers=report.load('signers'), repeat=report.load('repeat'))
+        html = report.report(source)
+        text = (report.DATA.parent / 'performance.md').read_text(encoding='utf-8')
+        old, current = (report.batches(source[key]) for key in ('signers', 'repeat'))
+        for k in report.OVERVIEW:
+            for n in report.SIZES:
+                prev, now = (report.BATCH / report.med(t[k][n], 'settled_s') for t in (old, current))
+                self.assertIn(f'<td>{n}</td><td>{prev:.1f}</td><td>{now:.1f}</td>'
+                              f'<td>{100 * (now / prev - 1):+.1f}%</td>', html)
+            for duration, repetitions in ((120, 3), (300, 1)):
+                cells = []
+                for n in report.SIZES:
+                    trials = [r for r in source['repeat'] if r['mode'] == 'open_loop' and
+                              (r['load_s'], r['workload'], r['members']) == (duration, k, n)]
+                    passing = [v for v in report.groups(trials, 'offered_tps').values()
+                               if len(v) == repetitions and all(r['qualified'] for r in v)]
+                    best = max(passing, key=lambda v: v[0]['offered_tps'], default=None)
+                    cells.append(f"{report.med(best, 'terminal_tps'):.1f} / {best[0]['offered_tps']}" if best else '—')
+                self.assertIn('| ' + ' | '.join(cells) + ' |', text, (k, duration))
+        source['signers'][0]['audited'] = False
+        with self.assertRaises(ValueError):
+            report.report(source)
+
+    def test_rerun_requires_the_same_schedule_and_keeps_misses(self):
+        earlier = report.load('signers')
+        current = deepcopy(earlier)
+        for r in current:
+            if r['workload'] == 'fixed' and r['members'] == 1 and r['mode'] == 'open_loop':
+                r.update(qualified=False, reason='late client')
+        html = report.report(dict(self.data, signers=earlier, repeat=current))
+        self.assertIn('15 of 16 setups passed again', html)
+        self.assertNotIn('href="#workers"', html)
+        self.assertNotIn('href="#mixed"', html)
+        self.assertIn('<td>1</td><td>—</td><td>—</td><td>0 / 6</td>', html)
+        self.assertIn('Repeated trials · all runs', html)
+        self.assertEqual(html.count('id="five-minutes"'), 1)
+        with self.assertRaises(ValueError):
+            report.repeat_comparison(earlier, current[:-1])
+        for key in ('order', 'members', 'offered_tps', 'load_s', 'workers', 'status_batch_ms'):
+            corrupted = current[:-1] + [dict(current[-1], **{key: 999})]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                report.repeat_comparison(earlier, corrupted)
+        with self.assertRaises(ValueError):
+            report.repeat_comparison(earlier, current[:-1] + [dict(current[-1], audited=False)])
+
+    def test_confirmation_requires_three_short_passes_and_one_hold_at_one_offer(self):
+        reference = report.load('signers')
+        live = list(reference)
+        one = next(r for r in live if r['workload'] == 'fixed' and r['members'] == 1 and r['load_s'] == 300)
+        live.remove(one)
+        again = dict(one, order=len(live) + 1)
+        key = 'fixed', 1
+        self.assertNotIn(key, report.confirmed_offers(live, []))
+        self.assertEqual(report.confirmed_offers(live, [again])[key], 45)
+        self.assertNotIn(key, report.confirmed_offers(live, [dict(again, qualified=False, reason='late')]))
+        for bad in [dict(again, run='2'), dict(again, order=1), dict(again, workers=101), dict(again, audited=False)]:
+            with self.assertRaises(ValueError):
+                report.confirmed_offers(live, [bad])
+        with self.assertRaises(ValueError):
+            report.confirmed_offers(reference, [dict(again, order=len(reference) + 1)])
+
+    def test_confirmed_table_matches_published_runs(self):
+        rows = report.load('repeat') + report.load('confirm')
+        published = (report.DATA.parent / 'performance.md').read_text(encoding='utf-8')
+        for k in report.OVERVIEW:
+            cells = []
+            for n in report.SIZES:
+                selected = [r for r in rows if r['mode'] == 'open_loop' and r['workload'] == k and r['members'] == n]
+                offers = []
+                for (offer,), group in report.groups(selected, 'offered_tps').items():
+                    if sorted(r['load_s'] for r in group) == [120, 120, 120, 300] and all(r['qualified'] for r in group):
+                        offers.append(offer)
+                cells.append(str(max(offers, default='—')))
+            self.assertIn('| ' + ' | '.join(cells) + ' |', published, k)
+
+    def test_mixed_results_require_matching_workloads_and_verified_settlements(self):
+        original, rows = self.data['pools'], report.load('mixed')
+        html = report.mixed_results(original, rows)
+        self.assertIn('Both chains · updated engine', html)
+        self.assertIn('one hour', html)
+        text = (report.DATA.parent / 'performance.md').read_text(encoding='utf-8')
+        for r in rows:
+            self.assertIn(f"| {report.label(r)} | {r['members']} | {r['load_s']:,} | {r['offered_tps']} | "
+                          f"{r['accepted']:,} | {r['drops']} | {r['failures']} | {r['terminal_tps']:.1f} | "
+                          f"{r['settled_s']:.1f} | {r['p99_ms']:.1f} | {'Pass' if r['qualified'] else 'Miss'} |", text)
+        for patch in (dict(workers=256), dict(accepted=0), dict(audited=False), dict(invalid_journal_rows=1),
+                      dict(chain='solana'), dict(load_s=120), dict(per_signer='0 0')):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                report.mixed_results(original, [dict(rows[0], **patch), *rows[1:]])
+        with self.assertRaises(ValueError):
+            report.mixed_results(original, rows[:-1])
+
+    def test_worker_comparison_keeps_the_same_window_signers_and_offer(self):
+        primary = report.load('repeat')
+        sized = report.load('sized')
+        text = (report.DATA.parent / 'performance.md').read_text(encoding='utf-8')
+        self.assertEqual(len(sized), 15)
+        for r in sized:
+            self.assertEqual((r['members'], r['workers'], r['chain']), (256, 256, 'evm'))
+            self.assertEqual(r['invalid_journal_rows'], 0)
+            if r['audited']:
+                report.check_profile(r, evm_workers=256)
+                self.assertEqual(r['accepted'], r['final'])
+            else:
+                self.assertEqual(r['mode'], 'batch')
+                self.assertLess(r['final'], r['accepted'])
+                self.assertIsNone(r['total_tps'])
+            self.assertEqual(r['accepted'] + r['drops'] + r['failures'], r['scheduled'])
+        for window, offer in ((50, 200), (1024, 150)):
+            for workers, records in ((100, primary), (256, sized)):
+                rows = [r for r in records if (r['evm_window'], r['members'], r['workers']) == (window, 256, workers)]
+                batch = [r for r in rows if r['mode'] == 'batch']
+                self.assertEqual(len(batch), 3)
+                passed = sum(r['audited'] and r['final'] == report.BATCH for r in batch)
+                tests = [r for r in rows if r['offered_tps'] == offer]
+                self.assertEqual(sorted(r['load_s'] for r in tests), [120, 120, 120, 300])
+                total = sum(r['qualified'] for r in tests if r['load_s'] == 120)
+                hold, = (r['qualified'] for r in tests if r['load_s'] == 300)
+                speed = (f"{report.BATCH / report.med(batch, 'settled_s'):.1f}" if passed == 3
+                         else f"— ({passed}/3)")
+                self.assertIn(f"| {window:,} | {workers} | {speed} | {offer} | {total}/3 | "
+                              f"{'Pass' if hold else 'Miss'} |", text)
+
+    def test_timed_out_bursts_cannot_be_counted_as_completed_work(self):
+        sized, width = report.load('sized'), report.load('width')
+        html = report.burst_comparison(sized, width)
+        missing = [r for r in sized + width if not r['audited']]
+        self.assertIn(f'{len(missing)} of 24 batches exceeded', html)
+        self.assertTrue(missing)
+        for r in missing:
+            self.assertIn(f"<td>{r['final']:,}</td><td>{r['accepted'] - r['final']:,}</td>", html)
+        for patch in (dict(total_tps=25.7), dict(settled_s=480), dict(audited=True), dict(final=12_800),
+                      dict(reason=''), dict(workers=100), dict(qualified=True), dict(invalid_journal_rows=1)):
+            mutated = [dict(r, **patch) if r is missing[0] else r for r in sized + width]
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                report.burst_comparison(mutated[:len(sized)], mutated[len(sized):])
+        with self.assertRaises(ValueError):
+            report.burst_comparison(sized, width[:-1])
+
     def test_static_chart_labels_and_bar_lengths_match_the_settled_rates(self):
-        rows = report.load('signers')
+        rows = report.load('repeat')
         batches = report.batches(rows)
-        chart = ElementTree.parse(report.DATA / 'signers.svg')
+        chart = ElementTree.parse(report.DATA / 'repeat.svg')
         for k in report.OVERVIEW:
             for n in report.SIZES:
                 with self.subTest(profile=k, signers=n):
                     batch = report.BATCH / report.med(batches[k][n], 'settled_s')
-                    passing, = (r for r in rows if r['workload'] == k and r['members'] == n
-                                and r['load_s'] == 300 and r['qualified'])
-                    final_minute = passing['terminal_tps']
+                    passing = max((r for r in rows if r['workload'] == k and r['members'] == n
+                                   and r['load_s'] == 300 and r['qualified']),
+                                  key=lambda r: r['offered_tps'], default=None)
+                    final_minute = passing['terminal_tps'] if passing else 0
                     point = chart.find(f".//{{*}}g[@id='{k}-{n}']")
                     self.assertIsNotNone(point)
                     labels = [t.text for t in point.findall('{*}text')]
-                    self.assertEqual(labels, [str(n), f'{batch:.1f}', f'{final_minute:.1f}'])
+                    last = f'{final_minute:.1f}' if passing else '—'
+                    self.assertEqual(labels, [str(n), f'{batch:.1f}', last])
                     # Each pair shares the same 216-unit axis from 0 to 600 TPS.
                     upper, lower = point.findall('{*}rect')
                     self.assertAlmostEqual(float(upper.get('width')) * 600 / 216, batch, delta=.002)
@@ -101,7 +251,7 @@ class BenchmarkReader(unittest.TestCase):
         self.assertEqual(len(timed), 104)
         self.assertEqual(sum(r['qualified'] for r in timed), 81)
         rates = report.paced_results(rows)
-        text = (report.DATA.parent / 'performance.md').read_text(encoding='utf-8')
+        text = (report.DATA / 'earlier-signers.md').read_text(encoding='utf-8')
         for k in report.OVERVIEW:
             cells = []
             for n in report.SIZES:
@@ -125,7 +275,7 @@ class BenchmarkReader(unittest.TestCase):
         chart = report.longer_checks(rows)
         self.assertEqual(chart.count('class="lower"'), 7)
         self.assertEqual(chart.count('class="miss"'), 7)
-        text = (report.DATA.parent / 'performance.md').read_text(encoding='utf-8')
+        text = (report.DATA / 'earlier-signers.md').read_text(encoding='utf-8')
         for k in report.OVERVIEW:
             cells = []
             for n in report.SIZES:

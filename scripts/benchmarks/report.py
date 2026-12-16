@@ -124,7 +124,7 @@ def bar(x, limit, target=None):
             f'<rect width="{100 * x / limit:.4f}" height="15" fill="currentColor"/>{marker}</svg>')
 
 
-def check_profile(r):
+def check_profile(r, *, evm_workers=100, evm_concurrency=32):
     profile = r['workload']
     context = f"{profile} with {r['members']} signers"
     require(profile in PROFILES and r['chain'] == PROFILES[profile][0].lower()
@@ -134,8 +134,8 @@ def check_profile(r):
             'per-signer totals')
     if r['chain'] == 'evm':
         window = {'fixed': 50, 'wide': 1024, 'narrow': 16}[profile]
-        require(r['evm_window'] == window and r['workers'] == 100 and
-                r['preparation_concurrency'] == r['broadcast_concurrency'] == 32, context)
+        require(r['evm_window'] == window and r['workers'] == evm_workers and
+                r['preparation_concurrency'] == r['broadcast_concurrency'] == evm_concurrency, context)
     else:
         settings = (100, 1, 5) if profile == 'standard' else (256, 5, 25)
         require((r['workers'], r['solana_poll_s'], r['status_batch_ms']) == settings and
@@ -308,8 +308,7 @@ def paced_archive(pools):
     return tabs('load', 'Earlier paced workloads', panels)
 
 
-def paced_results(rows):
-    """Highest tested offer where three independent trials all passed."""
+def repeated_offers(rows):
     timed = [r for r in rows if r['mode'] == 'open_loop']
     rates = {k: {} for k in OVERVIEW}
     for r in timed:
@@ -335,6 +334,12 @@ def paced_results(rows):
                 'rate repetitions')
         if len(trials) == 3 and all(t['qualified'] for t in trials):
             rates[k][n] = max(rates[k].get(n, 0), offer)
+    return timed, rates
+
+
+def paced_results(rows):
+    """For an adaptive search, validate the choices that led to the long trials."""
+    timed, rates = repeated_offers(rows)
     require(all(tuple(g) == SIZES for g in rates.values()), 'missing three-pass rate')
     longer = [r for r in timed if r['load_s'] == 300]
     if longer:
@@ -350,7 +355,7 @@ def paced_results(rows):
     return rates
 
 
-def longer_checks(rows):
+def longer_checks(rows, anchor='five-minutes'):
     trials = [r for r in rows if r['mode'] == 'open_loop' and r['load_s'] == 300]
     if not trials:
         return ''
@@ -385,14 +390,14 @@ def longer_checks(rows):
                    + table('Separate five-minute trials at lower rates',
                            ['Setup', 'Keys', 'First offer/s', 'Lower offer/s', 'Late TPS'], followups))
     count = sum(r['qualified'] for r in checks.values())
-    return ('<h3 class="longer" id="five-minutes">What held for five minutes?</h3>'
+    return (f'<h3 class="longer" id="{anchor}">What held for five minutes?</h3>'
             f'<p>{count} of {len(checks)} setups passed a separate five-minute run at the same offer. '
             'The bars show final-minute settlements per second. These checks did not affect rate selection.</p>'
             + charts
             + reduced + details('Inspect the five-minute checks', paced_table(trials, 'Five-minute checks')))
 
 
-def paced_comparison(rows):
+def paced_comparison(rows, anchor='five-minutes'):
     rates = paced_results(rows)
     options, measured = [], {}
     for k in OVERVIEW:
@@ -413,7 +418,156 @@ def paced_comparison(rows):
               'Measured late TPS is the median of the three final-minute rates. Offered TPS is the scheduled rate. '
               'We stopped testing a rate after its first miss. Different groups tried different rates.</p>'
             + details('Inspect the two-minute trials', tabs('pressure', 'Rate checks by setting', options))
-            + longer_checks(rows))
+            + longer_checks(rows, anchor))
+
+
+def batch_changes(original, values):
+    earlier = batches(original)
+    rows = []
+    for k in OVERVIEW:
+        chain, note, _ = PROFILES[k]
+        require(tuple(earlier.get(k, {})) == SIZES, 'earlier batch coverage')
+        for n in SIZES:
+            old = BATCH / med(earlier[k][n], 'settled_s')
+            new = values[k][n]
+            rows.append([f'{chain} · {note}', n, num(old, 1), num(new, 1), f'{100 * (new / old - 1):+.1f}%'])
+    return details('Compare the same batches before and after review',
+                   '<p>We used the same settings on the same machine at different times. '
+                   'The changes include variation between runs. Both builds already had signer pools.</p>'
+                   + table('Batch settlement rates in transfers per second',
+                           ['Setup', 'Keys', 'Earlier · bd59900', 'Repeat · d510772', 'Change'], rows))
+
+
+def confirmed_offers(repeat, followups):
+    """Only count an offer with four clean runs at exactly the same settings."""
+    require(all(r['mode'] == 'open_loop' and r['order'] == i
+                for i, r in enumerate(followups, len(repeat) + 1)), 'follow-up order')
+    trials, _ = repeated_offers(repeat + followups)
+    confirmed = {}
+    for (k, n, offer), group in groups(trials, 'workload', 'members', 'offered_tps').items():
+        holds = [r for r in group if r['load_s'] == 300]
+        require(len(holds) <= 1 and all(str(r['run']) == '1' for r in holds), 'independent hold')
+        if len(group) == 4 and holds and all(r['qualified'] for r in group):
+            confirmed[k, n] = max(confirmed.get((k, n), 0), offer)
+    return confirmed
+
+
+def confirmation_table(repeat, followups):
+    passed = confirmed_offers(repeat, followups)
+    rows = [[f'{PROFILES[k][0]} · {PROFILES[k][1]}', *(passed.get((k, n), '—') for n in SIZES)]
+            for k in OVERVIEW]
+    return ('<h3 class="longer">Which offers passed four checks?</h3>'
+            '<p>These offers passed three two-minute trials and one five-minute trial at identical settings. '
+            f'We added {len(followups)} trials to fill gaps in the fixed schedule, stepping down after a miss. '
+            'The dash means no offer met all four checks. These offers describe the tested workload on this host.</p>'
+            + table('Confirmed requests per second', ['Setup', '1 address', '5', '10', '256'], rows)
+            + details('Inspect the additional trials', paced_table(followups, 'Additional trials')))
+
+
+# These fields identify a run other than the elapsed dispatch time of a fixed batch.
+CONTROLS = ('workload', 'mode', 'chain', 'members', 'workers', 'run', 'queue_poll_ms',
+            'preparation_concurrency', 'broadcast_concurrency', 'evm_window',
+            'solana_poll_s', 'status_batch_ms', 'solana_recipients', 'scheduled', 'offered_tps')
+
+
+def mixed_results(pools, latest):
+    """Keep shared-server experiments separate from the single-chain search."""
+    original = [r for r in pools if r['workload'] in ('mixed', 'soak')]
+    require(len(original) == len(latest) == 6, 'mixed trial count')
+    for first, r in zip(original, latest):
+        context = f"mixed run {first['run']} / {first['chain']}"
+        counts = list(map(int, r['per_signer'].split()))
+        require(all(first[k] == r[k] for k in CONTROLS) and first['load_s'] == r['load_s']
+                and len(counts) == r['members'] and min(counts) > 0
+                and r['accepted'] + r['drops'] + r['failures'] == r['scheduled']
+                and r['accepted'] == r['final'] == sum(counts) and r['audited']
+                and r['journal_rows'] >= 3 * r['final'] and not r['invalid_journal_rows']
+                and r['qualified'] == (not r['reason']), context)
+    return ('<h3 class="longer" id="mixed">What if both chains share one server?</h3>'
+            '<p>One client offered the same rate to each chain, sharing 64 submission slots. '
+            'Each chain used 180 workers. The first two pairs ran for five minutes and the '
+            'last pair ran for one hour. Each bar shows the final minute on one chain.</p>'
+            + paced_table(latest, 'Both chains · updated engine'))
+
+
+def repeat_comparison(original, repeat):
+    """Compare fixed offers without selecting new ones or dropping missed trials."""
+    require(len(repeat) == len(original), 'repeated trial count')
+    matched = {}
+    for index, (first, trial) in enumerate(zip(original, repeat), 1):
+        require(first['order'] == trial['order'] == index
+                and all(first[k] == trial[k] for k in CONTROLS)
+                and (trial['mode'] == 'batch' or first['load_s'] == trial['load_s']),
+                f'repeated trial {index}')
+        if first['mode'] == 'open_loop' and first['load_s'] == 300 and first['qualified']:
+            key = first['workload'], first['members']
+            require(key not in matched, 'one reference offer per setup')
+            matched[key] = trial
+    require(set(matched) == {(k, n) for k in OVERVIEW for n in SIZES}, 'matched five-minute offers')
+    timed, rates = repeated_offers(repeat)
+    values = {k: {n: matched[k, n]['terminal_tps'] for n in SIZES} for k in OVERVIEW}
+    passes = sum(r['qualified'] for r in matched.values())
+    summary = []
+    for k in OVERVIEW:
+        chain, note, _ = PROFILES[k]
+        for n in SIZES:
+            tests = [r for r in timed if r['workload'] == k and r['members'] == n]
+            long = [r['offered_tps'] for r in tests if r['load_s'] == 300 and r['qualified']]
+            summary.append([f'{chain} · {note}', n, rates[k].get(n, '—'), max(long, default='—'),
+                            f"{sum(r['qualified'] for r in tests)} / {len(tests)}"])
+    return ('<h3 class="longer" id="five-minutes">Did the same five-minute offers hold?</h3>'
+            f'<p>{passes} of {len(matched)} setups passed again at the rate that passed on the earlier build. '
+            'The bars show the new final-minute rate. A miss can reflect client lag or backlog growth even '
+            'when the bar reaches the tick.</p>'
+            + overview(values, 'Late / offered TPS', 1, matched)
+            + '<h3 class="longer">Which offers passed on the fixed schedule?</h3>'
+              '<p>This comparison excludes follow-ups. We repeated every earlier offer, including misses. '
+              'Each column shows the '
+              'highest tested offer that passed all three two-minute trials or one five-minute trial. '
+              'A dash means no offer met that test. These are independent checks at a limited '
+              'set of rates. The last column counts individual passes across both durations.</p>'
+            + table('Passing offers in requests per second',
+                    ['Setup', 'Keys', '2 min × 3', '5 min × 1', 'All passes'], summary)
+            + details('Inspect every repeated offer', paced_table(timed, 'Repeated trials')))
+
+
+def burst_comparison(sized, width):
+    """Keep missed deadlines visible. Never estimate a median from surviving repetitions."""
+    rows = [r for r in sized if r['mode'] == 'batch'] + width
+    by_setting = groups(rows, 'preparation_concurrency', 'evm_window')
+    require(set(by_setting) == {(c, w) for c in (1, 2, 4, 32) for w in (50, 1024)}, 'worker settings')
+    results, misses = [], []
+    for (limit, window), trials in by_setting.items():
+        context = f'256-worker burst, concurrency {limit}, window {window}'
+        require(len(trials) == 3 and {r['run'] for r in trials} == {'1', '2', '3'}, context)
+        passed = []
+        for r in trials:
+            require(r['mode'] == 'batch' and r['chain'] == 'evm' and r['members'] == r['workers'] == 256
+                    and r['broadcast_concurrency'] == limit and r['queue_poll_ms'] == 100
+                    and r['scheduled'] == r['accepted'] == BATCH and r['invalid_journal_rows'] == 0, context)
+            if r['audited'] is False:
+                require(r['qualified'] is False and 0 <= r['final'] < BATCH and 'deadline' in r['reason']
+                        and r['total_tps'] is None and r['settled_s'] is None and not r['per_signer'], context)
+                misses.append([limit, num(window), r['run'], num(r['accepted']), num(r['final']),
+                               num(BATCH - r['final'])])
+                continue
+            check_profile(r, evm_workers=256, evm_concurrency=limit)
+            require(r['audited'] is True and r['final'] == BATCH and r['journal_rows'] >= 3 * BATCH
+                    and r['settled_s'] and r['settled_s'] > 0 and r['total_tps']
+                    and abs(BATCH / r['settled_s'] - r['total_tps']) < .002, context)
+            passed.append(r)
+        speed = num(BATCH / med(passed, 'settled_s'), 1) if len(passed) == 3 else '—'
+        results.append([limit, num(window), f'{len(passed)} / 3', speed])
+    detail = table('Batches still unfinished at the deadline',
+                   ['Limit', 'Window', 'Run', 'Accepted', 'Final', 'Unresolved'], misses) if misses else ''
+    return ('<h3 class="longer" id="workers">What if all 256 EVM senders have a worker?</h3>'
+            '<p>The headline comparison uses 100 EVM workers. In this separate test we used 256 and '
+            'varied the per-worker limit for preparation and broadcast. All batches admitted 12,800 transfers. '
+            f'<b>{len(misses)} of {len(rows)} batches exceeded the 480-second drain deadline.</b> '
+            'A dash means we could not verify all three runs. No rate is reported for that setting.</p>'
+            + table('Batches with 256 senders and 256 workers',
+                    ['Limit per worker', 'Window per sender', 'Audited', 'Median TPS'], results) + detail)
+
 
 
 def report(source):
@@ -421,7 +575,12 @@ def report(source):
     old = batches(pools)
     extra = source.get('signers', [])
     require('signers' not in source or extra, 'empty signer comparison')
-    current = batches(extra) if extra else old
+    repeat = source.get('repeat')
+    if 'repeat' in source:
+        require(repeat and extra, 'repeat and original results')
+    if 'confirm' in source:
+        require(repeat and source['confirm'], 'follow-up results')
+    current = batches(repeat or extra) if extra else old
     series = OVERVIEW if extra else ('fixed', 'wide', 'solbatch')
     if extra:
         require(set(current) == set(series) and all(tuple(current[k]) == SIZES for k in series)
@@ -455,31 +614,48 @@ def report(source):
     focus, traffic, audit = other, '', ''
     if extra:
         focus = tabs('work', 'Batch settings', [(name, workload_panel(k, current[k])) for name, k in panels])
-        focus += details('Earlier experiments with 1, 2, 4, 8 and 16 addresses', other)
-        if any(r['mode'] == 'open_loop' for r in extra):
+        if repeat:
+            focus += batch_changes(extra, values)
+            if 'sized' in source or 'width' in source:
+                require(source.get('sized') and source.get('width'), 'complete worker comparison')
+                focus += burst_comparison(source['sized'], source['width'])
+            previous = paced_comparison(extra, anchor='earlier-five-minutes')
+            traffic = repeat_comparison(extra, repeat)
+            if 'confirm' in source:
+                traffic = confirmation_table(repeat, source['confirm']) + traffic
+            if 'mixed' in source:
+                traffic += mixed_results(pools, source['mixed'])
+            traffic += details('Earlier rate search · bd59900', previous)
+        elif any(r['mode'] == 'open_loop' for r in extra):
             traffic = paced_comparison(extra)
-        audit = (f"<p>The 1, 5, 10 and 256 address comparison covers {len(extra)} trials. "
-                 f"Of {sum(r['scheduled'] for r in extra):,} scheduled transfers, "
-                 f"{sum(r['accepted'] for r in extra):,} were admitted. Every admitted transfer passed "
-              f"the settlement audit. The benchmark checked {sum(r['journal_rows'] for r in extra):,} journal rows "
+        focus += details('Earlier experiments with 1, 2, 4, 8 and 16 addresses', other)
+        latest = repeat or extra
+        audit = (f"<p>The fixed 1, 5, 10 and 256 address comparison covers {len(latest)} trials. "
+                 f"Of {sum(r['scheduled'] for r in latest):,} scheduled transfers, "
+                 f"{sum(r['accepted'] for r in latest):,} were admitted. Every admitted transfer passed "
+                 f"the settlement audit. The benchmark checked {sum(r['journal_rows'] for r in latest):,} journal rows "
                  "without a forbidden transition.</p>")
     total = sum(r['accepted'] for r in pools)
     missed = sum(r['scheduled'] - r['accepted'] for r in pools)
     paced = [r for r in pools if r['mode'] == 'open_loop']
+    worker_link = '<a href="#workers">256 workers</a>' if repeat and source.get('sized') else ''
+    mixed_link = '<a href="#mixed">Both chains</a>' if repeat and source.get('mixed') else ''
     long_link = ('<a href="#five-minutes">Five-minute checks</a>'
                  if any(r['mode'] == 'open_loop' and r['load_s'] == 300 for r in extra) else '')
     require(all(r['audited'] and r['accepted'] == r['final'] and not r['invalid_journal_rows']
                 for r in pools), 'pool settlement')
+    build = 'd510772' if repeat else 'bd59900'
     body = f'''<section id="overview">
-<div class="eyebrow">Local validators · Native transfers</div>
+<div class="eyebrow">Local validators · Native transfers · {build}</div>
 <h1>Throughput by signer count</h1>
 <p class="lead">One shard is one funded address. Each bar shows the median of three batches of 12,800 transfers.
 Settled TPS counts transfers per second from the first request through the last outcome.</p>
 {headline}
 <div class="explain"><p><b>EVM</b> {evm}</p><p><b>Solana</b> {solana}</p></div>
-<p class="foot">A pool supports up to 256 addresses per chain. A larger pool does not guarantee more throughput.
+<p class="foot">These EVM results use 100 workers. A pool supports up to 256 addresses per chain. A larger pool does not guarantee more throughput.
 These local batch averages cannot establish a sustained rate on a public chain.</p>
-<nav aria-label="Report sections"><a href="#batches">Batch results</a><a href="#traffic">Paced traffic</a>{long_link}<a href="#baseline">Previous build</a><a href="#method">Methods</a></nav>
+<nav aria-label="Report sections"><a href="#batches">Batch results</a>{worker_link}
+<a href="#traffic">Paced traffic</a>{long_link}{mixed_link}<a href="#baseline">Previous build</a><a href="#method">Methods</a></nav>
 </section>
 <section id="batches"><div class="eyebrow">Equal work</div><h2>How much does each address add?</h2>
 <p>Compare medians and the range across three runs. Each chart starts at zero and scales to its fastest pool.
@@ -507,13 +683,13 @@ An earlier hour-long run lacked RPC history and was excluded. Its repeat passed 
 <p>Each pool audit checks the signer, request, signed bytes, on-chain result, fees and balances. One Apple M4 hosted
 the client, Engine, Redis with AOF always, SQLite FULL and the active node. EVM used Anvil with one-second blocks and
 depth two. Solana used Agave at finalized commitment. Batch tests used up to 64 clients, one shared recipient unless
-specified and 100 EVM workers. Solana defaults use 100 workers, one-second polling and 5 ms status collection.
+specified and 100 EVM workers except in the separate 256-worker test. Solana defaults use 100 workers, one-second polling and 5 ms status collection.
 Tuned Solana uses 256 workers, five-second polling and 25 ms status collection.</p>
-<p>The verification suite checked 47 finite models and 43 Rust properties. A single journal owner, reliable storage,
+<p>Formal verification covers finite protocol models and selected Rust properties. A single journal owner, reliable storage,
 cryptography and a trustworthy RPC remain assumptions. These measurements do not establish mainnet capacity.</p></section>'''
     raw = json.dumps(source, allow_nan=False, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
     css = (HERE / 'report.css').read_text(encoding='utf-8')
-    dates = '14–15 Dec 2026 UTC' if traffic else '14 Dec 2026 UTC'
+    dates = '14–16 Dec 2026 UTC' if repeat else ('14–15 Dec 2026 UTC' if traffic else '14 Dec 2026 UTC')
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -522,7 +698,7 @@ cryptography and a trustworthy RPC remain assumptions. These measurements do not
 <rect width="32" height="32" rx="8" fill="#112f3d"/><path d="M7 9h18M7 16h11M7 23h15" stroke="#9eead4" stroke-width="3" stroke-linecap="round"/></svg>
 Engine Core</div><span>Benchmark report <span class="date">{dates}</span></span></header>
 <main>{body}</main><footer>Engine Core · Local measurements · Apple M4<br>
-Main <code>002440f</code> · Measured server <code>bd59900</code> · Tables in <code>docs/benchmarks/</code>
+Main <code>002440f</code> · Signer comparison <code>{build}</code> · Tables in <code>docs/benchmarks/</code>
 <br>All charts and tables are stored in this file. No JavaScript or network access required.</footer>
 <script type="application/json" id="data">{raw}</script></body></html>\n'''
 
@@ -534,7 +710,7 @@ def main(argv=None):
     if path and path.suffix.lower() != '.html':
         parser.error('Specify a .html file')
     try:
-        html = report({key: load(key) for key in ('single', 'steady', 'pools', 'signers')})
+        html = report({key: load(key) for key in ('single', 'steady', 'pools', 'signers', 'repeat', 'confirm', 'sized', 'width', 'mixed')})
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if not path:

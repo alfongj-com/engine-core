@@ -3,7 +3,7 @@
 To choose a configuration for a chain and rate, run
 `just tune evm 8453 --target-tps 100` or see the [tuning guide](../../docs/tuning.md).
 
-**[View the chart](../../docs/benchmarks/signers.svg)** for a comparison
+**[View the chart](../../docs/benchmarks/repeat.svg)** for a comparison
 of 1, 5, 10 and 256 signers. No setup required.
 
 For the full report, run `python3 scripts/benchmarks/report.py` or
@@ -55,7 +55,7 @@ send limit does not raise the in-flight nonce window.
 
 Run `just batch` to send 3,200 EVM transfers at each of one, two, four
 and eight addresses. The second argument sets the number of transfers
-per chain for each pool size. One run of the [fixed-work comparisons](../../docs/performance.md#same-work-different-numbers-of-addresses)
+per chain for each pool size. One run of the [fixed-work comparisons](../../docs/benchmarks/earlier-pools.md#same-work-different-numbers-of-addresses)
 uses the following commands.
 
 ```sh

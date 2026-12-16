@@ -1,6 +1,6 @@
 # Reproduce the local benchmarks
 
-Start with [the chart](signers.svg) or [the results](../performance.md).
+Start with [the chart](repeat.svg) or [the results](../performance.md).
 Run `python3 scripts/benchmarks/report.py` or `just report` and open the
 printed HTML path to explore the recorded data offline.
 For a quick test of your own machine, run `just benchmark` from the repository root.
@@ -43,22 +43,46 @@ For a quick test of your own machine, run `just benchmark` from the repository r
   two alternatives. On Solana, `solbatch` and `solmany` compare batches
   with one and 16 recipients. `fixed` and `split` compare the same two
   arrangements under a constant offered rate.
+- [mixed.csv](mixed.csv) repeats the [mixed and one-hour runs](#mixed-loads-and-one-hour-test)
+  from `pools.csv` on the updated engine. The matching `run` and `chain`
+  identify the equivalent original workload. The two chains share 64
+  client slots. Each has 180 workers and its own set of addresses.
+- [confirm.csv](confirm.csv) contains the [additional paced checks](#additional-rate-checks).
+  The `order` and `run` numbers continue from `repeat.csv`.
+- [width.csv](width.csv) measures 18 batches with 256 EVM workers and
+  256 senders. Set both `--preparation-concurrency` and
+  `--broadcast-concurrency` to the per-worker limit in each row.
+- [sized.csv](sized.csv) measures 256 EVM addresses with 256 workers, using
+  the same profiles as `repeat.csv`. To rerun, set `--workers 256`.
+  The first batch missed its 480-second drain deadline. For that row,
+  `final` counts final journal decisions at cutoff. The settlement time,
+  rate and signer breakdown are blank. The raw JSON from the earlier
+  driver divided accepted requests by elapsed time even on failure. We
+  excluded that value. [The fix](https://github.com/alfongj-com/engine-core/commit/69347aac201a64871fee6b5e3e603a52706eff89)
+  records a null rate for every unverified run.
+- [repeat.csv](repeat.csv) is the 16 December 2026 UTC rerun of all 177 signer
+  trials, with the duration, offered rate and order fixed in advance. Use it
+  for the current [throughput comparison](../performance.md#throughput-by-signer-count).
 - [signers.csv](signers.csv) uses the same columns for the follow-up at
   one, five, ten and 256 addresses per chain on 14–15 December 2026 UTC.
   `order` gives the chronological
   position in this comparison. `run` counts repetitions at one setting, size
   and offer. Rows include missed offers. All transfers use one recipient.
-- [tuning.csv](tuning.csv) records the [two tuner examples](../tuning.md#what-the-tuner-caught-on-one-machine)
-  from 15 December 2026 UTC. These separate runs use the same release
-  binary, 64 clients and one recipient. EVM simulates chain 10 with two-second
-  blocks, a 100 million gas limit and depth two. Solana uses local finalized
+- [tuning.csv](tuning.csv) records the [six tuner searches](../tuning.md#what-the-tuner-caught-on-one-machine)
+  from 16 December 2026 UTC. These separate runs use `d510772`, 64 clients and one recipient. EVM simulates chain 10 with two-second
+  blocks and 31337 with one-second blocks, both at 100 million gas and depth two. Solana uses local finalized
   history. The four stage rates cover the last minute of load. Queue growth
   and trend are in transfers/s. `passed` is the individual verdict.
   `selected` identifies the screen, repeat and hold behind each recommendation.
-  The default EVM preparation and broadcast limits were both 32. The
+  The `search` column distinguishes
+  different searches on the same chain. For 256 senders, `evm-256` uses the
+  original limit of two. `evm-width` uses an explicit list and `evm-auto`
+  checks the new automatic fallback at the same 200/s target.
+  `solana-300` tries a single payer with larger worker pools. A missed trial
+  includes its `reason`. An unsuccessful search has no selected rows. The
   [selector test](../../scripts/test_tune.py) replays the trial order and results.
 - [reading.csv](reading.csv) compares polling each ID separately with reading
-  up to 32 at a time. Six [development experiments](#evm-latency-at-low-traffic)
+  up to 32 at a time on `d510772`. Six [development experiments](#evm-latency-at-low-traffic)
   isolate wakeup, polling, receipt checks, status collection, EVM worker limits
   and recovery behavior.
 - [models.csv](models.csv) gives the finite verification counts by model.
@@ -135,7 +159,7 @@ The reader checks every newly visible journal row against the
 `journal_rows` counts those checks. The minimum for a verified run is
 three times the admitted count, with additional attempts possible on EVM.
 Any `invalid_journal_rows` fail verification. This check covers the
-single-process pool trials in `pools.csv` and `signers.csv`. The original single-signer
+single-process pool trials in `pools.csv`, `signers.csv` and `repeat.csv`. The original single-signer
 scripts and earlier tuning experiments use their own observers.
 
 **Time to settle** runs from the start of dispatch through the last
@@ -175,7 +199,7 @@ execution costs unmeasured.
 ## Compare one signer with 5, 10 or 256
 
 Use the [local tools](../../LOCAL_TESTING.md#tools) and run one command
-at a time. The [follow-up comparison](signers.csv) uses 64 clients, a
+at a time. The [signer comparison](repeat.csv) uses 64 clients, a
 100 ms queue poll, the same server executable and a fresh fixture for
 each trial. Both the address count and the offer are **per chain**.
 We ran EVM and Solana separately. The only differences between profiles
@@ -225,7 +249,36 @@ python3 scripts/pool_benchmark.py --bin-dir target/release --chain evm \
   --report "$reports/evm-one-45.json"
 ```
 
-We chose the starting rates and increments before sending paced traffic.
+For the [fixed repeat](repeat.csv), use the `order` column. Keep every
+scheduled rate, including after a miss. For each paced row, use `members`,
+`workers`, `offered_tps` and `load_s` for `--members`, `--workers`, `--rate`
+and `--seconds`. Keep the other profile settings from the table above.
+A dash on the [results page](../performance.md#what-rate-passed-three-times)
+means no tested offer passed that check in the fixed repeat. The
+following search adds lower offers in a separate CSV.
+
+### Additional rate checks
+
+An offer needs three passing 120-second runs and one passing 300-second
+run at the same profile and signer count to enter the
+[confirmed table](../performance.md#which-offers-passed-four-checks).
+We take the highest offer with that evidence in `repeat.csv` and
+`confirm.csv` combined. We do not include any row from the earlier build,
+the 256-worker controls or the separate tuner searches.
+
+For each configuration still missing this evidence, consider offers
+below its lowest miss. Finish the one requiring the fewest additional
+seconds of load, preferring the higher rate in a tie. If no lower result
+exists, try 80% of the lowest miss, rounding down in 25 TPS steps for
+misses of 125 or more and 5 TPS steps otherwise. Never go below 5 TPS.
+Run the missing short checks first. Stop after confirming an offer or
+after three different rates miss in follow-up. Cycle through the pending
+configurations one trial at a time. The CSV retains every result.
+
+### How we originally chose the offers
+
+For the [original search](signers.csv), we chose the starting rates and
+increments before sending paced traffic.
 The numbers below are total offered transfers per second in each pool.
 
 | Profile | 1 address | 5 | 10 | 256 |
@@ -275,7 +328,7 @@ can fail the [observation or backlog checks](#when-a-rate-qualifies) even
 if it eventually settles every transfer. Do not interpolate an untested
 rate or infer an absolute capacity limit.
 
-The first seven trials used the driver from `6fb99aa`. The remaining
+The first seven trials of that search used the driver from `6fb99aa`. The remaining
 trials used `4441efe`, which raised the benchmark parser's member limit
 from 64 to the engine's 256. The measurement and audit code was identical
 in those two revisions. See the [build digests](#builds-and-verification).
@@ -892,25 +945,47 @@ whose outcome Engine cannot yet tell.
 
 ## Builds and verification
 
-The original measurements ran on 13–14 December 2026 UTC. One Apple M4 host ran the
-client, Redis, Engine and the local validators. Both release builds used
-the locked Rust workspace. The hashes identify the measured macOS binaries.
+The original measurements ran on 13–15 December 2026 UTC. On 16 December
+we repeated the signer comparison, the single-signer workloads, the
+status reads, the mixed loads and the two tuning examples. We also tried a larger
+EVM roster and more Solana workers.
+One Apple M4 ran the client, Redis, Engine and the local validators.
+All release builds used the locked Rust workspace. The hashes identify
+the measured macOS binaries.
 
 | Build | Source revision | SHA-256 of `thirdweb-engine` |
 | --- | --- | --- |
 | Previous `main` | `002440fece1642860b7838714f7efaa8911342f0` | `b8113d2ce21222c8439862dccfb6cbc28937317c0fc3acf240009481b6325766` |
-| New build | `bd599000e79833adc2ad91c4b018de609e778801` | `69cb06c8129da7da99020f729e670d841de051189b3ea1a8cdbb80a2345d7d77` |
+| Original pool build | `bd599000e79833adc2ad91c4b018de609e778801` | `69cb06c8129da7da99020f729e670d841de051189b3ea1a8cdbb80a2345d7d77` |
+| Updated engine | `d510772b4173e634eddf19086b7446b432b1aef2` | `2e39fa428b6a0ee98f6e5036ced0745ac0aeb855d1dd688ae86b06706e96ba5e` |
 
-The two original single-signer drivers are unchanged from the baseline.
-Both builds received the same workload and explicit settings. The main
-pool comparison and two-minute load checks used the new build's driver.
-For the hour-long repeat the driver came from
-`6fb99aacaf008c6f5d6bf787243c191703f82c8a`. That change increased local
-validator history for long trials and made missing receipts explicit
-audit failures. The [signer comparison](#compare-one-signer-with-5-10-or-256)
-uses the same server binary with an expanded range of pool sizes. The development
-experiments above specify their own revisions and settings. Rebuilding
-in a different environment can change binary hashes.
+The updated engine and the fixed repeat driver came from `d510772`. The
+remaining worker, mixed and status trials use the reporting fix above.
+The first five [tuner searches](../tuning.md) used `7a484d6`, which
+reduces the starting concurrency for large EVM rosters. For the
+`evm-auto` search we used `e6b8c62`, which also tries one preparation
+and one broadcast per worker after a miss. The measured server is
+unchanged. The
+[single-signer comparison](../performance.md#single-signer-comparison)
+used the same scripts and arguments on both binaries. For those timings
+we used the EVM driver from main and the Solana driver with automatic
+validator port selection, both as checked in at `d510772`. The
+[signer comparison](repeat.csv) kept the original 64-client limit and
+the four profiles unchanged.
+
+The current local drivers also [escape journal paths](../../scripts/local_journal.py)
+when opening SQLite in read-only mode, close connections after each read
+and release HTTP error responses. The timing tables retain the original
+measurements. These changes leave the server and the pool load driver
+unchanged.
+
+The [earlier pool results](earlier-pools.md) use `bd59900`.
+Its hour-long repeat used the driver from
+`6fb99aacaf008c6f5d6bf787243c191703f82c8a`. That change increased
+local validator history for long trials and made missing receipts
+explicit audit failures. The development experiments above specify
+their own revisions and settings. Rebuilding in a different environment
+can change binary hashes.
 
 ### Dependency changes
 
@@ -941,20 +1016,26 @@ versions. [Signing dependencies and remaining risks](../design/dependency-securi
 ### Verification results
 
 The [verification suite](../../formal/README.md) checks behavior separately
-from timing. On [08adf98](https://github.com/alfongj-com/engine-core/commit/08adf98734205fcde4aa6680079af6d529912e5e),
-`just test` recorded **580 Rust test passes** on macOS, including
-targeted runs against a disposable Redis, 327 Python tests and 32 Node.js
-tests. `just verify` also passed 61 runner checks and 24 Rust reference tests.
-The [Linux run](https://github.com/alfongj-com/engine-core/actions/runs/49676051097)
-passed all 15 local-chain scenarios. All 12 scenarios that reported a
-duplicate effect count reported zero. These runs exercise crashes, lost
-responses, queue loss, Redis rollback and EVM reorgs.
+from timing. On macOS, `just test` recorded **580 Rust test passes**,
+including targeted runs against a disposable Redis, plus 339 Python tests
+and 32 Node.js tests. `just verify` also passed 62 runner checks and 24
+Rust reference tests. The 339 Python tests and 62 runner checks passed
+on Python 3.9.6 and 3.14.2. Both generated identical offline reports.
 
-Two earlier local checks exercised pool recovery and size limits.
+At [e6b8c62](https://github.com/alfongj-com/engine-core/commit/e6b8c62042a8d30c293181359f4f01e7543bf873)
+the [Linux suite](https://github.com/alfongj-com/engine-core/actions/runs/49802228793)
+passed all 15 local-chain scenarios. All 12 scenarios that counted
+duplicate effects reported zero. They exercise crashes, lost responses,
+queue loss, Redis rollback and EVM reorgs. The
+[formal checks](https://github.com/alfongj-com/engine-core/actions/runs/49802228959)
+cover every combination of a missed screen, repeat, hold or three passes
+for both concurrency limits at one offer on a 256-sender roster.
+
+We also repeated the recovery and size checks on the updated engine.
 
 - Eight successive process kills raced overlapping submissions to both
-  families. On the last cut, 558 IDs had durable records and clients had
-  received successful replies for 518 distinct IDs. Resubmitting the original
+  families. On the last cut, 554 IDs had durable records and clients had
+  received successful replies for 512 distinct IDs. Resubmitting the original
   IDs yielded 800 verified transfers on each chain.
 - A maximum-size roster used 256 addresses per family. IDs were selected
   deliberately to exercise each member exactly four times. After the process

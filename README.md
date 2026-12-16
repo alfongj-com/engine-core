@@ -40,16 +40,17 @@ Add `--chain both` to run Solana alongside EVM with `solana-test-validator`.
 
 ## How fast is it?
 
-**Ten EVM senders delivered 7.8× the throughput of one** at the default
-nonce window. On Solana, one tuned payer handled about as much traffic
-as ten. One shard is one funded address. A pool supports up to 256 per chain.
+**Ten EVM senders delivered 7.65× the throughput of one** at the default
+nonce window. One tuned Solana payer reached **331.1 TPS** with a shared
+recipient. More payers gave no consistent gain. One shard is one
+funded address. A pool supports up to 256 per chain.
 
 | Local batch, settled transactions/s | 1 address | 5 | 10 | 256 |
 | --- | ---: | ---: | ---: | ---: |
-| EVM · default, 50 pending per sender | 48.5 | 216.3 | 378.1 | 359.9 |
-| EVM · 1,024 pending per sender | 402.4 | 574.2 | 578.4 | 389.8 |
-| Solana · default | 246.2 | 247.7 | 249.6 | 247.0 |
-| Solana · tuned workers and polling | 351.9 | 351.3 | 350.9 | 347.7 |
+| EVM · default, 50 pending per sender | 49.1 | 215.7 | 376.2 | 378.3 |
+| EVM · 1,024 pending per sender | 389.1 | 516.7 | 496.9 | 271.1 |
+| Solana · default | 237.3 | 244.4 | 237.5 | 238.2 |
+| Solana · tuned workers and polling | 331.1 | 332.7 | 265.7 | 327.9 |
 
 Each cell is the median of three batches of 12,800 signed transfers, timed
 through the last settlement. One Apple M4 ran Engine, Redis AOF always,
@@ -57,18 +58,23 @@ SQLite FULL and a local validator. Anvil used one-second blocks and depth
 two. Agave used finalized status and a shared recipient. Production rates
 depend on your RPC, storage, block space and workload.
 
-For **continuous traffic**, five EVM senders with the wider window passed
-a five-minute check at **250 requests/s**. One tuned Solana payer passed
-at **325/s**. [Compare two-minute runs](docs/performance.md#what-rate-passed-three-times)
-· [See five-minute results and missed offers](docs/performance.md#what-held-for-five-minutes)
+For **continuous traffic**, five EVM senders with the wider window
+passed at **250 requests/s**. One tuned Solana payer passed at **225/s**.
+Both offers passed three two-minute runs and a five-minute run.
+[See all sustained rates and misses](docs/performance.md#which-offers-passed-four-checks).
 
-[View the chart](docs/benchmarks/signers.svg) or run
+The EVM comparison used 100 workers at every size. With 256 workers,
+one batch timed out at high concurrency.
+[How to size large pools](docs/performance.md#what-changes-with-one-worker-per-evm-sender)
+
+[View the chart](docs/benchmarks/repeat.svg) or run
 `python3 scripts/benchmarks/report.py` and open the printed HTML path for
 the interactive report. Both work offline.
 
-[Compare settings and rate checks](docs/performance.md#throughput-by-signer-count)
-· [Compare with the previous build](docs/performance.md#single-signer-comparison)
-· [Reproduce the trials](docs/benchmarks/README.md#compare-one-signer-with-5-10-or-256)
+[Compared with main](docs/performance.md#single-signer-comparison), the
+median time to settle the same 6,000 transfers fell by **57% on EVM**
+and **71% on Solana** on the original single-signer routes.
+[Reproduce the trials](docs/benchmarks/README.md)
 
 ## Size a pool for your chain
 

@@ -165,39 +165,83 @@ Check the console and available evidence before changing the offer.
 
 ## What the tuner caught on one machine
 
-The window estimate is a starting point. On one Apple M4, the
-[benchmark build](benchmarks/README.md#builds-and-verification) ran
-the following search with two-second Anvil blocks, depth two and
-64 client slots. No extra RPC delay was configured.
+These six searches used one Apple M4, 64 client slots, one recipient
+and no added RPC delay. EVM chain 10 had two-second blocks and 31337 had
+one-second blocks. Both used depth two. Solana used finalized status.
+Each search started fresh and kept its own misses.
+
+**Read the settings** from left to right. EVM lists senders, workers,
+nonce window and concurrency per worker. Solana lists payers, workers,
+poll interval and time to collect status reads. Hold TPS covers the
+final minute of the five-minute run. The p99 column gives the highest
+admission p99 across the three qualifying runs.
+
+| Search | Trials | Settings | Offer/s | Hold TPS | p99, ms |
+| --- | ---: | --- | ---: | ---: | ---: |
+| EVM 10 | 7 | 5 / 100 / 50 / 32 | 120 | 119.6 | 82.3 |
+| Solana 200/s | 5 | 1 / 100 / 5 s / 25 ms | 200 | 201.3 | 114.7 |
+| EVM 31337, limit of two | 7 | 256 / 256 / 50 / 2 | 100 | 99.6 | 135.7 |
+| EVM 31337, limits 1, 2, 4 | 3 | 256 / 256 / 50 / 1 | 200 | 200.3 | 147.2 |
+| EVM 31337, automatic | 3 | 256 / 256 / 50 / 2 | 200 | 199.2 | 151.6 |
+| Solana 300/s | 9 | No match | — | — | — |
+
+**All 929,995 accepted transfers settled** out of 930,000
+scheduled. The [data from all 34 trials](benchmarks/tuning.csv) include
+misses and the three selected runs for each recommendation.
+
+**A larger window does not guarantee enough capacity.** On chain 10,
+two senders with 128 pending slots each reached 117.8 settlements/s
+at an offer of 120/s. The unsigned queue grew from 62 to 101 in the
+last minute. Five senders with just 50 slots each passed all three
+checks at 120/s. The hold finished its last minute at 119.6/s.
+
+**A second payer was unnecessary at 200/s.** With one Solana payer,
+100 workers, one-second polling and 5 ms collection, the repeat ended
+with 230 unsigned requests, up from 57. Keeping the same payer and worker
+count and switching to five-second polling with 25 ms collection passed
+all three checks. We changed both timing settings together.
+
+**More workers were insufficient at 300/s.** Across 320, 384 and 512
+workers with both polling schedules, none of the six settings confirmed
+the target. Three passed their first screen. All three missed a repeat.
+Of 324,000 scheduled transfers, 323,995 were admitted and all settled.
+The tuner issued no recommendation for that search.
+
+**One good run can mislead.** With 256 EVM senders, two preparations and
+two broadcasts per worker, the first trials at 150 and 200/s both passed.
+On repeat at 200/s, the last minute reached 199.0 settlements/s, but the
+unsigned queue grew from 93 to 99 with a fitted trend of 0.121/s. At
+150/s it grew from 68 to 80 at 0.112/s. Both exceeded the 0.1/s limit.
+The tuner went back to 100/s and confirmed it. In a separate 200/s
+search with limits of one, two and four, the first setting passed all
+three trials. All 108,000 transfers settled. We added the lower limit as
+an automatic fallback for large rosters and repeated the 200/s search.
+This time the initial limit of two passed all three trials, with 199.2/s
+in the last minute. The tuner never needed the fallback on that run.
+Both results matter when choosing headroom. See also the
+[burst tests at 256 workers](performance.md#reducing-per-worker-concurrency).
+
+**Run these searches locally** with the same chain and load flags.
+Each line is an independent search. Use the [build table](benchmarks/README.md#builds-and-verification)
+to identify the measured server.
 
 ```sh
 just tune evm 10 --rates 20 40 80 120 --signers 1 2 5 --max-window 128
+just tune solana local --target-tps 200 --signers 1 2
+just tune evm 31337 --rates 100 150 200 --signers 256 --windows 50 --concurrency 2
+just tune evm 31337 --target-tps 200 --signers 256 --windows 50 --concurrency 1 2 4
+just tune evm 31337 --target-tps 200 --signers 256 --windows 50
+just tune solana local --target-tps 300 --signers 1 --workers 320 384 512
 ```
 
-One sender passed the screens at 20 and 40 TPS. Two passed at 80.
-The remaining trials all offered 120 TPS.
-
-| Senders | Pending per sender | Screen | Repeat | Five-minute hold | Decision |
-| ---: | ---: | ---: | ---: | ---: | --- |
-| 2 | 128 | 113.3 | — | — | Below the 114 TPS floor |
-| 5 | 50 | 121.8 | 122.0 | 120.6 | Unsigned backlog grew from 60 to 83 with a fitted trend of 0.347/s |
-| 5 | 128 | 123.0 | 123.6 | 122.2 | Confirmed at 120 TPS with worst admission p99 of 75.5 ms |
-
-Each rate is **settlements/s during the last minute**. Earlier arrivals
-can settle in that minute, so a reading above 120 does not increase the
-recommended offer. All 160,800 transfers across ten trials eventually
-settled. The final settlement count alone would have hidden both misses.
-
-On the same machine, `just tune solana local --target-tps 200 --signers 1 2`
-kept **one payer**. With 100 workers, two polling configurations passed
-both short trials but fell to 186.3 and 175.1 settlements/s during the
-last minute of the hold. With 256 workers, one-second polling and 5 ms
-collection, the last minute reached 199.9/s. The unsigned queue started
-and ended that minute at 22. All 324,000 transfers settled across nine trials.
-
-[All 19 trials](benchmarks/tuning.csv) include missed offers, queue growth,
-per-signer counts and the runs behind each recommendation. Run the search
-on your own hardware before choosing a deployment size.
+We applied the first two recommendations to one local server with a
+single pool generated using `--evm 5 --solana 1`. Pool sizes for the two
+chains can differ.
+After restarting it with 128 submitted requests, we retried every ID.
+All kept the same signer, settled and returned the same assignment on
+another retry. Each of the nine settings was rejected when we tried an
+invalid value. This small restart test checks the configuration. For
+simultaneous traffic see the [mixed load tests](performance.md#both-chains-on-one-server).
 
 ## Apply the result
 
