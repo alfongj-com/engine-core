@@ -139,7 +139,11 @@ against your own workload with [the benchmark](performance.md). Keep the finalit
 policy, offered workload, durability and node cadence fixed. A larger address
 pool cannot remove a saturated RPC, storage or chain limit.
 
-If signing falls behind admission while broadcasts have capacity, try
+If gas checks time out or the RPC falls behind, **reduce concurrency
+before adding workers**. At 256 active senders and 256 workers, start by
+testing two preparations and two broadcasts per worker with the
+[tuner](tuning.md#choose-limits-that-match-deployment). If signing
+falls behind admission while the signer and RPC have capacity, try
 increasing preparation concurrency. If signed work waits for broadcast,
 measure the send limit separately. Raising it above 32 lets first sends
 share larger journal grants. Each active wallet can consume a full worker

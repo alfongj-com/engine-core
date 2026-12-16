@@ -18,8 +18,8 @@ import subprocess
 import sys
 import tempfile
 
-from benchmarks.tuning import (CADENCE, Invalid, capacity_hint, idle_offers, network, probe,
-                               search, settings, skip_reason)
+from benchmarks.tuning import (CADENCE, EVM_STAGE_BUDGET, Invalid, capacity_hint, idle_offers,
+                               network, probe, search, settings, skip_reason)
 from capacity_campaign import SOLANA_LEDGER_SHRED_LIMIT, private_json, rate_assessment
 from pool_benchmark import qualification_failures, trial
 from pool_fixture import DEFAULT_GAS_LIMIT, build_binaries, local_fixture, preflight
@@ -51,7 +51,9 @@ def arguments(argv=None):
     evm = p.add_argument_group('EVM')
     evm.add_argument('--windows', type=int, nargs='+', help='pending per sender, default 50 256 1024')
     evm.add_argument('--max-window', type=int, help='cap all windows at the provider limit, 1–4096')
-    evm.add_argument('--concurrency', type=int, nargs='+', help='EVM preparation and broadcast widths, 1–128 (default 32)')
+    evm.add_argument('--concurrency', type=int, nargs='+',
+                     help=f'EVM preparation and broadcast limits per worker, 1–128 '
+                          f'(default {EVM_STAGE_BUDGET} divided by signer count, rounded down and capped at 32)')
     evm.add_argument('--block-seconds', type=float, help='override simulated block time, 0.01–60')
     evm.add_argument('--gas-limit', type=int, help='override simulated block gas limit')
     evm.add_argument('--depth', type=int, help='local confirmation depth (default 2)')
@@ -76,7 +78,6 @@ def arguments(argv=None):
         p.error('--smoke audits a fixed batch and takes no throughput or latency budget')
     args.rates = ([args.target_tps] if args.target_tps is not None else
                   args.rates or [5, 10, 25, 50, 100, 150, 200, 250, 300, 350, 400])
-    args.concurrency = args.concurrency or [32]
     if args.hold_seconds is None:
         args.hold_seconds = max(300, args.seconds)
     for name, lo, hi in [('seconds', 90, 900), ('hold_seconds', args.seconds, 1800),
@@ -240,6 +241,8 @@ def describe(args, profile, candidates):
               f"gas limit {profile['gas_limit']:,}, simulated depth {profile['depth']}")
         if args.target == 'evm:1628':
             print('Chain 1628 limits the pending window to 20 per sender.')
+        if any(min(c.members, c.workers) * c.concurrency > EVM_STAGE_BUDGET for c in candidates):
+            print('High aggregate concurrency. Watch RPC pressure during bursts and test lower --concurrency values.')
     else:
         print(f"Finalized Agave transfers · writable destinations {profile['solana_recipients']}. "
               "Execution always uses the local validator genesis.")

@@ -14,6 +14,11 @@ from pool_fixture import expected_member
 # sources and overrides. The ID is also used by Anvil, Engine and the audit.
 CADENCE = {1: 12, 11155111: 12, 10: 2, 11155420: 2, 8453: .2, 42161: .25, 31337: 1}
 
+# Bound the starting width of each stage across one active lane per signer.
+# 256 workers at width 32 can overwhelm the node during a burst. This is
+# a search heuristic. Receipt polling and other RPCs also consume capacity.
+EVM_STAGE_BUDGET = 512
+
 
 def network(family, value):
     if family == 'evm':
@@ -125,10 +130,11 @@ def settings(args):
         if args.max_window is not None:
             ceiling = min(ceiling, args.max_window)
         windows = sorted({min(n, ceiling) for n in (args.windows or [50, 256, 1024])})
-        # One worker can service one active (wallet, chain) pair at a time.
-        # Keep the small-pool default. Honor explicit underprovisioning for comparisons.
+        # Keep the same per-signer limit when comparing explicit worker counts.
+        # Operators can also sweep wider values with --concurrency.
         return [Setting(n, window=w, concurrency=c, workers=k)
-                for n in args.signers for w in windows for c in args.concurrency
+                for n in args.signers for w in windows
+                for c in (args.concurrency or [min(32, EVM_STAGE_BUDGET // n)])
                 for k in (args.workers or [max(100, n)])]
     return [Setting(n, workers=w, poll_seconds=p, status_batch_ms=b)
             for n in args.signers for w in args.workers for p, b in ((1, 5), (5, 25))]
