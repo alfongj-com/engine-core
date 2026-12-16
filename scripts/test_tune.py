@@ -94,26 +94,26 @@ class Profiles(unittest.TestCase):
 
     def test_evm_grid_defaults_cover_signers_and_explicit_workers_are_searchable(self):
         args = evm('--plan', '--signers', '1', '128', '256', '--windows', '50')
-        self.assertEqual([s.workers for s in settings(args)], [100, 128, 256])
+        self.assertEqual([(s.workers, s.concurrency) for s in settings(args)],
+                         [(100, 32), (128, 4), (128, 1), (256, 2), (256, 1)])
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(tune.run(args), 0)
         self.assertIn('256 signers, window 50, concurrency 2, 256 workers', output.getvalue())
+        self.assertIn('256 signers, window 50, concurrency 1, 256 workers', output.getvalue())
         self.assertNotIn('High aggregate concurrency', output.getvalue())
         grid = settings(evm('--signers', '1', '256', '--windows', '50', '128', '--workers', '64', '256'))
-        self.assertEqual([(s.members, s.window, s.workers) for s in grid],
-                         [(n, w, k) for n in (1, 256) for w in (50, 128) for k in (64, 256)])
+        self.assertEqual([(s.members, s.window, s.concurrency, s.workers) for s in grid],
+                         [(n, w, c, k) for n in (1, 256) for w in (50, 128)
+                          for c in ((32,) if n == 1 else (2, 1)) for k in (64, 256)])
         self.assertEqual(grid[-1].environment()['APP__QUEUE__EOA_EXECUTOR_WORKERS'], '256')
 
     def test_default_evm_width_accounts_for_the_whole_roster_and_preserves_overrides(self):
         args = evm('--windows', '50')
         for n in range(1, 257):
             args.signers = [n]
-            setting, = settings(args)
-            self.assertEqual(setting.concurrency, min(32, 512 // n))
-            self.assertLessEqual(setting.concurrency * n, 512)
-            self.assertGreaterEqual(setting.concurrency, 1)
-            if n <= 16:
-                self.assertEqual(setting.concurrency, 32)
+            limits = [s.concurrency for s in settings(args)]
+            self.assertEqual(limits, [32] if n <= 16 else [512 // n, 1])
+            self.assertTrue(all(1 <= c <= 32 and c * n <= 512 for c in limits))
         grid = settings(evm('--windows', '50', '--signers', '1', '256', '--workers', '100', '256',
                             '--concurrency', '1', '32', '128'))
         self.assertEqual([(s.members, s.concurrency, s.workers) for s in grid],
@@ -351,6 +351,28 @@ class Campaign(unittest.TestCase):
         html = (self.out / 'report.html').read_text()
         self.assertIn('256 workers', html)
         self.assertIn("form-action 'none'", html)
+
+    def test_large_roster_can_reduce_pressure_before_lowering_the_offer(self):
+        args = evm('--signers', '256', '--target-tps', '200', '--windows', '50')
+        # A clean screen at two per worker followed by a repeat that falls behind.
+        miss = outcome('evm', 256, 200)
+        for sample in miss['samples']:
+            sample['chains']['evm']['attempted'] -= sample['seconds']
+        self.script = [None, classify(miss)]
+        self.assertEqual(self.execute(args), 0)
+        data = self.summary()
+        self.assertEqual([r['setting']['concurrency'] for r in data['trials']], [2, 2, 1, 1, 1])
+        self.assertEqual(data['recommendation']['trials'], ['trial-003.json', 'trial-004.json', 'trial-005.json'])
+        self.assertEqual(data['recommendation']['offered_tps'], 200)
+        self.assertIn('APP__QUEUE__EOA_PREPARATION_CONCURRENCY=1\n', tune.env_text(data))
+        self.assertIn('APP__QUEUE__EOA_BROADCAST_CONCURRENCY=1\n', tune.env_text(data))
+
+    def test_explicit_large_roster_limit_never_silently_adds_a_fallback(self):
+        args = evm('--signers', '256', '--target-tps', '200', '--windows', '50', '--concurrency', '2')
+        self.script = [outcome('evm', 256, 200, drops=1)]
+        self.assertEqual(self.execute(args), 2)
+        self.assertEqual(len(self.summary()['trials']), 1)
+        self.assertFalse((self.out / 'recommendation.env').exists())
 
     def test_fallback_repeats_a_fresh_solana_profile_at_the_requested_rate(self):
         self.script = [None, outcome('solana', drops=1)]

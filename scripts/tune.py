@@ -53,7 +53,8 @@ def arguments(argv=None):
     evm.add_argument('--max-window', type=int, help='cap all windows at the provider limit, 1–4096')
     evm.add_argument('--concurrency', type=int, nargs='+',
                      help=f'EVM preparation and broadcast limits per worker, 1–128 '
-                          f'(default {EVM_STAGE_BUDGET} divided by signer count, rounded down and capped at 32)')
+                          f'(start at {EVM_STAGE_BUDGET} divided by signer count, rounded down and capped '
+                          'at 32, then try 1 if the initial limit was below 32)')
     evm.add_argument('--block-seconds', type=float, help='override simulated block time, 0.01–60')
     evm.add_argument('--gas-limit', type=int, help='override simulated block gas limit')
     evm.add_argument('--depth', type=int, help='local confirmation depth (default 2)')

@@ -46,7 +46,7 @@ Use `--target-tps` to answer one capacity question quickly.
 | --- | --- | --- |
 | Limit funding | `--signers 1 2 4 8` | Try these pool sizes, in order. Default 1, 2, 5 and 10. Maximum 256 per chain. |
 | Respect an EVM sender queue | `--max-window 64` | Cap every candidate at the provider's pending transaction limit per sender. Supply the limit yourself. |
-| Explore EVM width | `--windows 16 50 128 --concurrency 8 32` | Pending nonces per sender, then parallel preparation and broadcast per worker. Default windows are 50, 256 and 1,024. The tuner reduces per-worker concurrency above 16 senders. |
+| Explore EVM width | `--windows 16 50 128 --concurrency 8 32` | Pending nonces per sender, then parallel preparation and broadcast per worker. Default windows are 50, 256 and 1,024. Above 16 senders, the tuner tries a reduced limit and can fall back to one. |
 | Size EVM workers | `--workers 100 128 256` | Try each count for every signer and window setting. By default each trial has at least 100 workers and at least one per signer. Each active wallet and chain pair needs a worker for independent progress. |
 | Model a different EVM chain | `--block-seconds 2 --gas-limit 30000000 --depth 3` | Simulated block interval, block gas limit and confirmation depth. Manual values take precedence over calibration. |
 | Explore Solana width | `--workers 64 100 256 --solana-recipients 16` | Test executor counts with 1 s polling and 5 ms status collection, then 5 s and 25 ms. Defaults are 100 and 256 workers and one shared destination. |
@@ -81,10 +81,13 @@ can overlap. A local 12,800-transfer burst at those settings still had
 Unless you specify `--concurrency`, the tuner starts with the smaller
 of 32 and 512 divided by the number of senders, rounded down. It applies
 that limit to each worker for preparation and separately for broadcast.
-This gives 32 for ten senders, eight for 64 and two for 256. The choice
-is a starting point for the search. The server still defaults to 32 for
-both settings. Receipt checks, other queues and other chains add RPC
-traffic. Check the budgets and test bursts separately from steady load.
+This gives 32 for ten senders, eight for 64 and two for 256.
+Above 16 senders the tuner also tries **one at a time per worker**
+if the first limit misses. A recommendation still needs a new screen,
+repeat and hold for that limit. To restrict the search to specific limits, list them
+with `--concurrency`. The server still defaults to 32 for both settings.
+Receipt checks, other queues and other chains add RPC traffic. Check the
+budgets and test bursts separately from steady load.
 
 ```sh
 python3 scripts/tune.py --chain evm --chain-id 31337 --target-tps 200 \

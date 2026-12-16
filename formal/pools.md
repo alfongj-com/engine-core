@@ -651,7 +651,9 @@ offers. Each pair can miss its screen, repeat or hold, or pass all three.
 It checks that every recommendation uses three distinct passing trials
 for the same pair. Every preferable pair needs an observed miss at the
 same or a lower offer. Stopping at any reachable measurement boundary
-must propagate the abort. Two further grids exclude combinations using
+must propagate the abort. Another check covers all 16 outcomes of
+trying two concurrency limits at 200/s with the same 256 EVM senders
+and nonce window. Two further grids exclude combinations using
 nonce windows, block gas and signer coverage. These checks assume
 accurate trial verdicts. [Separate tests](../scripts/test_tune.py)
 exercise pruning, auditing, measurement errors and interrupted writes.

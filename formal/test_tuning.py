@@ -7,8 +7,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 try:
-    from benchmarks.tuning import Invalid, Setting, search
-    from tune import recommendation
+    from benchmarks.tuning import Invalid, Setting, search, settings
+    from tune import arguments, chain_profile, recommendation
 finally:
     sys.path.pop(0)
 
@@ -25,6 +25,13 @@ class TuningPolicy(unittest.TestCase):
         configs = (Setting(1, window=32), Setting(2, window=16))
         profile = dict(block_seconds=1, gas_limit=1_000_000)
         self.exercise(offers, configs, profile, list(product(offers, configs)))
+
+    def test_same_roster_at_two_concurrency_limits(self):
+        # A screen, repeat or hold can miss independently for either limit.
+        args = arguments('--chain evm --chain-id 31337 --signers 256 --windows 50 --target-tps 200'.split())
+        configs = settings(args)
+        self.assertEqual([s.concurrency for s in configs], [2, 1])
+        self.exercise(args.rates, configs, chain_profile(args), list(product(args.rates, configs)))
 
     def test_both_ends_of_the_offer_range_can_be_ineligible(self):
         offers = (10, 20, 30)

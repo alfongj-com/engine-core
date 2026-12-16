@@ -123,6 +123,12 @@ class Setting:
         return settings
 
 
+def evm_concurrency_limits(members):
+    """Keep the usual width on small rosters. Try less RPC pressure on large ones."""
+    initial = min(32, EVM_STAGE_BUDGET // members)
+    return (initial, 1) if 1 < initial < 32 else (initial,)
+
+
 def settings(args):
     """Try fewer funded addresses first, then smaller windows or worker pools."""
     if args.chain == 'evm':
@@ -134,7 +140,7 @@ def settings(args):
         # Operators can also sweep wider values with --concurrency.
         return [Setting(n, window=w, concurrency=c, workers=k)
                 for n in args.signers for w in windows
-                for c in (args.concurrency or [min(32, EVM_STAGE_BUDGET // n)])
+                for c in (args.concurrency or evm_concurrency_limits(n))
                 for k in (args.workers or [max(100, n)])]
     return [Setting(n, workers=w, poll_seconds=p, status_batch_ms=b)
             for n in args.signers for w in args.workers for p, b in ((1, 5), (5, 25))]
