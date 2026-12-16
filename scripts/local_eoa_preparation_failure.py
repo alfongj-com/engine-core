@@ -10,12 +10,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import tempfile
 import time
 import uuid
 
+from local_journal import read_journal
 from local_eoa_recovery import FROM, ROOT, TO, ports, request, rpc, stop, until
 
 
@@ -72,7 +72,7 @@ def main():
         return result.returncode == 0 and json.loads(result.stdout) == "PONG"
 
     def failed_authority():
-        with sqlite3.connect(f"file:{journal}?mode=ro", uri=True) as db:
+        with read_journal(journal) as db:
             state = db.execute("SELECT state,replay_key FROM admissions WHERE id=?", (failed_id,)).fetchone()
             attempts = db.execute("SELECT count(*) FROM attempts WHERE id=?", (failed_id,)).fetchone()[0]
             witness = db.execute("SELECT evidence FROM terminal_evidence WHERE id=? ORDER BY sequence", (failed_id,)).fetchall()

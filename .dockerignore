@@ -23,6 +23,7 @@
 !eip7702-core/tests/bytecode/erc20.hex
 
 # Local demo only.
+!scripts/local_journal.py
 !scripts/local_pool.py
 !scripts/pool_fixture.py
 !scripts/local_redis_tests.py

@@ -13,7 +13,6 @@ import os
 import re
 from pathlib import Path
 import signal
-import sqlite3
 import socket
 import subprocess
 import tempfile
@@ -21,6 +20,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+
+from local_journal import read_journal
 
 ROOT = Path(__file__).resolve().parents[1]
 FROM = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
@@ -58,7 +59,7 @@ def capture_intent_hashes(journal, transaction_ids, pending_transactions):
     """Freeze the original journal's ID-to-hash binding before the upgrade."""
     assert len(set(transaction_ids)) == len(transaction_ids), "Duplicate original intent ID"
     by_id, owners = {}, {}
-    with sqlite3.connect(f"file:{Path(journal).resolve()}?mode=ro", uri=True) as db:
+    with read_journal(journal) as db:
         db.execute("BEGIN")
         for transaction_id in transaction_ids:
             attempts = db.execute("SELECT payload FROM attempts WHERE id=? ORDER BY sequence", (transaction_id,)).fetchall()
@@ -226,7 +227,8 @@ def main():
                 request(base + "/v1/write/transaction", rejected, invalid_headers)
                 raise AssertionError("Unauthenticated signing request was accepted")
             except urllib.error.HTTPError as error:
-                assert error.code == 400, error.code
+                with error:
+                    assert error.code == 400, error.code
         def send(payload):
             status, body = request(base + "/v1/write/transaction", payload, headers)
             assert status == 202, body
@@ -253,14 +255,15 @@ def main():
             stop(redis_process, crash=True)
             def live_halted():
                 assert process.poll() is None, "Engine must remain alive during Redis failure"
-                with sqlite3.connect(f"file:{logs / 'recovery.sqlite'}?mode=ro", uri=True) as db:
+                with read_journal(logs / "recovery.sqlite") as db:
                     return db.execute("SELECT halted,reason FROM control").fetchone() == (1, "Redis continuity unavailable")
             until(live_halted, timeout=30)
             try:
                 request(base + "/v1/write/transaction", payloads[0], headers)
                 raise AssertionError("Live Redis outage did not fence admission")
             except urllib.error.HTTPError as error:
-                assert error.code == 503, error.code
+                with error:
+                    assert error.code == 503, error.code
             process.send_signal(signal.SIGTERM)
             process.wait(timeout=15)
             assert process.returncode == 0, "Engine must handle SIGTERM cleanly"
@@ -293,7 +296,7 @@ def main():
             report["missing_projection_rebuilt_twice"] = True
         process = engine("engine-after.log", args.restart_engine_bin)
         if args.live_redis_restart:
-            with sqlite3.connect(f"file:{logs / 'recovery.sqlite'}?mode=ro", uri=True) as db:
+            with read_journal(logs / "recovery.sqlite") as db:
                 assert db.execute("SELECT count(*) FROM admissions WHERE state='quarantined'").fetchone() == (0,)
                 assert db.execute("SELECT namespace FROM control").fetchone() == (run_id,)
             report["reattached_without_quarantine_or_namespace_change"] = True

@@ -1,6 +1,7 @@
 """Real campaign lifecycle with mocked providers/resources; no nodes or services."""
 from collections import Counter
 import importlib.util
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -150,7 +151,7 @@ class Infrastructure(unittest.TestCase):
         self.assertEqual((summary['admitted'], summary['terminal'], summary['attempted_ids'], summary['unsigned']), (3, 1, 2, 1))
         backup = Path(summary['backup'])
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
-        with sqlite3.connect(backup) as db:
+        with closing(sqlite3.connect(backup)) as db, db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM admissions').fetchone()[0], 3)
         report = json.loads(c.args.report.read_text())
         self.assertEqual(report['outcome'], 'infrastructure_stop')

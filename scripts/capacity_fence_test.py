@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline fault-control tests: real SQLite fences, no Engine/node processes."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -21,7 +22,7 @@ class DurableFenceTests(unittest.TestCase):
         c = self.c
         c.logs = Path(self.directory.name)
         c.journal = c.logs / 'recovery.sqlite'
-        with sqlite3.connect(c.journal) as db:
+        with closing(sqlite3.connect(c.journal)) as db, db:
             db.executescript('''CREATE TABLE control(singleton INTEGER PRIMARY KEY, halted INTEGER, reason TEXT);
                 INSERT INTO control VALUES(1,0,NULL);
                 CREATE TABLE chain_halts(chain_id TEXT PRIMARY KEY, reason TEXT);''')
@@ -53,7 +54,7 @@ class DurableFenceTests(unittest.TestCase):
         c.submit = mock.Mock(side_effect=AssertionError('fenced retry must not POST'))
 
     def halt(self, reason='Redis checkpoint mismatch', chain=None):
-        with sqlite3.connect(self.c.journal) as db:
+        with closing(sqlite3.connect(self.c.journal)) as db, db:
             if chain is None:
                 db.execute('UPDATE control SET halted=1, reason=?', (reason,))
             else:
@@ -103,7 +104,7 @@ class DurableFenceTests(unittest.TestCase):
                 path = self.c.logs / (state + '.sqlite')
                 self.c.journal = path
                 if state != 'missing':
-                    with sqlite3.connect(path) as db:
+                    with closing(sqlite3.connect(path)) as db, db:
                         if state == 'bad-schema':
                             db.execute('CREATE TABLE unrelated(value TEXT)')
                         else:
@@ -147,7 +148,7 @@ class DurableFenceTests(unittest.TestCase):
         self.assertTrue(self.c.stop_for_durable_fence('test'))
         self.assertEqual(self.c.report['journal_halt_category'], 'unrecognized_private_reason')
         self.assertNotIn(private, json.dumps(self.c.report))
-        with sqlite3.connect(self.c.journal) as db:
+        with closing(sqlite3.connect(self.c.journal)) as db, db:
             self.assertEqual(db.execute('SELECT reason FROM control').fetchone()[0], private)
 
     def test_run_still_reconciles_accepted_unknown_ids_before_owned_node_cleanup(self):

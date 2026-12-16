@@ -21,7 +21,6 @@ from pathlib import Path
 import random
 import signal
 import socket
-import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -30,6 +29,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+
+from local_journal import read_journal
 
 ROOT = Path(__file__).resolve().parents[1]
 RESERVED_PORTS = set()
@@ -322,7 +323,7 @@ def run_scenario(args):
         if args.drop_attempts_on_restart:
             # Only the stopped, disposable fixture is altered. Verify the retained
             # authority first; a marker alone is not signed-transaction evidence.
-            with sqlite3.connect(f"file:{logs / 'recovery.sqlite'}?mode=ro", uri=True) as journal:
+            with read_journal(logs / "recovery.sqlite") as journal:
                 for txid, attempt in attempts.items():
                     row = journal.execute(
                         "SELECT payload FROM attempts WHERE id=? ORDER BY sequence DESC LIMIT 1",

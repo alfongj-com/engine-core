@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 from capacity_faults import (Audit, DRAIN_FIELDS, FaultError, FaultPlan, RpcFaultProxy,
@@ -31,7 +32,7 @@ def post(url, method, params, id=1, headers=None):
 
 
 class Upstream:
-    def __init__(self, result=None, truncated=False, idle_close=False):
+    def __init__(self, result=None, truncated=False, idle_close=False, client_aborts=False):
         self.calls, self.client_ports, self.lock = [], [], threading.Lock()
         self.close_idle = threading.Event()
         self.idle_closed = threading.Event()
@@ -45,6 +46,14 @@ class Upstream:
                 self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             def log_message(self, *_args):
                 pass
+            def handle_one_request(self):
+                try:
+                    super().handle_one_request()
+                except ConnectionResetError:
+                    # The response-cap test deliberately abandons the oversized reply.
+                    if not client_aborts:
+                        raise
+                    self.close_connection = True
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 with owner.lock:
@@ -59,7 +68,7 @@ class Upstream:
                 self.wfile.write(encoded)
                 if truncated:
                     self.close_connection = True
-                if idle_close:
+                if idle_close and not owner.idle_closed.is_set():
                     owner.close_idle.wait(3)
                     self.connection.shutdown(socket.SHUT_RDWR)
                     self.close_connection = True
@@ -221,8 +230,11 @@ class ProxyTests(unittest.TestCase):
                 loopback_url(url)
         proxy = self.proxy()
         for path, headers in [("", {"Origin": "https://evil.example"}), ("", {"Host": "evil.example"}), ("bad", {})]:
-            with self.subTest(path=path, headers=headers), self.assertRaises(Exception):
-                post(proxy.url + path, "eth_blockNumber", [], headers=headers)
+            with self.subTest(path=path, headers=headers):
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    post(proxy.url + path, "eth_blockNumber", [], headers=headers)
+                with error.exception:
+                    self.assertEqual(error.exception.code, 502)
         self.assertEqual(self.upstream.calls, [])
 
     def test_designated_invalid_solana_wire_only_preflight_override(self):
@@ -236,8 +248,10 @@ class ProxyTests(unittest.TestCase):
         post(proxy.url, "sendTransaction", [other, params[1]])
         self.assertFalse(self.upstream.calls[-1]["params"][1]["skipPreflight"])
         valid, _, _ = solana_wire()
-        with self.assertRaises(Exception):
+        with self.assertRaises(urllib.error.HTTPError) as error:
             post(proxy.url, "sendTransaction", [valid, params[1]])
+        with error.exception:
+            self.assertEqual(error.exception.code, 502)
         self.assertEqual(len(self.upstream.calls), 2, "valid instruction cannot use malformed-fixture bypass")
         snapshot = proxy.snapshot(include_wires=True)
         self.assertEqual(snapshot["injected_preflight_bypass"], 1)
@@ -522,7 +536,7 @@ class KeepAliveTests(unittest.TestCase):
             upstream.close()
 
     def test_response_cap_discards_socket_and_diagnostics_do_not_print_url(self):
-        upstream = Upstream(result=lambda _call: "x" * 2048)
+        upstream = Upstream(result=lambda _call: "x" * 2048, client_aborts=True)
         client = KeepAliveHttp()
         body = b'{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
         try:

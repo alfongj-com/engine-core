@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -19,6 +18,7 @@ import time
 import urllib.error
 import uuid
 
+from local_journal import read_journal
 from local_solana_recovery import ROOT, port, request, until, stop, validator_ports
 from local_eoa_throughput import percentile, redis_ready, observed_rates
 
@@ -57,7 +57,7 @@ def main():
         return response["result"]
 
     def sample():
-        with sqlite3.connect(f"file:{logs / 'recovery.sqlite'}?mode=ro", uri=True, timeout=2) as db:
+        with read_journal(logs / "recovery.sqlite", timeout=2) as db:
             terminal = db.execute("SELECT COUNT(*) FROM admissions WHERE state='terminal'").fetchone()[0]
             attempted = db.execute("SELECT COUNT(DISTINCT id) FROM attempts").fetchone()[0]
             admitted = db.execute("SELECT COUNT(*) FROM admissions").fetchone()[0]
@@ -119,7 +119,8 @@ def main():
             try:
                 status, _ = request(base + "/v1/solana/transaction", payload, {"x-engine-signing-token": token})
             except urllib.error.HTTPError as error:
-                status = error.code
+                with error:
+                    status = error.code
             except OSError:
                 status = "transport_error"
             return status, (time.monotonic() - start) * 1000

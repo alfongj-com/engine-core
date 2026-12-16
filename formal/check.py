@@ -115,6 +115,7 @@ PROTOCOL_ROOTS = {
     "scripts/local_eoa_preparation_failure.py",
     "scripts/local_eoa_recovery.py",
     "scripts/local_eoa_reorg.py",
+    "scripts/local_journal.py",
     "scripts/local_pool.py",
     "scripts/local_redis_disaster.py",
     "scripts/local_solana_recovery.py",

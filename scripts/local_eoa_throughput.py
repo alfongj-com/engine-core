@@ -22,6 +22,7 @@ import time
 import urllib.error
 import uuid
 
+from local_journal import read_journal
 from local_eoa_recovery import FROM, TO, ROOT, ports, request, rpc, stop, until
 
 
@@ -122,7 +123,7 @@ def main():
 
     def sample():
         # Read-only SQL is observability; never bypass engine writes or recovery.
-        with sqlite3.connect(f"file:{logs / 'recovery.sqlite'}?mode=ro", uri=True, timeout=2) as db:
+        with read_journal(logs / "recovery.sqlite", timeout=2) as db:
             terminal = db.execute("SELECT COUNT(*) FROM admissions WHERE state='terminal'").fetchone()[0]
             admitted = db.execute("SELECT COUNT(*) FROM admissions").fetchone()[0]
             attempted = db.execute("SELECT COUNT(DISTINCT id) FROM attempts").fetchone()[0]
@@ -147,7 +148,8 @@ def main():
         try:
             status, _ = request(base + "/v1/write/transaction", payload, {"x-engine-signing-token": token})
         except urllib.error.HTTPError as error:
-            status = error.code
+            with error:
+                status = error.code
         except OSError:
             status = "transport_error"
         return status, (time.monotonic() - start) * 1000

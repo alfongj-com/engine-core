@@ -75,7 +75,7 @@ RUN set -eu; \
     rm /tmp/anvil.tgz; \
     mkdir /app/server; \
     ln -s ../configuration /app/server/configuration
-COPY scripts/local_pool.py scripts/pool_fixture.py scripts/local_redis_tests.py scripts/local_solana_recovery.py /app/scripts/
+COPY scripts/local_journal.py scripts/local_pool.py scripts/pool_fixture.py scripts/local_redis_tests.py scripts/local_solana_recovery.py /app/scripts/
 USER appuser
 RUN redis-server --version && redis-cli --version && anvil --version && python3 -B scripts/local_pool.py --help
 ENTRYPOINT ["python3", "-B", "-u", "/app/scripts/local_pool.py", "--bin-dir", "/app"]

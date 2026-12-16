@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline harness contracts; no Engine, Redis, validator or paid RPC."""
+from contextlib import closing
 import json
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -332,14 +333,14 @@ class SolanaLiveObserverTests(unittest.TestCase):
     def test_incremental_journal_enqueues_once_without_reviving_finalized(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "journal.sqlite"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.executescript("CREATE TABLE admissions(id TEXT,kind TEXT); CREATE TABLE attempts(sequence INTEGER PRIMARY KEY,id TEXT,payload TEXT); CREATE TABLE terminal_evidence(sequence INTEGER PRIMARY KEY,id TEXT,evidence TEXT);")
                 db.execute("INSERT INTO attempts VALUES(?,?,?)", (1, "one", json.dumps({"signature": "sig1"})))
             observer = campaign.JournalObserver(path, {"one": "solana", "two": "solana"}, 0, {})
             observer.poll()
             self.assertEqual(list(observer.pending_signatures), ["sig1"])
             del observer.pending_signatures["sig1"]  # Sampling removes finalized work.
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("INSERT INTO attempts VALUES(?,?,?)", (2, "one", json.dumps({"signature": "sig1"})))
                 db.execute("INSERT INTO attempts VALUES(?,?,?)", (3, "two", json.dumps({"signature": "sig2"})))
             observer.poll()
@@ -361,7 +362,7 @@ class EvidenceTests(unittest.TestCase):
     def test_journal_observer_counts_ids_not_fee_bump_attempt_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "journal.sqlite"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.executescript("CREATE TABLE admissions(id TEXT,kind TEXT); CREATE TABLE attempts(sequence INTEGER PRIMARY KEY,id TEXT,payload TEXT); CREATE TABLE terminal_evidence(sequence INTEGER PRIMARY KEY,id TEXT,evidence TEXT);")
                 db.executemany("INSERT INTO admissions VALUES(?,?)", [("one", "eoa"), ("two", "solana"), ("unexpected", "eoa")])
                 db.executemany("INSERT INTO attempts VALUES(?,?,?)", [(1, "one", "{}"), (2, "one", "{}"), (3, "two", '{"signature":"sig"}')])

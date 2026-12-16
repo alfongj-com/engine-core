@@ -535,7 +535,7 @@
     },
     {
       "path": "scripts/local_eoa_recovery.py",
-      "sha256": "5b1975411f94477700feee8d924d7926dbb5e3748722f299964956aeac1f6571",
+      "sha256": "776cee765c57232eba10385efc282968ba88d05361c0bda22f2924e62c9d5fe4",
       "models": [
         "DisasterRecovery",
         "EoaRecovery"
@@ -543,7 +543,7 @@
     },
     {
       "path": "scripts/local_eoa_reorg.py",
-      "sha256": "9db7b030ac5bcdb626b7f42a4669603963d222e6cea6ea09faa59935e62f2e32",
+      "sha256": "5b88990a2b5f2422d21cbd3a17e6ec0db203c60bd863ddf861c46e676e669523",
       "models": [
         "Finality",
         "EoaRecovery",
@@ -552,14 +552,14 @@
     },
     {
       "path": "scripts/local_redis_disaster.py",
-      "sha256": "bff0e95aea7ab0039d9d5ba395d9627858020d95ddb5be991882db7d8b77901b",
+      "sha256": "0ea1bea07d8136a1455e3beb5eea8f63bc33a15df6022aa331ee13475d68e587",
       "models": [
         "DisasterRecovery"
       ]
     },
     {
       "path": "scripts/local_solana_recovery.py",
-      "sha256": "e50cba14d41d8dce953ab3f8838a9cc846379c69fa3db52ff8b4b8f0a9a5411d",
+      "sha256": "efc0922fdbe51f4c3b8dc3b46719f11c51e5e64498c6a20989785a678cf0ac5c",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -994,7 +994,7 @@
         "EoaRecovery",
         "DisasterRecovery"
       ],
-      "sha256": "84e399d485aa66c8870157bc410c4c8fc3756bc38c16a27fabd10b50cdafd1c6"
+      "sha256": "119754fde6b7d49a6c058912d4c7a5bbd00730d2acb2ac37d9d7bb920a96b6ef"
     },
     {
       "path": "executors/src/eoa/store/submitted_member_tests.rs",
@@ -1079,7 +1079,7 @@
       "models": [
         "EoaPreparationFailure"
       ],
-      "sha256": "f0f97ba93efb7c43dd438dc657b7eb73af955368634ddadc24fdfa130bd3dada"
+      "sha256": "d05caf2969f3426131baf403d3801e29d1ea77febeeb876596ca0fd89e596697"
     },
     {
       "path": "core/src/signer.rs",
@@ -1350,6 +1350,18 @@
         "DisasterRecovery",
         "PoolRotation",
         "ServiceDrain"
+      ]
+    },
+    {
+      "path": "scripts/local_journal.py",
+      "sha256": "a10f2308e27314b00b195c48fa28668a45e530997f686681fb62e3d36721fdaf",
+      "models": [
+        "DisasterRecovery",
+        "EoaPreparationFailure",
+        "EoaRecovery",
+        "Finality",
+        "SolanaRecovery",
+        "SolanaRetainedAttempt"
       ]
     },
     {
