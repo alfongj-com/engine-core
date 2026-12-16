@@ -115,6 +115,8 @@ def sample(fixture, start, phase, observer):
 def qualification_failures(report):
     """Keep admission, measurement quality, in-load progress and custody distinct."""
     problems = []
+    if report.get("drained_before_deadline") is False:
+        problems.append("drain deadline exceeded")
     if not report["verified"]:
         problems.append("settlement audit failed")
     if (report["accepted"] != report["scheduled"] or report["load_errors"]
@@ -270,7 +272,9 @@ def trial(fixture, args, rate):
             "assessment": ({"sustainable": False, "reason": "fixed work has no offered rate"} if batch
                            else rate_assessment(samples, family, args.seconds, offered)), "samples": samples,
             "final": final["chains"][family], "end_to_end_seconds": final["seconds"],
-            "end_to_end_tps": round(accepted / final["seconds"], 3),
+            # The audit must tie every accepted ID to a settled transfer.
+            # An incomplete run retains its counters and elapsed time only.
+            "end_to_end_tps": round(accepted / final["seconds"], 3) if verified is not None else None,
             "journal_rows": observer.rows[family], "invalid_journal_rows": observer.invalid[family],
             "drained_before_deadline": drained, "verified": verified is not None,
         }

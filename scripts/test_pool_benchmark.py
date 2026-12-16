@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -115,9 +116,37 @@ class PoolBenchmark(unittest.TestCase):
         for row in rows:
             self.assertEqual((row["scheduled"], row["accepted"], row["offered_tps"]), (3, 3, None))
             self.assertTrue(row["verified"])
+            self.assertEqual(row["end_to_end_tps"], 150)
             self.assertFalse(row["sustainable"])
             self.assertEqual(row["client_drops"], {})
             self.assertEqual(row["client_peak"], 1)
+
+    def test_full_admission_without_a_drain_has_no_settlement_rate(self):
+        fixture = mock.Mock(families=("evm",), members=1, version={})
+        fixture.submit.return_value = "sender"
+        progress = dict(admitted=3, attempted=2, included=2, terminal=1)
+
+        def snapshot(_, start, phase, reader):
+            return dict(phase=phase, seconds=481 if phase == "drain" else .02, chains={"evm": progress})
+
+        with mock.patch("pool_benchmark.time", wraps=time) as clock, \
+                mock.patch("pool_benchmark.sample", side_effect=snapshot), \
+                mock.patch("pool_benchmark.verify_transfers") as audit:
+            def stalled(count):
+                self.assertEqual(count, 3)
+                clock.monotonic.return_value = time.monotonic() + 481
+                return False
+
+            fixture.settled.side_effect = stalled
+            row, = trial(fixture, mock.Mock(seconds=5, batch=3, drain_seconds=480, clients=1), None)
+
+        audit.assert_not_called()
+        self.assertEqual(row["accepted"], 3)
+        self.assertEqual(row["final"], progress)
+        self.assertFalse(row["drained_before_deadline"])
+        self.assertFalse(row["verified"])
+        self.assertIsNone(row["end_to_end_tps"])
+        self.assertIn("drain deadline exceeded", row["qualification_failures"])
 
     def test_batch_cannot_be_a_sustained_rate(self):
         result = report()
@@ -376,6 +405,7 @@ class PoolBenchmark(unittest.TestCase):
             row, = trial(fixture, args, None)
         self.assertTrue(row["drained_before_deadline"])
         self.assertFalse(row["verified"])
+        self.assertIsNone(row["end_to_end_tps"])
         self.assertEqual((row["journal_rows"], row["invalid_journal_rows"]), (3, 1))
         self.assertIn("invalid pooled journal transition", row["verification_error"])
         self.assertIn("settlement audit failed", row["qualification_failures"])
@@ -403,6 +433,7 @@ class PoolBenchmark(unittest.TestCase):
                 result, = trial(fixture, args, None)
                 self.assertTrue(result["drained_before_deadline"])
                 self.assertFalse(result["verified"])
+                self.assertIsNone(result["end_to_end_tps"])
                 self.assertIn(message, result["verification_error"])
                 self.assertIn("settlement audit failed", result["qualification_failures"])
 

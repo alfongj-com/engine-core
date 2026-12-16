@@ -116,6 +116,11 @@ After an explicit 429 the driver can still audit accepted IDs if the
 journal and chain totals agree. It exits nonzero for incomplete admission
 even when `verified` is true. An ambiguous error prevents that audit.
 
+Use `end_to_end_tps` only for verified transfers. If the drain deadline
+passes or the audit fails, the field is `null`. The report retains elapsed
+time and the last counts for diagnosis. Check `final.terminal` against
+`accepted` to see how many IDs still lacked a final decision.
+
 The [driver](../pool_benchmark.py) records the settings, release binary
 digest, validator version, counts, latencies and per-signer totals.
 For Solana, it asks the local validator to retain up to 1,000,000 ledger
