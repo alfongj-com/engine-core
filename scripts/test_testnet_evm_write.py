@@ -2,6 +2,7 @@
 import concurrent.futures
 import copy
 import http.client
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -176,8 +177,10 @@ class GuardTests(unittest.TestCase):
 
     def test_upstream_timeout_is_forwarded_and_uncertain_wire_stays_reserved(self):
         body = {"jsonrpc": "2.0", "id": 1, "method": "eth_sendRawTransaction", "params": [self.wire()]}
+        # Real HTTP errors own a response stream. Python 3.9 skips the
+        # response initializer for None, so close() would mask the error.
         failure = urllib.error.HTTPError("http://127.0.0.1", 502, "timeout",
-                                         {"X-Engine-RPC-Error-Origin": "transport"}, None)
+                                         {"X-Engine-RPC-Error-Origin": "transport"}, io.BytesIO())
         response = {"jsonrpc": "2.0", "id": 1, "result": "0x" + "33" * 32}
         with patch("testnet_evm_write.request", side_effect=[failure, (200, response)]) as forward:
             for expected in (502, 200):
@@ -192,6 +195,7 @@ class GuardTests(unittest.TestCase):
                     connection.close()
             self.assertEqual(forward.call_count, 2, "the guard never retries on its own")
         self.assertEqual(self.guard.errors, [])
+        self.assertTrue(failure.fp.closed)
         self.assertEqual(self.guard.upstream_http_errors, {502: 1})
         saved = json.loads((Path(self.temp.name) / "signed-wires.json").read_text())["7"]
         self.assertEqual((saved["wire"], saved["attempts"]), (self.wire(), 2))
@@ -203,7 +207,7 @@ class GuardTests(unittest.TestCase):
             for origin in ("upstream", "transport"):
                 with self.subTest(status=status, origin=origin):
                     failure = urllib.error.HTTPError("http://127.0.0.1", status, "unavailable",
-                        {"X-Engine-RPC-Error-Origin": origin}, None)
+                        {"X-Engine-RPC-Error-Origin": origin}, io.BytesIO())
                     with patch("testnet_evm_write.request", side_effect=failure) as forward:
                         connection = http.client.HTTPConnection("127.0.0.1", self.guard.server.server_address[1], timeout=2)
                         try:
@@ -215,6 +219,7 @@ class GuardTests(unittest.TestCase):
                         finally:
                             connection.close()
                         forward.assert_called_once()
+                        self.assertTrue(failure.fp.closed)
         self.assertEqual(self.guard.errors, [])
         self.assertEqual(self.guard.upstream_http_errors, dict.fromkeys((429, 500, 502, 503, 504), 2))
 
@@ -222,7 +227,7 @@ class GuardTests(unittest.TestCase):
         for origin in ("local", None, "unknown"):
             with self.subTest(origin=origin):
                 headers = {"X-Engine-RPC-Error-Origin": origin} if origin else {}
-                failure = urllib.error.HTTPError("http://127.0.0.1", 503, "budget unavailable", headers, None)
+                failure = urllib.error.HTTPError("http://127.0.0.1", 503, "budget unavailable", headers, io.BytesIO())
                 with patch("testnet_evm_write.request", side_effect=failure) as forward:
                     connection = http.client.HTTPConnection("127.0.0.1", self.guard.server.server_address[1], timeout=2)
                     try:
@@ -233,11 +238,13 @@ class GuardTests(unittest.TestCase):
                     finally:
                         connection.close()
                     forward.assert_called_once()
+                    self.assertTrue(failure.fp.closed)
         self.assertEqual(len(self.guard.errors), 3)
+        self.assertTrue(all(error.startswith("HTTPError: HTTP Error 503:") for error in self.guard.errors))
         self.assertEqual(self.guard.upstream_http_errors, {})
 
     def test_budget_failure_remains_fatal_before_any_automatic_retry(self):
-        failure = urllib.error.HTTPError("http://127.0.0.1", 402, "budget", {}, None)
+        failure = urllib.error.HTTPError("http://127.0.0.1", 402, "budget", {}, io.BytesIO())
         with patch("testnet_evm_write.request", side_effect=failure) as forward:
             connection = http.client.HTTPConnection("127.0.0.1", self.guard.server.server_address[1], timeout=2)
             try:
@@ -247,7 +254,9 @@ class GuardTests(unittest.TestCase):
             finally:
                 connection.close()
             forward.assert_called_once()
+            self.assertTrue(failure.fp.closed)
         self.assertEqual(len(self.guard.errors), 1)
+        self.assertTrue(self.guard.errors[0].startswith("HTTPError: HTTP Error 402:"))
         self.assertEqual(self.guard.upstream_http_errors, {})
 
 
