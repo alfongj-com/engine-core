@@ -64,6 +64,30 @@ impl Dehydrated<EoaTransactionRequest> for BorrowedTransactionData {
 }
 
 impl EoaExecutorStore {
+    /// tx_data is keyed by ID across the entire execution namespace. Its
+    /// owner must also match the wallet-specific queue from which we read.
+    /// A read is never authorized to remove a reservation. Leave partial or
+    /// inconsistent evidence in place and let the operator reconcile it.
+    pub(super) fn required_request(
+        &self,
+        id: &str,
+        raw: Option<&str>,
+    ) -> Result<EoaTransactionRequest, TransactionStoreError> {
+        let raw = raw.ok_or_else(|| TransactionStoreError::TransactionNotFound {
+            transaction_id: id.to_string(),
+        })?;
+        let request: EoaTransactionRequest = serde_json::from_str(raw)?;
+        if request.transaction_id != id
+            || request.from != self.keys.eoa
+            || request.chain_id != self.keys.chain_id
+        {
+            return Err(TransactionStoreError::TransactionConflict {
+                transaction_id: id.to_string(),
+            });
+        }
+        Ok(request)
+    }
+
     pub async fn hydrate_all<D>(
         &self,
         dehydrated: Vec<D>,
@@ -86,36 +110,14 @@ impl EoaExecutorStore {
 
         let results: Vec<Option<String>> = pipe.query_async(&mut self.redis.clone()).await?;
 
-        let mut hydrated = Vec::with_capacity(dehydrated.len());
-
-        let mut deletion_pipe = twmq::redis::pipe();
-        let pending_key = self.keys.pending_transactions_zset_name();
-        let borrowed_key = self.keys.borrowed_transactions_hashmap_name();
-
-        for (d, r) in dehydrated.into_iter().zip(results.iter()) {
-            match r {
-                Some(r) => {
-                    hydrated.push(d.hydrate(serde_json::from_str::<EoaTransactionRequest>(r)?))
-                }
-                None => {
-                    // delete this transaction entry from pending, borrowed, submitted
-                    deletion_pipe.zrem(&pending_key, d.transaction_id());
-                    deletion_pipe.hdel(&borrowed_key, d.transaction_id());
-                    tracing::warn!(
-                        "Transaction {} data was missing, deleting transaction from redis",
-                        d.transaction_id()
-                    );
-                }
-            }
-        }
-
-        if !deletion_pipe.is_empty() {
-            deletion_pipe
-                .query_async::<()>(&mut self.redis.clone())
-                .await?;
-        }
-
-        Ok(hydrated)
+        dehydrated
+            .into_iter()
+            .zip(results)
+            .map(|(d, r)| {
+                let request = self.required_request(d.transaction_id(), r.as_deref())?;
+                Ok(d.hydrate(request))
+            })
+            .collect()
     }
 
     pub async fn hydrate_all_submitted<D>(
@@ -147,11 +149,8 @@ impl EoaExecutorStore {
 
             let results: Vec<Option<String>> = pipe.query_async(&mut self.redis.clone()).await?;
 
-            for (id, raw) in unique_ids.into_iter().zip(results.into_iter()) {
-                let raw = raw.ok_or_else(|| TransactionStoreError::TransactionNotFound {
-                    transaction_id: id.to_string(),
-                })?;
-                let request = serde_json::from_str::<EoaTransactionRequest>(&raw)?;
+            for (id, raw) in unique_ids.into_iter().zip(results) {
+                let request = self.required_request(id, raw.as_deref())?;
                 id_to_eoa_request.insert(request.transaction_id.clone(), request);
             }
         }

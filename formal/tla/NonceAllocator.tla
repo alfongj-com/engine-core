@@ -1,7 +1,7 @@
 --------------------------- MODULE NonceAllocator ---------------------------
 EXTENDS Integers, FiniteSets, TLC
 
-CONSTANTS NonceCount, IgnoreConsumedFloor
+CONSTANTS NonceCount, IgnoreConsumedFloor, OmitReceiptFloor
 Nonces == 0..(NonceCount - 1)
 VARIABLES nextNonce, borrowed, retained, consumed, observed, everReserved
 vars == <<nextNonce, borrowed, retained, consumed, observed, everReserved>>
@@ -12,8 +12,8 @@ Init ==
     /\ nextNonce = 0 /\ borrowed = {} /\ retained = {}
     /\ consumed = 0 /\ observed = 0 /\ everReserved = {}
 
-\* Preparation/reservation abstracts the WATCH/EXEC owner and pending-membership
-\* checks already covered by EoaRecovery. It never reuses a journal replay key.
+\* Preparation/reservation abstracts the atomic owner and pending-membership
+\* checks in EoaClaim and EoaRecovery. It never reuses a journal replay key.
 Reserve ==
     /\ nextNonce < NonceCount /\ nextNonce \notin everReserved
     /\ borrowed' = borrowed \cup {nextNonce}
@@ -37,9 +37,11 @@ Observe ==
 \* Finalized receipt reads may arrive out of order. Newer records can be removed
 \* while an older receipt remains absent/unavailable, despite a consumed nonce.
 Settle(n) ==
-    /\ n \in retained /\ n < observed
+    /\ n \in retained /\ n < consumed
     /\ retained' = retained \ {n}
-    /\ UNCHANGED <<nextNonce, borrowed, consumed, observed, everReserved>>
+    \* RPC latest can still be stale when the finalized receipt is returned.
+    /\ observed' = IF OmitReceiptFloor \/ n < observed THEN observed ELSE n + 1
+    /\ UNCHANGED <<nextNonce, borrowed, consumed, everReserved>>
 Clean ==
     LET outstanding == borrowed \cup retained
         floor == IF IgnoreConsumedFloor /\ outstanding # {}
@@ -58,6 +60,7 @@ TypeOK ==
     /\ consumed \in 0..NonceCount /\ observed \in 0..consumed
     /\ borrowed \cap retained = {}
 ObservedNonceFloor == nextNonce >= observed
+SettledFloor == \A n \in everReserved \ (borrowed \cup retained) : observed > n
 OutstandingNonceFloor == \A n \in borrowed \cup retained : nextNonce > n
 \* Reachability witness: an old record survives newer settlement, and a fresh
 \* allocation is still possible beyond the entire consumed prefix.

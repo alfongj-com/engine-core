@@ -97,12 +97,17 @@ class FaultPlan:
     after_accepted: int = 0
     max_unique_wires: int = 1_000_000
     max_inflight: int = 256
+    # Optional tuning meter. Delay each Engine HTTP request once even if it
+    # contains many JSON-RPC calls. Existing fault campaigns are unchanged.
+    http_delay_ms: int | None = None
 
     def __post_init__(self):
         require(self.drop_accepted_sends >= 0 and self.after_accepted >= 0, "negative fault count")
         require(self.max_unique_wires > 0 and 1 <= self.max_inflight <= 1024, "invalid proxy limits")
         require(all(isinstance(v, int) and 0 <= v <= 1_000_000 for v in self.rpc_errors.values()), "invalid error count")
         require(all(isinstance(v, int) and 0 <= v <= 5000 for v in self.latency_ms.values()), "invalid latency")
+        require(self.http_delay_ms is None or (type(self.http_delay_ms) is int and 0 <= self.http_delay_ms <= 5000),
+                "invalid HTTP latency")
 
 
 def safe_http_error(error):
@@ -285,6 +290,8 @@ class RpcFaultProxy:
         self.peak_active = 0
         self.active_connections = 0
         self.peak_connections = 0
+        self.call_window = deque()
+        self.window_calls = self.peak_calls_per_second = 0
         self.enabled = True
         self.http = KeepAliveHttp()
         self.slots = threading.BoundedSemaphore(self.plan.max_inflight)
@@ -298,8 +305,30 @@ class RpcFaultProxy:
                 if not owner.slots.acquire(blocking=False):
                     with owner.condition:
                         owner.overloads += 1
-                    request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    self.shutdown_request(request)
+                    # Closing with the request body still in flight can
+                    # reset the client between its header and body writes.
+                    # Half-close after the rejection, then drain only this
+                    # bounded upload. Never create a waiting worker.
+                    deadline = time.monotonic() + 0.25
+                    remaining = 2 * 1024 * 1024 + 65536
+                    try:
+                        request.settimeout(0.25)
+                        request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        request.shutdown(socket.SHUT_WR)
+                        while remaining:
+                            wait = deadline - time.monotonic()
+                            if wait <= 0:
+                                break
+                            request.settimeout(wait)
+                            chunk = request.recv(min(65536, remaining))
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                    except OSError:
+                        # A disconnected overload caller needs no response.
+                        pass
+                    finally:
+                        self.shutdown_request(request)
                     return
                 with owner.condition:
                     owner.active_connections += 1
@@ -344,6 +373,11 @@ class RpcFaultProxy:
                             owner.incoming_batches += 1
                     calls = payload if batch else [payload]
                     require(0 < len(calls) <= 1024, "invalid RPC batch")
+                    if owner.plan.http_delay_ms is not None:
+                        with owner.condition:
+                            owner.meter(time.monotonic(), len(calls))
+                        if owner.plan.http_delay_ms:
+                            time.sleep(owner.plan.http_delay_ms / 1000)
                     results, drop = [], False
                     for call in calls:
                         result, lost = owner._call(call)
@@ -385,6 +419,14 @@ class RpcFaultProxy:
         self.url = f"http://127.0.0.1:{self.server.server_port}/"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+
+    def meter(self, now, count):
+        """Peak engine method calls in any (t-1s, t], including entire batches."""
+        while self.call_window and self.call_window[0][0] <= now - 1:
+            self.window_calls -= self.call_window.popleft()[1]
+        self.call_window.append((now, count))
+        self.window_calls += count
+        self.peak_calls_per_second = max(self.peak_calls_per_second, self.window_calls)
 
     @staticmethod
     def _wire(call):
@@ -515,6 +557,9 @@ class RpcFaultProxy:
                 result["accepted_wires"] = {k: dict(v) for k, v in self.wires.items()}
             else:
                 result["audit"].pop("tail", None)
+            if self.plan.http_delay_ms is not None:
+                result["peak_calls_per_second"] = self.peak_calls_per_second
+                result["http_delay_ms"] = self.plan.http_delay_ms
             return result
 
     def close(self):

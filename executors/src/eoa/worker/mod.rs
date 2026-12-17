@@ -8,14 +8,13 @@ use engine_core::{
     signer::EoaSigner,
 };
 use engine_eip7702_core::delegated_account::DelegatedAccount;
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 use twmq::Queue;
 use twmq::redis::aio::ConnectionManager;
 use twmq::{
-    DurableExecution, FailHookData, NackHookData, SuccessHookData,
-    hooks::TransactionContext,
+    DurableExecution,
     job::{BorrowedJob, JobResult, RequeuePosition, ToJobResult},
 };
 
@@ -29,9 +28,12 @@ use crate::metrics::{
 use crate::webhook::WebhookJobHandler;
 
 pub mod confirm;
+mod dispatch;
 pub mod error;
+mod fee_reads;
 mod send;
 mod transaction;
+pub(crate) use transaction::honors_fee_policy;
 
 #[cfg(test)]
 mod scheduling_tests;
@@ -84,54 +86,39 @@ pub struct EoaExecutorWorkerResult {
 }
 
 impl EoaExecutorWorkerResult {
-    pub fn is_work_remaining(&self) -> bool {
-        self.pending_transactions > 0
-            || self.borrowed_transactions > 0
-            || self.recycled_nonces > 0
-            || self.submitted_transactions > 0
+    fn cycle(&self) -> dispatch::Cycle {
+        dispatch::Cycle {
+            unsigned: self.pending_transactions > 0,
+            submitted: self.submitted_transactions > 0,
+            recovering: self.borrowed_transactions > 0 || self.recycled_nonces > 0,
+            progressed: self.sent_transactions > 0 || self.recovered_transactions > 0,
+        }
     }
 
-    fn into_job_result(self, delegation: Option<bool>) -> JobResult<Self, EoaExecutorWorkerError> {
-        if !self.is_work_remaining() {
+    pub fn is_work_remaining(&self) -> bool {
+        self.cycle().remaining()
+    }
+
+    fn into_job_result(
+        self,
+        delegation: Option<bool>,
+        full: bool,
+    ) -> JobResult<Self, EoaExecutorWorkerError> {
+        let cycle = self.cycle();
+        if !cycle.remaining() {
             return Ok(self);
         }
-
-        // Yield the queue slot after each bounded send cycle, but do not put
-        // useful unsigned backlog behind TWMQ's one-second minimum delay.
-        // Unknown dispatches do not increment these progress counters. Keep
-        // ordinary polling delays unless non-delegation was positively read.
-        let delay = match delegation {
-            Some(true) => Some(Duration::from_secs(2)),
-            Some(false)
-                if self.pending_transactions > 0
-                    && (self.sent_transactions > 0 || self.recovered_transactions > 0) =>
-            {
-                None
-            }
-            _ => Some(Duration::from_millis(200)),
-        };
+        let delay = cycle.delay(delegation, full);
         Err(EoaExecutorWorkerError::WorkRemaining { result: self })
             .map_err_nack(delay, RequeuePosition::Last)
     }
 }
 
-// ========== MAIN WORKER ==========
-/// EOA Executor Worker
+/// One queue turn for an address and chain.
 ///
-/// ## Core Workflow:
-/// 1. **Acquire Lock Aggressively** - Takes over stalled workers using force acquisition. This is a lock over EOA:CHAIN
-/// 2. **Crash Recovery** - Rebroadcasts borrowed transactions, handles deterministic failures
-/// 3. **Confirmation Flow** - Fetches receipts, confirms transactions, handles nonce sync, requeues replaced transactions
-/// 4. **Send Flow** - Processes recycled nonces first, then new transactions with in-flight budget control
-/// 5. **Lock Release** - Explicit release in finally pattern as per spec
-///
-/// ## Key Features:
-/// - **Atomic Operations**: All state transitions use Redis WATCH/MULTI/EXEC for durability
-/// - **Borrowed State**: Mid-send crash recovery with atomic pending->borrowed->submitted transitions
-/// - **Nonce Management**: Optimistic nonce tracking with recycled nonce priority
-/// - **Error Classification**: Spec-compliant deterministic vs. possibly-sent error handling
-/// - **Circuit Breakers**: Automatic recycled nonce nuking when threshold exceeded
-/// - **Health Monitoring**: Balance checking with configurable thresholds
+/// Recover signed attempts and check receipts before assigning fresh nonces.
+/// Recycled nonces take priority. Redis writes check the current lock owner
+/// so a worker that lost its lease cannot commit over its successor.
 pub struct EoaExecutorJobHandler<CS>
 where
     CS: ChainService + Send + Sync + 'static,
@@ -145,9 +132,11 @@ where
     pub namespace: Option<String>,
 
     pub eoa_signer: Arc<EoaSigner>,
-    pub max_inflight: u64, // Note: Spec uses MAX_INFLIGHT_PER_EOA constant
+    pub max_inflight: u64,
     pub broadcast_concurrency: usize,
-    pub max_recycled_nonces: u64, // Note: Spec uses MAX_RECYCLED_THRESHOLD constant
+    pub preparation_concurrency: usize,
+    /// Retained for source compatibility. Gaps are never discarded by count.
+    pub max_recycled_nonces: u64,
 
     // EOA metrics abstraction with encapsulated configuration
     pub eoa_metrics: EoaMetrics,
@@ -180,6 +169,16 @@ where
         let operation = async {
             let data = &job.job.data;
 
+            // Validate the endpoint even for work restored without a fresh
+            // HTTP admission. On uncertainty leave the wallet queue intact.
+            self.chain_service
+                .verify_chain_id(data.chain_id)
+                .await
+                .map_err(|e| EoaExecutorWorkerError::ChainServiceError {
+                    chain_id: data.chain_id,
+                    message: e.to_string(),
+                })
+                .map_err_nack(Some(Duration::from_secs(10)), RequeuePosition::Last)?;
             // 1. GET CHAIN
             let chain = self
                 .chain_service
@@ -214,16 +213,14 @@ where
 
             let delegated_account = DelegatedAccount::new(data.eoa_address, chain.clone());
 
-            // if there's an error checking 7702 delegation here, we'll just assume it's not a minimal account for the purposes of max in flight
             let delegation = self
                 .authorization_cache
                 .is_minimal_account(&delegated_account, None)
                 .await
                 .inspect_err(|e| {
-                    tracing::error!(error = ?e, "Error checking 7702 delegation");
+                    tracing::warn!(error = ?e, "Unknown delegation, limiting the nonce window to one");
                 })
                 .ok();
-            let is_minimal_account = delegation.unwrap_or(false);
 
             let chain_id = chain.chain_id();
 
@@ -240,14 +237,9 @@ where
                 chain_id: data.chain_id,
                 noop_signing_credential,
 
-                max_inflight: if is_minimal_account {
-                    1
-                } else if chain_id == 1628 {
-                    20
-                } else {
-                    self.max_inflight
-                },
+                max_inflight: dispatch::window(self.max_inflight, chain_id, delegation),
                 broadcast_concurrency: self.broadcast_concurrency,
+                preparation_concurrency: self.preparation_concurrency,
                 max_recycled_nonces: self.max_recycled_nonces,
                 webhook_queue: self.webhook_queue.clone(),
                 signer: self.eoa_signer.clone(),
@@ -263,7 +255,7 @@ where
             }
 
             // Propagate workflow error after releasing lock
-            let result = workflow_result?;
+            let (result, full) = workflow_result?;
 
             record_eoa_cycle(data.chain_id, &result);
 
@@ -272,17 +264,17 @@ where
             let job_duration = calculate_duration_seconds(job_start_time, job_end_time);
             record_eoa_job_processing_time(data.chain_id, job_duration);
 
-            tracing::info!(
+            tracing::debug!(
                 eoa = ?data.eoa_address,
                 chain_id = data.chain_id,
                 worker_id = worker_id,
                 job_duration_seconds = job_duration,
                 work_remaining = result.is_work_remaining(),
                 result = ?result,
-                "JOB_LIFECYCLE - EOA executor job completed"
+                "EOA executor cycle completed"
             );
 
-            result.into_job_result(delegation)
+            result.into_job_result(delegation, full)
         };
         let result = engine_core::recovery::fairness::scope(
             engine_core::recovery::fairness::ChainScope::Evm(job.job.data.chain_id),
@@ -297,31 +289,20 @@ where
         result
     }
 
-    async fn on_success(
-        &self,
-        _job: &BorrowedJob<Self::JobData>,
-        _success_data: SuccessHookData<'_, Self::Output>,
-        _tx: &mut TransactionContext<'_>,
-    ) {
-        // Lock is already released in process() with ownership checking
+    fn interruptible(&self, error: &Self::ErrorData, delay: Duration) -> bool {
+        matches!(error, EoaExecutorWorkerError::WorkRemaining { result }
+            if result.cycle().interruptible(delay))
     }
 
-    async fn on_nack(
-        &self,
-        _job: &BorrowedJob<Self::JobData>,
-        _nack_data: NackHookData<'_, Self::ErrorData>,
-        _tx: &mut TransactionContext<'_>,
-    ) {
-        // Lock is already released in process() with ownership checking
-    }
-
-    async fn on_fail(
-        &self,
-        _job: &BorrowedJob<Self::JobData>,
-        _fail_data: FailHookData<'_, Self::ErrorData>,
-        _tx: &mut TransactionContext<'_>,
-    ) {
-        // Lock is already released in process() with ownership checking
+    fn drain_zset(&self, data: &Self::JobData) -> Option<String> {
+        Some(
+            crate::eoa::store::EoaExecutorStoreKeys::new(
+                data.eoa_address,
+                data.chain_id,
+                self.namespace.clone(),
+            )
+            .pending_transactions_zset_name(),
+        )
     }
 }
 
@@ -335,6 +316,8 @@ pub struct EoaExecutorWorker<C: Chain> {
 
     pub max_inflight: u64,
     pub broadcast_concurrency: usize,
+    pub preparation_concurrency: usize,
+    /// Retained for source compatibility. Gaps are never discarded by count.
     pub max_recycled_nonces: u64,
 
     pub webhook_queue: Arc<Queue<WebhookJobHandler>>,
@@ -346,7 +329,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
     /// Execute the main EOA worker workflow
     async fn execute_main_workflow(
         &self,
-    ) -> JobResult<EoaExecutorWorkerResult, EoaExecutorWorkerError> {
+    ) -> JobResult<(EoaExecutorWorkerResult, bool), EoaExecutorWorkerError> {
         measure_eoa(
             self.chain_id,
             ExecutorOperation::CullPending,
@@ -364,7 +347,6 @@ impl<C: Chain> EoaExecutorWorker<C> {
         .map_err(|e| e.handle())?;
 
         // 1. CRASH RECOVERY
-        let start_time = current_timestamp_ms();
         let recovered = measure_eoa(
             self.chain_id,
             ExecutorOperation::RecoverBorrowed,
@@ -375,18 +357,8 @@ impl<C: Chain> EoaExecutorWorker<C> {
             tracing::error!(error = ?e, "Error in recover_borrowed_state");
         })
         .map_err(|e| e.handle())?;
-        let duration = calculate_duration_seconds(start_time, current_timestamp_ms());
-        tracing::info!(
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = self.store.worker_id(),
-            duration_seconds = duration,
-            recovered_count = recovered,
-            "JOB_LIFECYCLE - Crash recovery completed"
-        );
 
         // 2. CONFIRM FLOW
-        let start_time = current_timestamp_ms();
         let confirmations_report = measure_eoa(
             self.chain_id,
             ExecutorOperation::Confirm,
@@ -397,35 +369,18 @@ impl<C: Chain> EoaExecutorWorker<C> {
             tracing::error!(error = ?e, "Error in confirm flow");
         })
         .map_err(|e| e.handle())?;
-        let duration = calculate_duration_seconds(start_time, current_timestamp_ms());
-        tracing::info!(
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = self.store.worker_id(),
-            duration_seconds = duration,
-            confirmed = confirmations_report.moved_to_success,
-            failed = confirmations_report.moved_to_failed,
-            replaced = confirmations_report.moved_to_pending,
-            "JOB_LIFECYCLE - Confirm flow completed"
-        );
 
         // 3. SEND FLOW
-        let start_time = current_timestamp_ms();
-        let sent = measure_eoa(self.chain_id, ExecutorOperation::Send, self.send_flow())
-            .await
-            .inspect_err(|e| {
-                tracing::error!(error = ?e, "Error in send_flow");
-            })
-            .map_err(|e| e.handle())?;
-        let duration = calculate_duration_seconds(start_time, current_timestamp_ms());
-        tracing::info!(
-            eoa = ?self.eoa,
-            chain_id = self.chain_id,
-            worker_id = self.store.worker_id(),
-            duration_seconds = duration,
-            sent_count = sent,
-            "JOB_LIFECYCLE - Send flow completed"
-        );
+        let (sent, full) = measure_eoa(
+            self.chain_id,
+            ExecutorOperation::Send,
+            self.send_with_window(),
+        )
+        .await
+        .inspect_err(|e| {
+            tracing::error!(error = ?e, "Error in send_flow");
+        })
+        .map_err(|e| e.handle())?;
 
         // 4. CHECK FOR REMAINING WORK
         let counts = self
@@ -438,29 +393,20 @@ impl<C: Chain> EoaExecutorWorker<C> {
             })
             .map_err(|e| e.handle())?;
 
-        tracing::info!(
-            recovered = recovered,
-            confirmed = confirmations_report.moved_to_success,
-            failed = confirmations_report.moved_to_failed,
-            replacements = confirmations_report.moved_to_pending,
-            currently_submitted = counts.submitted_transactions,
-            currently_pending = counts.pending_transactions,
-            currently_borrowed = counts.borrowed_transactions,
-            currently_recycled = counts.recycled_nonces,
-            "JOB_LIFECYCLE - Check for remaining work completed"
-        );
-
-        Ok(EoaExecutorWorkerResult {
-            recovered_transactions: recovered,
-            confirmed_transactions: confirmations_report.moved_to_success as u32,
-            failed_transactions: confirmations_report.moved_to_failed as u32,
-            sent_transactions: sent,
-            replaced_transactions: confirmations_report.moved_to_pending as u32,
-            submitted_transactions: counts.submitted_transactions as u32,
-            pending_transactions: counts.pending_transactions as u32,
-            borrowed_transactions: counts.borrowed_transactions as u32,
-            recycled_nonces: counts.recycled_nonces as u32,
-        })
+        Ok((
+            EoaExecutorWorkerResult {
+                recovered_transactions: recovered,
+                confirmed_transactions: confirmations_report.moved_to_success as u32,
+                failed_transactions: confirmations_report.moved_to_failed as u32,
+                sent_transactions: sent,
+                replaced_transactions: confirmations_report.moved_to_pending as u32,
+                submitted_transactions: counts.submitted_transactions as u32,
+                pending_transactions: counts.pending_transactions as u32,
+                borrowed_transactions: counts.borrowed_transactions as u32,
+                recycled_nonces: counts.recycled_nonces as u32,
+            },
+            full,
+        ))
     }
 
     // ========== STALE TRANSACTION CULLING ==========
@@ -543,23 +489,34 @@ impl<C: Chain> EoaExecutorWorker<C> {
         // Sort borrowed transactions by nonce to ensure proper ordering
         borrowed_transactions.sort_by_key(|tx| tx.signed_transaction.nonce());
 
-        // A crash can leave the Redis projection behind a durable final outcome.
-        // Restore it to submitted and revalidate the final receipt; never rebroadcast.
-        let mut submission_results = Vec::new();
-        let mut to_broadcast = Vec::new();
-        for borrowed in borrowed_transactions {
-            let terminal_hash = if let Some(journal) = engine_core::recovery::global() {
-                crate::finality::terminal_eoa_projection(
-                    &journal,
-                    &borrowed.user_request,
-                    borrowed.signed_transaction.nonce(),
-                )
-                .await
-                .map_err(crate::recovery::eoa_error)?
-            } else {
-                None
-            };
-            if let Some(hash) = terminal_hash {
+        // Redis can lag a durable final outcome. Validate every admission
+        // before starting receipt reads. Bounded concurrent lookups share
+        // healthy journal observations and preserve input nonce order.
+        let owner = engine_core::recovery::global();
+        let journal = owner.as_ref();
+        let checked = futures::stream::iter(borrowed_transactions)
+            .map(|borrowed| async move {
+                let proof = match journal {
+                    Some(journal) => crate::finality::terminal_eoa_projection(
+                        journal,
+                        &borrowed.user_request,
+                        borrowed.signed_transaction.nonce(),
+                    )
+                    .await
+                    .map_err(crate::recovery::eoa_error)?,
+                    None => None,
+                };
+                Ok::<_, EoaExecutorWorkerError>((borrowed, proof))
+            })
+            .buffered(32)
+            .try_collect::<Vec<_>>()
+            .await?;
+
+        let mut submission_results = Vec::with_capacity(checked.len());
+        let mut retained = Vec::new();
+        for (borrowed, proof) in checked {
+            if let Some(hash) = proof {
+                // Restore the recorded winner without another send or event.
                 let mut transaction: crate::eoa::store::SubmittedTransaction = borrowed.into();
                 transaction.data.transaction_hash = hash.to_string();
                 submission_results.push(SubmissionResult {
@@ -567,67 +524,13 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     result: crate::eoa::store::SubmissionResultType::Reconcile,
                 });
             } else {
-                measure_eoa(
-                    self.chain_id,
-                    ExecutorOperation::DurableAuthorization,
-                    crate::recovery::before_eoa(
-                        &borrowed.user_request,
-                        &borrowed.signed_transaction,
-                    ),
-                )
-                .await?;
-                to_broadcast.push(borrowed);
+                retained.push(borrowed);
             }
         }
-        // Broadcast tuning must not increase the existing borrowed-receipt
-        // lookup fanout. Release the read permit before awaiting the raw send.
-        let receipt_slots = tokio::sync::Semaphore::new(32);
-        let receipt_slots = &receipt_slots;
-        let recovery_results =
-            futures::stream::iter(to_broadcast.into_iter().map(|borrowed| async move {
-                let hash = *borrowed.signed_transaction.hash();
-                // A matching inclusion permits receipt polling, not a terminal outcome.
-                // Wrong-hash, absent or failed reads are unknown; retry the original wire.
-                let receipt = {
-                    let _permit = receipt_slots
-                        .acquire()
-                        .await
-                        .expect("local receipt semaphore is never closed");
-                    measure_eoa(self.chain_id, ExecutorOperation::RpcReceipt, async {
-                        self.chain.provider().get_transaction_receipt(hash).await
-                    })
-                    .await
-                };
-                if let Ok(Some(receipt)) = receipt {
-                    if receipt.transaction_hash == hash
-                        && receipt.block_number.is_some()
-                        && receipt.block_hash.is_some()
-                    {
-                        return SubmissionResult {
-                            transaction: borrowed.into(),
-                            result: crate::eoa::store::SubmissionResultType::Reconcile,
-                        };
-                    }
-                }
-                let send_result =
-                    measure_eoa(self.chain_id, ExecutorOperation::RpcBroadcast, async {
-                        self.chain
-                            .provider()
-                            .send_tx_envelope(borrowed.signed_transaction.clone().into())
-                            .await
-                    })
-                    .await;
-                SubmissionResult::from_send_result(
-                    &borrowed,
-                    send_result,
-                    SendContext::Rebroadcast,
-                    &self.chain,
-                )
-            }))
-            .buffered(self.broadcast_concurrency)
-            .collect::<Vec<_>>()
-            .await;
-        submission_results.extend(recovery_results);
+        submission_results.extend(
+            self.dispatch_reserved_transactions(&retained, SendContext::Rebroadcast)
+                .await?,
+        );
 
         // Process all results in one batch operation
         let report = self
@@ -680,6 +583,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     nonce_resets: Vec::new(),
                     last_finality_poll_at: 0,
                     finality_scan_offset: 0,
+                    fast_finality_poll: false,
                 };
 
                 // Save to store

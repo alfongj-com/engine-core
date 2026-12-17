@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     eoa::{EoaTransactionRequest, store::EoaHealth},
-    metrics::EoaMetrics,
+    metrics::{EoaMetrics, current_timestamp_ms},
     webhook::{WebhookDestinationPolicy, WebhookJobHandler, WebhookRetryConfig},
 };
 use alloy::{
@@ -219,6 +219,7 @@ async fn rpc_rejection_keeps_original_nonce_wire_and_unknown_webhook_state() {
         noop_signing_credential: SigningCredential::Environment { address: eoa },
         max_inflight: 2,
         broadcast_concurrency: 32,
+        preparation_concurrency: 32,
         max_recycled_nonces: 2,
         webhook_queue: webhooks.clone(),
         signer: Arc::new(EoaSigner::new(
@@ -246,6 +247,7 @@ async fn rpc_rejection_keeps_original_nonce_wire_and_unknown_webhook_state() {
             nonce_resets: vec![],
             last_finality_poll_at: 0,
             finality_scan_offset: 0,
+            fast_finality_poll: false,
         })
         .await
         .unwrap();

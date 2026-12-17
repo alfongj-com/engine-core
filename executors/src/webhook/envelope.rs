@@ -155,7 +155,7 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
         if webhook_options.is_empty() {
             return Ok(());
         }
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let now = crate::clock::since_epoch().as_secs();
         let stage_name = stage_override.unwrap_or_else(|| Self::stage_name());
 
         for w in webhook_options {
@@ -196,7 +196,7 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
         if webhook_options.is_empty() {
             return Ok(());
         }
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let now = crate::clock::since_epoch().as_secs();
 
         for w in webhook_options {
             let envelope = WebhookNotificationEnvelope {
@@ -231,7 +231,7 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
         if webhook_options.is_empty() {
             return Ok(());
         }
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let now = crate::clock::since_epoch().as_secs();
         let next_retry_at = nack_data
             .delay
             .map(|delay| now.saturating_add(delay.as_secs()));
@@ -275,7 +275,7 @@ pub trait WebhookCapable: DurableExecution + ExecutorStage {
         if webhook_options.is_empty() {
             return Ok(());
         }
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let now = crate::clock::since_epoch().as_secs();
 
         for w in webhook_options {
             let envelope = WebhookNotificationEnvelope {

@@ -11,12 +11,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import tempfile
 import time
 import uuid
 
+from local_journal import read_journal
 from local_eoa_recovery import ROOT, FROM, TO, ports, request, rpc, until, stop
 from capacity_faults import RpcFaultProxy, evm_node_wire, verify_evm_node_wire
 
@@ -117,7 +117,7 @@ def main():
         return child
 
     def ledger(sql):
-        with sqlite3.connect(f"file:{journal}?mode=ro", uri=True) as db:
+        with read_journal(journal) as db:
             return db.execute(sql, (txid,)).fetchall()
 
     def nonterminal():

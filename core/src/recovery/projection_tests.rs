@@ -61,7 +61,14 @@ async fn projection_crash_child() {
     )
     .await
     .unwrap();
-    if action == "solana_recovery" {
+    if action == "worker_session" {
+        journal.worker_session().await.unwrap();
+    } else if action == "group" {
+        journal
+            .before_broadcast_batch(group::tests::crash_group())
+            .await
+            .unwrap();
+    } else if action == "solana_recovery" {
         let payload: Value =
             serde_json::from_slice(&fs::read(path.with_file_name("solana-job.json")).unwrap())
                 .unwrap();
@@ -1008,4 +1015,308 @@ async fn rollback_between_observation_and_acknowledgement_does_not_return_send_p
     drop(j);
     assert!(reopen(&f).await.is_err());
     f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn health_snapshot_covers_only_earlier_waiters_and_never_caches_a_success() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let old = stage_pending(&j).await;
+    let (entered, entering) = tokio::sync::oneshot::channel();
+    let (resume, resuming) = tokio::sync::oneshot::channel();
+    *j.before_ack.lock().unwrap() = Some((entered, resuming));
+    let held = j.serial.lock().await;
+    let chain = fairness::ChainScope::Evm(1);
+    let mut first = Box::pin(fairness::scope(chain, j.ensure_healthy()));
+    poll_pending_once(first.as_mut()).await;
+    // Force concurrent probes to remain behind the same lane until the
+    // snapshot is frozen. No additional journal owners should be registered.
+    let mut probes = Vec::new();
+    for _ in 0..64 {
+        let mut peer = Box::pin(fairness::scope(chain, j.ensure_healthy()));
+        poll_pending_once(peer.as_mut()).await;
+        probes.push(peer);
+    }
+    assert_eq!(j.probes.lock().unwrap().receiver_count(), 65);
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), entering)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(j.probes.lock().unwrap().receiver_count(), 0);
+    let mut late = Box::pin(fairness::scope(chain, j.ensure_healthy()));
+    poll_pending_once(late.as_mut()).await;
+    assert_eq!(j.probes.lock().unwrap().receiver_count(), 1);
+    resume.send(()).unwrap();
+    first.await.unwrap();
+    // Redis changes after the first observation. Old waiters are covered by
+    // that observation. The later subscriber MUST make a new observation.
+    let _: () = j.redis.clone().del(old.key()).await.unwrap();
+    for peer in probes {
+        peer.await.unwrap();
+    }
+    assert!(late.await.is_err());
+    assert!(RecoveryJournal::status(&f.path).unwrap().halted);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn publish_checks_the_actual_primary_run_before_writing_or_accepting_a_retry() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let old = stage_pending(&j).await;
+    let current = j.db(|db| control(db)).await.unwrap();
+    let mut redis = j.redis.clone();
+    for token in [old.token(), current.token()] {
+        let _: () = redis.set(current.key(), &token).await.unwrap();
+        let result: i32 = redis::Script::new(PUBLISH_CHECKPOINT_SCRIPT)
+            .key(current.key())
+            .arg(old.token())
+            .arg(current.token())
+            .arg("stale-run")
+            .invoke_async(&mut redis)
+            .await
+            .unwrap();
+        assert_eq!(result, -2);
+        assert_eq!(redis.get::<_, String>(current.key()).await.unwrap(), token);
+        assert!(RecoveryJournal::status(&f.path).unwrap().projection_pending);
+    }
+    j.ensure_healthy().await.unwrap();
+    assert!(!RecoveryJournal::status(&f.path).unwrap().projection_pending);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn pending_probes_share_the_same_full_fence_as_a_mutation_owner() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let slots = j
+        .health_slots
+        .clone()
+        .acquire_many_owned(MAX_CONCURRENT_HEALTH_CHECKS as u32)
+        .await
+        .unwrap();
+    let mut probe = Box::pin(j.ensure_healthy());
+    poll_pending_once(probe.as_mut()).await;
+    // The probe cannot register a health owner. A mutation must make the
+    // observation for it. A subscriber arriving later gets its own check.
+    admit(&j, "eoa", "earlier", request("earlier")).await;
+    tokio::time::timeout(Duration::from_secs(1), probe)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut late = Box::pin(j.ensure_healthy());
+    poll_pending_once(late.as_mut()).await;
+    let current = j.db(|db| control(db)).await.unwrap();
+    let _: () = j.redis.clone().del(current.key()).await.unwrap();
+    let payload = request("later");
+    let fingerprint = admission_fingerprint("eoa", &payload).unwrap();
+    let failed = j
+        .reserve_admission("eoa", "later", &fingerprint, payload)
+        .await;
+    assert!(matches!(failed, Err(RecoveryError::RecoveryRequired(_))));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), late)
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(j.admission("eoa", "later").await.unwrap().is_none());
+    drop(slots);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn probes_waiting_during_a_write_can_share_its_full_ack_recheck() {
+    for healthy in [true, false] {
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        let slots = j
+            .health_slots
+            .clone()
+            .acquire_many_owned(MAX_CONCURRENT_HEALTH_CHECKS as u32)
+            .await
+            .unwrap();
+        let (entered, entering) = tokio::sync::oneshot::channel();
+        let (resume, resuming) = tokio::sync::oneshot::channel();
+        *j.before_ack.lock().unwrap() = Some((entered, resuming));
+        let writer = tokio::spawn({
+            let j = j.clone();
+            async move {
+                let payload = request("first");
+                let hash = admission_fingerprint("eoa", &payload).unwrap();
+                j.reserve_admission("eoa", "first", &hash, payload).await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), entering)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut probe = Box::pin(j.ensure_healthy());
+        poll_pending_once(probe.as_mut()).await;
+        // The initial read and the first observation of the published marker
+        // both predate this probe. Neither can satisfy it.
+        let current = j.db(|db| control(db)).await.unwrap();
+        if !healthy {
+            let _: () = j.redis.clone().del(current.key()).await.unwrap();
+        }
+        resume.send(()).unwrap();
+        assert_eq!(writer.await.unwrap().is_ok(), healthy);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), probe)
+                .await
+                .unwrap()
+                .is_ok(),
+            healthy
+        );
+        assert_eq!(RecoveryJournal::status(&f.path).unwrap().halted, !healthy);
+        drop(slots);
+        drop(j);
+        f.cleanup(&[]).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn status_waits_for_continuity_and_keeps_the_first_winning_evidence() {
+    use alloy::primitives::B256;
+    for healthy in [true, false] {
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        let mut input = request("a");
+        input["signingCredential"] = json!(crate::credentials::SigningCredential::EvmPool {
+            pool: "pay".into(),
+            address: alloy::primitives::Address::repeat_byte(0x11),
+            finality: crate::finality::FinalityPolicy::Finalized,
+        });
+        admit(&j, "eoa", "a", input).await;
+        j.before_broadcast("eoa", "a", replay(), attempt())
+            .await
+            .unwrap();
+        let latest = B256::repeat_byte(8);
+        j.before_broadcast(
+            "eoa",
+            "a",
+            replay(),
+            json!({"transactionHash":latest,"wire":"replacement"}),
+        )
+        .await
+        .unwrap();
+        let mut evidence = super::tests::terminal("success", 11);
+        evidence["transactionHash"] = attempt()["transactionHash"].clone();
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        *j.before_ack.lock().unwrap() = Some((entered, resumed));
+        let writer = tokio::spawn({
+            let j = j.clone();
+            let original = evidence.clone();
+            async move { j.record_eoa_terminal("eoa", "a", replay(), original).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), paused)
+            .await
+            .unwrap()
+            .unwrap();
+        let state = RecoveryJournal::status(&f.path).unwrap();
+        assert!(state.projection_pending && state.terminal == 1);
+        let reader = tokio::spawn({
+            let j = j.clone();
+            async move { j.pool_execution_snapshot("pay", "a").await }
+        });
+        let page = tokio::spawn({
+            let j = j.clone();
+            async move {
+                j.pool_execution_page("pay".into(), vec!["a".into(), "missing".into(), "a".into()])
+                    .await
+            }
+        });
+        // Wait until both readers have captured their SQL snapshots and subscribed
+        // to a *subsequent* continuity check.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while j.probes.lock().unwrap().receiver_count() < 2 {
+                assert!(!page.is_finished());
+                assert!(!reader.is_finished());
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!reader.is_finished());
+        if !healthy {
+            let key = j.db(|conn| Ok(control(conn)?.key())).await.unwrap();
+            let _: () = j.redis.clone().del(key).await.unwrap();
+        }
+        resume.send(()).unwrap();
+        let grant = writer.await.unwrap();
+        let snapshot = reader.await.unwrap();
+        let page = page.await.unwrap();
+        if healthy {
+            assert!(grant.unwrap());
+            let snapshot = snapshot.unwrap().unwrap();
+            assert_eq!(snapshot.admission.state, AdmissionState::Terminal);
+            assert_eq!(snapshot.latest_evm_hash, Some(latest));
+            assert_eq!(snapshot.terminal, Some(evidence));
+            let ExecutionPage::Ready(rows) = page.unwrap() else {
+                panic!("unexpected page limit")
+            };
+            assert_eq!(rows.len(), 3);
+            assert!(rows[1].is_none());
+            for index in [0, 2] {
+                let row = rows[index].as_ref().unwrap();
+                assert_eq!(row.admission.state, AdmissionState::Terminal);
+                assert_eq!(row.latest_evm_hash, snapshot.latest_evm_hash);
+                assert_eq!(row.terminal, snapshot.terminal);
+            }
+        } else {
+            assert!(grant.is_err() && snapshot.is_err() && page.is_err());
+        }
+        drop(j);
+        f.cleanup(&[]).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn pool_snapshot_filters_before_rust_payload_and_evidence_decoding() {
+    let fixture = Fixture::fresh();
+    fixture.initialize().await;
+    let journal = fixture.open().await;
+    let mut input = request("other");
+    input["signingCredential"] = json!(crate::credentials::SigningCredential::EvmPool {
+        pool: "elsewhere".into(),
+        address: alloy::primitives::Address::repeat_byte(0x11),
+        finality: crate::finality::FinalityPolicy::Finalized,
+    });
+    admit(&journal, "eoa", "other", input).await;
+    // Valid SQLite JSON, with an unrelated field exceeding serde_json's
+    // recursion limit. Decoding even one out-of-scope row would fail.
+    journal.db(|conn| {
+        let nested = format!("{}0{}", "[".repeat(150), "]".repeat(150));
+        conn.execute("UPDATE admissions SET payload=json_set(payload,'$.extra',json(?)) WHERE id='other'", [nested])?;
+        Ok(())
+    }).await.unwrap();
+    assert!(
+        journal
+            .pool_execution_snapshot("pay", "other")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        journal
+            .pool_execution_snapshot("elsewhere", "other")
+            .await
+            .is_err()
+    );
 }

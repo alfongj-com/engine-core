@@ -12,7 +12,7 @@ ASSUME /\ Workers # {} /\ Identities # {} /\ 0 \notin Identities
 VARIABLE s
 vars == <<s>>
 Phases == {"Idle", "Load", "Recover", "Build", "Built", "PrepareSend",
-           "Send", "Retry", "Check", "CheckAgain", "Observed", "ObservedAgain",
+           "Send", "Retry", "Check", "Polling", "CheckAgain", "Observed", "ObservedAgain",
            "Validity", "Park", "Proof", "Complete"}
 Observations == {"Unknown", "Absent", "Error", "Visible", "Success", "Failure"}
 ChainStates == {"Unseen", "ProcessedOk", "ProcessedErr", "FinalOk", "FinalErr"}
@@ -98,15 +98,22 @@ AllowedObservations(i) ==
   \cup (IF s.chain[i] = "FinalOk" \/ FaultProviderLies THEN {"Success"} ELSE {})
   \cup (IF s.chain[i] = "FinalErr" \/ FaultProviderLies THEN {"Failure"} ELSE {})
 
-Observe(w, answer) ==
-  /\ s.phase[w] \in {"Check", "CheckAgain"} /\ OwnStorage(w)
+\* The persisted counter covers a reconciliation round. Spend it before
+\* the first RPC, even if the reply never arrives. Expiry can require a
+\* second history read inside that same round, including the last one.
+BeginCheck(w) ==
+  /\ s.phase[w] = "Check" /\ OwnStorage(w)
   /\ s.attempt = s.local[w] /\ s.checks < MaxChecks
-  /\ answer \in AllowedObservations(s.local[w])
-  /\ s' = [s EXCEPT !.checks = @ + 1, !.observed[w] = answer,
-                    !.phase[w] = IF @ = "Check" THEN "Observed" ELSE "ObservedAgain"]
+  /\ s' = [s EXCEPT !.checks = @ + 1, !.phase[w] = "Polling"]
+
+Observe(w, answer) ==
+  /\ s.phase[w] \in {"Polling", "CheckAgain"} /\ OwnStorage(w)
+  /\ s.attempt = s.local[w] /\ answer \in AllowedObservations(s.local[w])
+  /\ s' = [s EXCEPT !.observed[w] = answer,
+                    !.phase[w] = IF @ = "Polling" THEN "Observed" ELSE "ObservedAgain"]
 
 CheckBudget(w) ==
-  /\ s.phase[w] \in {"Check", "CheckAgain"} /\ s.checks = MaxChecks
+  /\ s.phase[w] = "Check" /\ s.checks = MaxChecks
   /\ s' = [s EXCEPT !.phase[w] = "Park"]
 
 Decide(w) ==
@@ -194,7 +201,7 @@ Reorg(i) ==
 
 WorkerStep(w) == Claim(w) \/ Lock(w) \/ LoadAttempt(w) \/ Persist(w)
        \/ PrepareSend(w) \/ NoSendAllowance(w) \/ BypassPersistence(w) \/ Send(w)
-       \/ CheckBudget(w) \/ Decide(w) \/ Validity(w) \/ ReleaseForCommit(w)
+       \/ BeginCheck(w) \/ CheckBudget(w) \/ Decide(w) \/ Validity(w) \/ ReleaseForCommit(w)
        \/ CommitTerminal(w) \/ Retry(w) \/ Park(w) \/ DiscardStale(w)
        \/ (ExploreInterruptions /\ Crash(w))
        \/ (\E i \in Identities : Build(w, i) \/ RefreshOnAbsence(w, i))
@@ -238,4 +245,48 @@ TerminalCleanupAtomic == (s.admission # "Active") => (s.attempt = 0 /\ s.queue =
 BroadcastLimitWitnessNotReached == Len(s.messages) < MaxBroadcasts
 
 Spec == Init /\ [][Next]_vars
+
+\* Conditional progress for an uninterrupted run of the reconciliation
+\* loop. An RPC error consumes a round just like any other observation.
+\* The environment need never land a transaction or return a proof.
+Work == \E w \in Workers : WorkerStep(w)
+FairRounds == Spec /\ WF_vars(Work)
+Disposition == (s.attempt # 0) ~> (s.queue \in {"Parked", "Terminal"})
+
+\* A stronger assumption: once an execution is final, any subsequent
+\* history observation returns the matching complete proof. Include the
+\* last read after expiry even when the read budget is fully spent.
+Polling(w, i) == s.local[w] = i /\ s.phase[w] \in {"Polling", "CheckAgain"}
+Final(i) == s.chain[i] \in {"FinalOk", "FinalErr"}
+CanObserveFinal ==
+  \E i \in Identities :
+     /\ s.attempt = i /\ Final(i)
+     /\ (s.queue = "Pending" /\ s.checks < MaxChecks)
+        \/ (\E w \in Workers : Polling(w,i))
+ReportsFinal ==
+  \A w \in Workers, i \in Identities :
+     (Polling(w,i) /\ Final(i) /\ s'.phase[w] # s.phase[w])
+       => s'.observed[w] \in {"Success","Failure"}
+ReliableRounds == Init /\ [][Next /\ ReportsFinal]_vars /\ WF_vars(Work /\ ReportsFinal)
+Settlement == CanObserveFinal ~> (s.queue = "Terminal")
+NoFinalAtLastRead ==
+  ~(s.checks = MaxChecks /\ (\E w \in Workers : s.phase[w] = "CheckAgain") /\ CanObserveFinal)
+NoExhaustedPark == ~(s.queue = "Parked" /\ s.checks = MaxChecks /\ s.expired = {})
+
+\* Permit one interruption after persisting a signed attempt. Reuse the
+\* existing crash and expiry transitions. Releasing both leases is a
+\* progress assumption, independent of how long actual expiry takes.
+LostOwner == s.queue = "Active" /\ (\A w \in Workers : s.phase[w] = "Idle")
+Reclaim ==
+  /\ LostOwner
+  /\ IF s.storageOwner # 0 THEN ExpireStorageLease ELSE ExpireQueueLease
+FirstCut == s.epoch = 1 /\ s.attempt # 0 /\ (\E w \in Workers : Crash(w))
+LastCut == s.checks = MaxChecks /\ (\E w \in Workers :
+             s.phase[w] \in {"Polling","CheckAgain"} /\ Crash(w))
+EarlyCrash ==
+  /\ Init /\ [][Next \/ FirstCut \/ Reclaim]_vars
+  /\ WF_vars(Work \/ Reclaim)
+LateCrash ==
+  /\ Init /\ [][(Next /\ ReportsFinal) \/ LastCut \/ Reclaim]_vars
+  /\ WF_vars((Work /\ ReportsFinal) \/ Reclaim)
 =============================================================================

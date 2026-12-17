@@ -1,4 +1,5 @@
 use alloy::{
+    consensus::TxReceipt,
     primitives::{Address, B256, Bytes, U256, keccak256},
     providers::Provider,
 };
@@ -168,6 +169,10 @@ async fn validate_durable_confirmation(job: &UserOpConfirmationJobData) -> Resul
         || admitted.transaction_id != job.transaction_id
         || admitted.chain_id != job.chain_id
         || admitted.pregenerated_nonce != Some(job.nonce)
+        || admitted
+            .execution_options
+            .smart_account_address
+            .is_some_and(|account| account != job.account_address)
         || job.entrypoint_address
             != Some(
                 admitted
@@ -192,6 +197,30 @@ async fn validate_durable_confirmation(job: &UserOpConfirmationJobData) -> Resul
         .map_err(crate::recovery::from_journal_error)
 }
 
+async fn earlier_receipt(
+    chain: &impl Chain,
+    job: &UserOpConfirmationJobData,
+    turn: u32,
+) -> Result<Option<UserOperationReceipt>, EngineError> {
+    let (Some(journal), Some(entrypoint)) =
+        (engine_core::recovery::global(), job.entrypoint_address)
+    else {
+        return Ok(None);
+    };
+    let query = super::history::ReceiptSearch {
+        id: &job.transaction_id,
+        entrypoint,
+        sender: Some(job.account_address),
+        nonce: job.nonce,
+        turn,
+        queried: Some(&job.user_op_hash),
+    };
+    Ok(query
+        .find(&journal, chain)
+        .await?
+        .map(|(_, receipt)| receipt))
+}
+
 fn userop_identity_matches(
     job: &UserOpConfirmationJobData,
     receipt: &UserOperationReceipt,
@@ -203,38 +232,68 @@ fn userop_identity_matches(
         && job.entrypoint_address == Some(receipt.entry_point)
 }
 
+#[path = "event.rs"]
+mod event;
+
 fn userop_event_matches(
     job: &UserOpConfirmationJobData,
     receipt: &UserOperationReceipt,
     canonical: &alloy::rpc::types::TransactionReceipt,
 ) -> bool {
-    let topic =
-        keccak256("UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)");
-    let hash = B256::from_slice(&job.user_op_hash);
-    let matching: Vec<_> = canonical
-        .inner
-        .logs()
-        .iter()
-        .filter(|log| {
-            let topics = log.topics();
-            !log.removed
-                && Some(log.address()) == job.entrypoint_address
-                && topics.len() == 4
-                && topics[0] == topic
-                && topics[1] == hash
-                && topics[2].as_slice()[..12] == [0; 12]
-                && Address::from_slice(&topics[2].as_slice()[12..]) == job.account_address
-        })
-        .collect();
-    if matching.len() != 1 {
+    let outer = &receipt.receipt;
+    if outer.inner.status_or_post_state().as_eip658() != Some(true)
+        || canonical.inner.status_or_post_state().as_eip658() != Some(true)
+        || outer.block_hash != canonical.block_hash
+        || outer.block_number != canonical.block_number
+        || outer.transaction_hash != canonical.transaction_hash
+        || outer
+            .transaction_index
+            .is_some_and(|index| Some(index) != canonical.transaction_index)
+    {
         return false;
     }
-    let data = matching[0].data().data.as_ref();
-    data.len() == 128
-        && U256::from_be_slice(&data[..32]) == job.nonce
-        && U256::from_be_slice(&data[32..64]) == U256::from(u8::from(receipt.success))
-        && U256::from_be_slice(&data[64..96]) == receipt.actual_gas_cost
-        && U256::from_be_slice(&data[96..]) == receipt.actual_gas_used
+    let Ok(hash) = B256::try_from(job.user_op_hash.as_ref()) else {
+        return false;
+    };
+    // Reject duplicates before validating the fields. A malformed event for
+    // this hash must not disappear just because a second one looks plausible.
+    let topic =
+        keccak256("UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)");
+    let mut candidates = canonical.inner.logs().iter().filter(|log| {
+        Some(log.address()) == job.entrypoint_address && log.topics().starts_with(&[topic, hash])
+    });
+    let Some(log) = candidates.next() else {
+        return false;
+    };
+    if candidates.next().is_some()
+        || log.removed
+        || log
+            .transaction_hash
+            .is_some_and(|tx| tx != canonical.transaction_hash)
+        || log
+            .block_hash
+            .is_some_and(|block| Some(block) != canonical.block_hash)
+        || log
+            .block_number
+            .is_some_and(|height| Some(height) != canonical.block_number)
+        || log
+            .transaction_index
+            .is_some_and(|index| Some(index) != canonical.transaction_index)
+    {
+        return false;
+    }
+    let [_, _, sender, paymaster] = log.topics() else {
+        return false;
+    };
+    let expected = event::Outcome {
+        sender: job.account_address.into_array(),
+        paymaster: receipt.paymaster.into_array(),
+        nonce: job.nonce.to_be_bytes(),
+        success: receipt.success,
+        gas_cost: receipt.actual_gas_cost.to_be_bytes(),
+        gas_used: receipt.actual_gas_used.to_be_bytes(),
+    };
+    expected.matches(&sender.0, &paymaster.0, log.data().data.as_ref())
 }
 
 // --- Handler ---
@@ -341,6 +400,12 @@ where
                     .map_err_nack(Some(retry_delay), RequeuePosition::Last)?,
             );
 
+            if chain.chain_id() != job_data.chain_id {
+                return Err(UserOpConfirmationError::InternalError {
+                    message: "Configured chain differs from admission".into(),
+                })
+                .map_err_nack(Some(retry_delay), RequeuePosition::Last);
+            }
             crate::finality::check_continuity(&chain)
                 .await
                 .map_err(|error| {
@@ -353,8 +418,7 @@ where
                     })
                 })?;
 
-            // 2. Query for User Operation Receipt
-            let receipt_option = chain
+            let queried = chain
                 .bundler_client()
                 .get_user_op_receipt(job_data.user_op_hash.clone())
                 .await
@@ -365,16 +429,33 @@ where
                 })
                 .map_err_nack(Some(retry_delay), RequeuePosition::Last)?;
 
-            let receipt = match receipt_option {
-                Some(receipt) => receipt,
-                None => {
+            // A later acknowledged replacement may lose to a previous hash.
+            // Keep the validated queue projection intact and attribute only
+            // this poll and its terminal result to the independently found hash.
+            let mut winner;
+            let (job_data, receipt) = if let Some(receipt) = queried {
+                (job_data, receipt)
+            } else {
+                let found = earlier_receipt(&chain, job_data, job.attempts())
+                    .await
+                    .map_err(|error| {
+                        crate::recovery::nack(error, retry_delay, |_| {
+                            UserOpConfirmationError::FinalityPending {
+                                message: "Cannot reconcile a historical UserOperation receipt"
+                                    .into(),
+                            }
+                        })
+                    })?;
+                let Some(receipt) = found else {
                     return Err(UserOpConfirmationError::ReceiptNotAvailable {
                         user_op_hash: job_data.user_op_hash.clone(),
                         attempt_number: job.job.attempts,
                     })
                     .map_err_nack(Some(retry_delay), RequeuePosition::Last);
-                    // NACK - triggers on_nack hook which keeps lock for retry
-                }
+                };
+                winner = job_data.clone();
+                winner.user_op_hash = receipt.user_op_hash.clone();
+                (&winner, receipt)
             };
 
             if !userop_identity_matches(job_data, &receipt) {
@@ -401,11 +482,7 @@ where
                 })
                 .map_err_nack(Some(retry_delay), RequeuePosition::Last);
             };
-            if canonical.block_hash != receipt.receipt.block_hash
-                || canonical.block_number != receipt.receipt.block_number
-                || !canonical.status()
-                || !userop_event_matches(job_data, &receipt, &canonical)
-            {
+            if !userop_event_matches(job_data, &receipt, &canonical) {
                 return Err(UserOpConfirmationError::FinalityPending {
                     message: "Bundler outcome is not corroborated by the chain receipt".into(),
                 })

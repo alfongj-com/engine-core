@@ -1,19 +1,21 @@
-//! Coalesce concurrent history lookups without caching, deduplicating, or changing
-//! the worker's reconciliation budget. Each sender belongs to one cached endpoint.
+//! Batch history polls and share overlapping finalized blockhash reads. Each
+//! sender belongs to one endpoint and cluster. No result survives as a cache.
+use super::StatusBatchWindow;
 use super::rpc_cache::BoundedRpcSender;
 use crate::metrics::{
     ExecutorFamily, ExecutorOperation, MetricChain, OperationOutcome, OperationTimer,
 };
+use crate::shared_read::SharedRead;
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use solana_rpc_client::rpc_sender::{RpcSender, RpcTransportStats};
 use solana_rpc_client_api::{
     client_error::{Error as ClientError, ErrorKind, Result as ClientResult},
     request::{RpcError, RpcRequest, RpcResponseErrorData},
-    response::Response,
+    response::{Response, RpcBlockhash},
 };
-use solana_transaction_status::TransactionStatus;
-use std::{sync::Arc, time::Duration};
+use solana_transaction_status_client_types::TransactionStatus;
+use std::sync::Arc;
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::AbortHandle,
@@ -25,10 +27,10 @@ use tokio::{
 const MAX_SIGNATURES: usize = 32;
 const MAX_OUTSTANDING: usize = 256;
 const MAX_IN_FLIGHT: usize = 4;
-const COLLECTION_DELAY: Duration = Duration::from_millis(5);
 
 pub(super) struct CoalescingRpcSender {
     transport: Arc<BoundedRpcSender>,
+    finalized_blockhash: SharedRead<'static, Result<Value, Arc<ClientError>>>,
     pending: mpsc::Sender<Poll>,
     capacity: Arc<Semaphore>,
     actor: AbortHandle,
@@ -44,12 +46,17 @@ struct Poll {
 }
 
 impl CoalescingRpcSender {
-    pub(super) fn new(transport: BoundedRpcSender, chain: MetricChain) -> Self {
+    pub(super) fn new(
+        transport: BoundedRpcSender,
+        chain: MetricChain,
+        window: StatusBatchWindow,
+    ) -> Self {
         let transport = Arc::new(transport);
         let (pending, receiver) = mpsc::channel(MAX_OUTSTANDING);
-        let actor = tokio::spawn(coordinate(transport.clone(), receiver)).abort_handle();
+        let actor = tokio::spawn(coordinate(transport.clone(), receiver, window)).abort_handle();
         Self {
             transport,
+            finalized_blockhash: SharedRead::default(),
             pending,
             capacity: Arc::new(Semaphore::new(MAX_OUTSTANDING)),
             actor,
@@ -129,9 +136,58 @@ fn eligible_signature(request: &RpcRequest, params: &Value) -> Option<String> {
     Some(signature.to_owned())
 }
 
+// Exactly the query used to build fresh instruction transactions. A different
+// commitment, minimum context slot, or future SDK parameter must bypass this
+// slot. No send, validation, status, or user-specific request can join it.
+fn finalized_blockhash_query(request: &RpcRequest, params: &Value) -> bool {
+    if !matches!(request, RpcRequest::GetLatestBlockhash) {
+        return false;
+    }
+    let Some([Value::Object(config)]) = params.as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    config.len() == 1 && config.get("commitment").and_then(Value::as_str) == Some("finalized")
+}
+
+fn checked_blockhash(value: Value) -> ClientResult<Value> {
+    // Do not multiply arbitrary RPC fields by the number of readers. Validate
+    // the same typed response as the SDK and keep its hash and height paired.
+    let invalid = || error("Invalid finalized blockhash response");
+    if value["context"]["apiVersion"]
+        .as_str()
+        .is_some_and(|s| s.len() > 128)
+        || value["value"]["blockhash"]
+            .as_str()
+            .is_none_or(|s| s.len() > 44)
+    {
+        return Err(invalid());
+    }
+    let response: Response<RpcBlockhash> = serde_json::from_value(value).map_err(|_| invalid())?;
+    response
+        .value
+        .blockhash
+        .parse::<solana_hash::Hash>()
+        .map_err(|_| invalid())?;
+    serde_json::to_value(response).map_err(|_| invalid())
+}
+
 #[async_trait::async_trait]
 impl RpcSender for CoalescingRpcSender {
     async fn send(&self, request: RpcRequest, params: Value) -> ClientResult<Value> {
+        if finalized_blockhash_query(&request, &params) {
+            let transport = self.transport.clone();
+            return self
+                .finalized_blockhash
+                .join(async move {
+                    transport
+                        .send(request, params)
+                        .await
+                        .and_then(checked_blockhash)
+                        .map_err(Arc::new)
+                })
+                .await
+                .map_err(|e| copy_batch_error(&e));
+        }
         match eligible_signature(&request, &params) {
             Some(signature) => self.poll(signature).await,
             None => self.transport.send(request, params).await,
@@ -147,7 +203,11 @@ impl RpcSender for CoalescingRpcSender {
     }
 }
 
-async fn coordinate(transport: Arc<BoundedRpcSender>, mut receiver: mpsc::Receiver<Poll>) {
+async fn coordinate(
+    transport: Arc<BoundedRpcSender>,
+    mut receiver: mpsc::Receiver<Poll>,
+    window: StatusBatchWindow,
+) {
     let mut pending = Vec::with_capacity(MAX_SIGNATURES);
     let mut deadline = None;
     let mut in_flight = FuturesUnordered::new();
@@ -172,7 +232,7 @@ async fn coordinate(transport: Arc<BoundedRpcSender>, mut receiver: mpsc::Receiv
             poll = receiver.recv(), if pending.len() < MAX_SIGNATURES => {
                 let Some(poll) = poll else { break; };
                 if !poll.reply.is_closed() {
-                    if pending.is_empty() { deadline = Some(Instant::now() + COLLECTION_DELAY); }
+                    if pending.is_empty() { deadline = Some(Instant::now() + window.duration()); }
                     pending.push(poll);
                 }
                 while pending.len() < MAX_SIGNATURES {
@@ -180,7 +240,7 @@ async fn coordinate(transport: Arc<BoundedRpcSender>, mut receiver: mpsc::Receiv
                         Ok(poll) => {
                             if !poll.reply.is_closed() {
                                 if pending.is_empty() {
-                                    deadline = Some(Instant::now() + COLLECTION_DELAY);
+                                    deadline = Some(Instant::now() + window.duration());
                                 }
                                 pending.push(poll);
                             }
@@ -206,12 +266,12 @@ fn copy_batch_error(source: &ClientError) -> ClientError {
     if let ErrorKind::RpcError(RpcError::RpcResponseError { code, .. }) = source.kind() {
         return RpcError::RpcResponseError {
             code: *code,
-            message: "Solana status batch rejected; provider details withheld".into(),
+            message: "Solana RPC rejected the shared read".into(),
             data: RpcResponseErrorData::Empty,
         }
         .into();
     }
-    error("Solana status batch failed; retry reconciliation")
+    error("Solana shared RPC read failed")
 }
 
 fn validate_response(value: Value, count: usize) -> ClientResult<Response<Vec<Value>>> {

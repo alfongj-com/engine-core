@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline harness contracts; no Engine, Redis, validator or paid RPC."""
+from contextlib import closing
 import json
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -332,14 +333,14 @@ class SolanaLiveObserverTests(unittest.TestCase):
     def test_incremental_journal_enqueues_once_without_reviving_finalized(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "journal.sqlite"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.executescript("CREATE TABLE admissions(id TEXT,kind TEXT); CREATE TABLE attempts(sequence INTEGER PRIMARY KEY,id TEXT,payload TEXT); CREATE TABLE terminal_evidence(sequence INTEGER PRIMARY KEY,id TEXT,evidence TEXT);")
                 db.execute("INSERT INTO attempts VALUES(?,?,?)", (1, "one", json.dumps({"signature": "sig1"})))
             observer = campaign.JournalObserver(path, {"one": "solana", "two": "solana"}, 0, {})
             observer.poll()
             self.assertEqual(list(observer.pending_signatures), ["sig1"])
             del observer.pending_signatures["sig1"]  # Sampling removes finalized work.
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("INSERT INTO attempts VALUES(?,?,?)", (2, "one", json.dumps({"signature": "sig1"})))
                 db.execute("INSERT INTO attempts VALUES(?,?,?)", (3, "two", json.dumps({"signature": "sig2"})))
             observer.poll()
@@ -361,7 +362,7 @@ class EvidenceTests(unittest.TestCase):
     def test_journal_observer_counts_ids_not_fee_bump_attempt_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "journal.sqlite"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.executescript("CREATE TABLE admissions(id TEXT,kind TEXT); CREATE TABLE attempts(sequence INTEGER PRIMARY KEY,id TEXT,payload TEXT); CREATE TABLE terminal_evidence(sequence INTEGER PRIMARY KEY,id TEXT,evidence TEXT);")
                 db.executemany("INSERT INTO admissions VALUES(?,?)", [("one", "eoa"), ("two", "solana"), ("unexpected", "eoa")])
                 db.executemany("INSERT INTO attempts VALUES(?,?,?)", [(1, "one", "{}"), (2, "one", "{}"), (3, "two", '{"signature":"sig"}')])
@@ -418,7 +419,7 @@ class EvidenceTests(unittest.TestCase):
             engine.write_text("fixture")
             common = ["--engine-bin", str(engine), "--report", directory + "/report.json", "--chain", "evm12=1"]
             for extra, expected in (([], "32"), (["--eoa-broadcast-concurrency", "64"], "64"),
-                                    (["--eoa-broadcast-concurrency", "128"], "128")):
+                                    (["--eoa-broadcast-concurrency", "128", "--eoa-preparation-concurrency", "96"], "128")):
                 args, _ = campaign.arguments(common + extra)
                 instance = campaign.Campaign.__new__(campaign.Campaign)
                 instance.args, instance.profiles = args, {}
@@ -431,14 +432,20 @@ class EvidenceTests(unittest.TestCase):
                 seen = []
                 instance.engine_command = lambda *_: seen.append(dict(instance.env))
                 instance.start_engine = lambda: seen.append(dict(instance.env))
-                with patch.dict(os.environ, {"APP__QUEUE__EOA_BROADCAST_CONCURRENCY": "91"}):
+                with patch.dict(os.environ, {"APP__QUEUE__EOA_BROADCAST_CONCURRENCY": "91",
+                                             "APP__QUEUE__EOA_PREPARATION_CONCURRENCY": "37"}):
                     instance.setup()
                 self.assertEqual(len(seen), 2)
+                prepared = "96" if expected == "128" else "32"
+                self.assertTrue(all(env["APP__QUEUE__EOA_PREPARATION_CONCURRENCY"] == prepared for env in seen))
+                self.assertEqual(instance.report["queue_settings"]["APP__QUEUE__EOA_PREPARATION_CONCURRENCY"], prepared)
                 self.assertTrue(all(env["APP__QUEUE__EOA_BROADCAST_CONCURRENCY"] == expected for env in seen))
                 self.assertEqual(instance.report["queue_settings"]["APP__QUEUE__EOA_BROADCAST_CONCURRENCY"], expected)
             for invalid in ("0", "129"):
                 with self.assertRaises(ValueError):
                     campaign.arguments(common + ["--eoa-broadcast-concurrency", invalid])
+                with self.assertRaises(ValueError):
+                    campaign.arguments(common + ["--eoa-preparation-concurrency", invalid])
 
     def _assert_queue_lease_setup(self, extra, expected):
         with tempfile.TemporaryDirectory() as directory:

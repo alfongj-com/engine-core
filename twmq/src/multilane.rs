@@ -1,16 +1,15 @@
-use crate::metrics::{self as timings, Phase, QueueType, Timer};
+use crate::metrics::{self as timings, Phase, QueueType};
+use crate::worker;
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use redis::{AsyncCommands, Pipeline, RedisResult, aio::ConnectionManager};
-use tokio::sync::Semaphore;
-use tokio::time::sleep;
 use tracing::Instrument;
 
 use crate::{
     CancelResult, DurableExecution, FailHookData, NackHookData, QueueInternalErrorHookData,
-    SuccessHookData, UserCancellable, delay_to_queue_seconds,
+    SuccessHookData,
     error::TwmqError,
     hooks::TransactionContext,
     job::{
@@ -20,56 +19,6 @@ use crate::{
     queue::QueueOptions,
     shutdown::WorkerHandle,
 };
-
-static MULTILANE_PUSH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
-        r#"
-        local queue_id = ARGV[1]
-        local lane_id = ARGV[2]
-        local job_id = ARGV[3]
-        local job_data = ARGV[4]
-        local now = ARGV[5]
-        local delay = ARGV[6]
-        local reentry_position = ARGV[7]  -- "first" or "last"
-
-        local lanes_zset_name = KEYS[1]
-        local lane_delayed_zset_name = KEYS[2]
-        local lane_pending_list_name = KEYS[3]
-        local job_data_hash_name = KEYS[4]
-        local job_meta_hash_name = KEYS[5]
-        local dedupe_set_name = KEYS[6]
-
-        -- Check if job already exists in any queue
-        if redis.call('SISMEMBER', dedupe_set_name, job_id) == 1 then
-            -- Job with this ID already exists, skip
-            return { 0, job_id }
-        end
-
-        -- Store job data
-        redis.call('HSET', job_data_hash_name, job_id, job_data)
-
-        -- Add to deduplication set
-        redis.call('SADD', dedupe_set_name, job_id)
-
-        -- Add lane to lanes zset if not exists (score 0 means never processed)
-        redis.call('ZADD', lanes_zset_name, 'NX', 0, lane_id)
-
-        -- Store job metadata and add to appropriate queue based on delay
-        local delay_num = tonumber(delay)
-        if delay_num > 0 then
-            local process_at = now + delay_num
-            redis.call('HSET', job_meta_hash_name, 'created_at', now, 'attempts', 0, 'lane_id', lane_id, 'reentry_position', reentry_position)
-            redis.call('ZADD', lane_delayed_zset_name, process_at, job_id)
-        else
-            redis.call('HSET', job_meta_hash_name, 'created_at', now, 'attempts', 0, 'lane_id', lane_id)
-            -- Non-delayed job always goes to end of pending
-            redis.call('RPUSH', lane_pending_list_name, job_id)
-        end
-
-        return { 1, job_id }
-        "#,
-    )
-});
 
 static MULTILANE_COUNT_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
@@ -102,58 +51,26 @@ static MULTILANE_COUNT_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 });
 
 static MULTILANE_CANCEL_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
+    crate::cancellation::script(
         r#"
-        local queue_id = ARGV[1]
-        local job_id = ARGV[2]
-        local now = ARGV[3]
-
-        local lanes_zset = KEYS[1]
-        local failed_list = KEYS[2]
-        local pending_cancellation_set = KEYS[3]
-        local job_meta_hash = KEYS[4]
-        local job_data_hash = KEYS[5]
-
-        -- Get the lane for this job
-        local lane_id = redis.call('HGET', job_meta_hash, 'lane_id')
-        if not lane_id then
-            return "not_found"
+        local lane = redis.call('HGET', KEYS[4], 'lane_id')
+        if not lane then return {'not_found', false} end
+        local base = 'twmq_multilane:' .. ARGV[1] .. ':lane:' .. lane
+        local id, requests = ARGV[2], KEYS[3]
+        local active = base .. ':active'
+        if redis.call('HEXISTS', active, id) == 1 then
+            redis.call('SADD', requests, id)
+            return {'cancellation_pending', false}
         end
-
-        local lane_pending_list = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':pending'
-        local lane_delayed_zset = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':delayed'
-        local lane_active_hash = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':active'
-
-        -- Try to remove from pending queue
-        if redis.call('LREM', lane_pending_list, 0, job_id) > 0 then
-            -- Move to failed state with cancellation
-            redis.call('LPUSH', failed_list, job_id)
-            redis.call('HSET', job_meta_hash, 'finished_at', now)
-            return "cancelled_immediately"
-        end
-
-        -- Try to remove from delayed queue
-        if redis.call('ZREM', lane_delayed_zset, job_id) > 0 then
-            -- Move to failed state with cancellation
-            redis.call('LPUSH', failed_list, job_id)
-            redis.call('HSET', job_meta_hash, 'finished_at', now)
-            return "cancelled_immediately"
-        end
-
-        -- Check if job is active
-        if redis.call('HEXISTS', lane_active_hash, job_id) == 1 then
-            -- Add to pending cancellations set
-            redis.call('SADD', pending_cancellation_set, job_id)
-            return "cancellation_pending"
-        end
-
-        return "not_found"
-        "#,
+        local row = cancel_ready(id, base .. ':pending', base .. ':delayed',
+            KEYS[2], KEYS[4], KEYS[5], KEYS[6], ARGV[4], requests, ARGV[3])
+        return {row and 'cancelled_immediately' or 'not_found', row}
+    "#,
     )
 });
 
 static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
+    crate::cancellation::script(
         r#"
         local queue_id = ARGV[1]
         local now = tonumber(ARGV[2])
@@ -161,15 +78,14 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local lease_seconds = tonumber(ARGV[4])
         local pop_id = ARGV[5]
 
-        if batch_size > 0 and (not lease_seconds or lease_seconds < 1) then
-            return redis.error_reply('ERR lease_seconds must be at least 1')
+        if batch_size > 0 and (not lease_seconds or lease_seconds < 1 or lease_seconds > 9007199254740991) then
+            return redis.error_reply('ERR lease_seconds must be at least 1 and fit exactly')
         end
 
         local lanes_zset_name = KEYS[1]
         local job_data_hash_name = KEYS[2]
         local pending_cancellation_set = KEYS[3]
         local failed_list_name = KEYS[4]
-        local success_list_name = KEYS[5]
 
         local result_jobs = {}
         local timed_out_jobs = {}
@@ -218,7 +134,7 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             local lane_delayed_zset = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':delayed'
             local lane_pending_list = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':pending'
 
-            local delayed_jobs = redis.call('ZRANGEBYSCORE', lane_delayed_zset, 0, now)
+            local delayed_jobs = redis.call('ZRANGEBYSCORE', lane_delayed_zset, 0, ARGV[6])
             for _, job_id in ipairs(delayed_jobs) do
                 local job_meta_hash = 'twmq_multilane:' .. queue_id .. ':job:' .. job_id .. ':meta'
                 local reentry_position = redis.call('HGET', job_meta_hash, 'reentry_position') or 'last'
@@ -239,7 +155,9 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             local lane_pending_list = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':pending'
             local lane_active_hash = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':active'
 
-            local job_id = redis.call('RPOP', lane_pending_list)
+            -- New jobs and 'last' retries join on the right. Borrow from
+            -- the left, where timeout recovery and 'first' retries enter.
+            local job_id = redis.call('LPOP', lane_pending_list)
             if not job_id then
                 return nil
             end
@@ -256,7 +174,7 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             local lease_token = now .. '_' .. job_id .. '_' .. attempts .. '_' .. pop_id
             local lease_key = 'twmq_multilane:' .. queue_id .. ':job:' .. job_id .. ':lease:' .. lease_token
 
-            redis.call('SET', lease_key, '1', 'EX', lease_seconds)
+            redis.call('SET', lease_key, '1', 'EX', ARGV[4])
             redis.call('HSET', job_meta_hash, 'processed_at', now, 'lease_token', lease_token)
             redis.call('HSET', lane_active_hash, job_id, attempts)
 
@@ -264,51 +182,31 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         end
 
         -- Step 1: Process pending cancellations first
-        local cancel_requests = redis.call('SMEMBERS', pending_cancellation_set)
-
+        -- A swept cancellation invokes a user hook and therefore uses one
+        -- dispatch slot. No further job may be leased after slots run out.
+        local cancel_requests = batch_size > 0 and redis.call('SMEMBERS', pending_cancellation_set) or {}
         for _, job_id in ipairs(cancel_requests) do
-            local job_meta_hash = 'twmq_multilane:' .. queue_id .. ':job:' .. job_id .. ':meta'
-            local lane_id = redis.call('HGET', job_meta_hash, 'lane_id')
-
-            if lane_id then
-                local lane_active_hash = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':active'
-                cleanup_lane_leases(lane_id)
-
-                if redis.call('HEXISTS', lane_active_hash, job_id) == 1 then
-                    -- Still processing, keep in cancellation set
-                else
-                    -- Job finished processing, check outcome
-                    local lane_pending_list = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':pending'
-                    local lane_delayed_zset = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane_id .. ':delayed'
-                    local is_delayed = redis.call('ZSCORE', lane_delayed_zset, job_id) ~= false
-                    local is_pending = redis.call('LPOS', lane_pending_list, job_id) ~= false
-                    -- Historical success entries must not defeat cancellation
-                    -- of a reused ID that is now recovered or delayed.
-                    if not is_pending and not is_delayed and redis.call('LPOS', success_list_name, job_id) then
-                        -- Current work already completed; leave history intact.
-                    else
-                        if is_pending then
-                            redis.call('LREM', lane_pending_list, 0, job_id)
-                        end
-                        if is_delayed then
-                            redis.call('ZREM', lane_delayed_zset, job_id)
-                        end
-                        redis.call('LREM', failed_list_name, 0, job_id)
-                        redis.call('LPUSH', failed_list_name, job_id)
-                        redis.call('HSET', job_meta_hash, 'finished_at', now)
-                        table.insert(cancelled_jobs, {lane_id, job_id})
-                    end
-                    redis.call('SREM', pending_cancellation_set, job_id)
+            if #cancelled_jobs == batch_size then break end
+            local meta = 'twmq_multilane:' .. queue_id .. ':job:' .. job_id .. ':meta'
+            local lane = redis.call('HGET', meta, 'lane_id')
+            if lane then
+                cleanup_lane_leases(lane)
+                local base = 'twmq_multilane:' .. queue_id .. ':lane:' .. lane
+                if redis.call('HEXISTS', base .. ':active', job_id) == 0 then
+                    local row = cancel_ready(job_id, base .. ':pending', base .. ':delayed',
+                        failed_list_name, meta, job_data_hash_name, KEYS[5], ARGV[7], pending_cancellation_set, now)
+                    if row then table.insert(cancelled_jobs, row) end
                 end
             else
-                -- Metadata was already pruned; drop the orphaned cancellation entry.
                 redis.call('SREM', pending_cancellation_set, job_id)
             end
         end
+        batch_size = batch_size - #cancelled_jobs
 
-        -- Step 2: Efficient lane processing
-        local lanes_with_scores = redis.call('ZRANGE', lanes_zset_name, 0, -1, 'WITHSCORES')
-        local total_lanes = #lanes_with_scores / 2
+        -- Step 2: Iterate in service order. Existing timestamp scores are
+        -- also a valid initial ordering, including ties broken by lane ID.
+        local lanes = redis.call('ZRANGE', lanes_zset_name, 0, -1)
+        local total_lanes = #lanes
 
         if total_lanes == 0 then
             return {result_jobs, cancelled_jobs, timed_out_jobs}
@@ -318,16 +216,27 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         -- without altering lane scheduling scores so round-robin order is preserved.
         if batch_size == 0 then
             for i = 1, total_lanes do
-                local lane_id = lanes_with_scores[i * 2 - 1]
-                local last_score = tonumber(lanes_with_scores[i * 2])
-                if last_score ~= now then
-                    cleanup_lane_leases(lane_id)
-                    process_delayed_jobs(lane_id)
-                end
+                local lane_id = lanes[i]
+                cleanup_lane_leases(lane_id)
+                process_delayed_jobs(lane_id)
             end
             return {result_jobs, cancelled_jobs, timed_out_jobs}
         end
 
+        -- Move a served lane behind all the other lanes. Wall time alone
+        -- gives equal scores to polls in the same second, letting the first
+        -- lane win every small batch. Use exact, increasing integer ranks.
+        local turn = tonumber(redis.call('ZSCORE', lanes_zset_name, lanes[total_lanes]))
+        if not turn or turn < 0 or turn >= 1000000000000 then
+            -- Preserve the sorted order and leave ample floating-point
+            -- headroom. No rebase key or external maintenance is needed.
+            for i, lane_id in ipairs(lanes) do
+                redis.call('ZADD', lanes_zset_name, i, lane_id)
+            end
+            turn = total_lanes
+        end
+        turn = math.floor(turn)
+        local served = {}
         local next_lane = {}
         for i = 1, total_lanes - 1 do
             next_lane[i] = i + 1
@@ -340,15 +249,10 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local remaining_lanes = total_lanes
 
         while jobs_popped < batch_size and remaining_lanes > 0 do
-            local lane_id = lanes_with_scores[curr * 2 - 1]
-            local last_score = tonumber(lanes_with_scores[curr * 2])
-
-            -- Only cleanup if not visited this batch (score != now)
-            if last_score ~= now then
+            local lane_id = lanes[curr]
+            if not served[lane_id] then
                 cleanup_lane_leases(lane_id)
                 process_delayed_jobs(lane_id)
-                redis.call('ZADD', lanes_zset_name, now, lane_id)
-                lanes_with_scores[curr * 2] = tostring(now)
             end
 
             -- Try to pop a job from this lane
@@ -357,6 +261,7 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             if job_result then
                 table.insert(result_jobs, {lane_id, job_result[1], job_result[2], job_result[3], job_result[4], job_result[5], job_result[6]})
                 jobs_popped = jobs_popped + 1
+                served[lane_id] = turn + jobs_popped
                 prev = curr
                 curr = next_lane[curr]
             else
@@ -381,6 +286,10 @@ static MULTILANE_POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             end
         end
 
+        -- Only the last turn matters. Update a hot lane once per batch.
+        for lane_id, score in pairs(served) do
+            redis.call('ZADD', lanes_zset_name, 'XX', score, lane_id)
+        end
         return {result_jobs, cancelled_jobs, timed_out_jobs}
         "#,
     )
@@ -481,7 +390,6 @@ where
     pub redis: ConnectionManager,
     #[cfg(test)]
     pub(crate) poll_count: std::sync::atomic::AtomicUsize,
-    transaction_connections: crate::transaction::TransactionConnections,
     keys: MultilaneKeys,
     handler: Arc<H>,
     options: QueueOptions,
@@ -513,7 +421,6 @@ impl<H: DurableExecution> MultilaneQueue<H> {
             redis,
             #[cfg(test)]
             poll_count: std::sync::atomic::AtomicUsize::new(0),
-            transaction_connections: crate::transaction::TransactionConnections::new(client),
             keys: MultilaneKeys::new(queue_id),
             queue_id: queue_id.to_string(),
             options: options.unwrap_or_default(),
@@ -623,92 +530,33 @@ impl<H: DurableExecution> MultilaneQueue<H> {
         lane_id: &str,
         job_options: JobOptions<H::JobData>,
     ) -> Result<Job<H::JobData>, TwmqError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        let job = Job {
-            id: job_options.id.clone(),
-            data: job_options.data,
-            attempts: 0,
-            created_at: now,
-            processed_at: None,
-            finished_at: None,
-        };
-
-        let job_data = serde_json::to_string(&job.data)?;
-
-        let delay = job_options.delay.unwrap_or(DelayOptions {
-            delay: Duration::ZERO,
-            position: RequeuePosition::Last,
-        });
-
-        let delay_secs = delay_to_queue_seconds(delay.delay);
-
-        let _result: (i32, String) = MULTILANE_PUSH_SCRIPT
-            .key(&self.keys.lanes_zset)
-            .key(self.lane_delayed_zset_name(lane_id))
-            .key(self.lane_pending_list_name(lane_id))
-            .key(&self.keys.job_data_hash)
-            .key(self.job_meta_hash_name(&job.id))
-            .key(&self.keys.dedupe_set)
-            .arg(&self.queue_id)
-            .arg(lane_id)
-            .arg(&job_options.id)
-            .arg(&job_data)
-            .arg(now)
-            .arg(delay_secs)
-            .arg(delay.position.as_str())
-            .invoke_async(&mut self.redis.clone())
-            .await?;
-
-        Ok(job)
+        let meta = self.job_meta_hash_name(&job_options.id);
+        let keys: [&str; 6] = [
+            &self.keys.pending_cancellation_set,
+            &self.lane_delayed_zset_name(lane_id),
+            &self.lane_pending_list_name(lane_id),
+            &self.keys.job_data_hash,
+            &meta,
+            &self.keys.dedupe_set,
+        ];
+        crate::enqueue::Prepared::new(job_options)?
+            .push(
+                keys,
+                Some((&self.keys.lanes_zset, lane_id)),
+                &mut self.redis.clone(),
+            )
+            .await
     }
 
     /// Get job by ID (works across all lanes)
     pub async fn get_job(&self, job_id: &str) -> Result<Option<Job<H::JobData>>, TwmqError> {
-        let mut conn = self.redis.clone();
-        let meta_key = self.job_meta_hash_name(job_id);
-        let (job_data_t_json, meta_fields): (
-            Option<String>,
-            (
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ),
-        ) = redis::pipe()
-            .hget(&self.keys.job_data_hash, job_id)
-            .cmd("HMGET")
-            .arg(&meta_key)
-            .arg("attempts")
-            .arg("created_at")
-            .arg("processed_at")
-            .arg("finished_at")
-            .query_async(&mut conn)
-            .await?;
-
-        if let Some(data_json) = job_data_t_json {
-            let data_t: H::JobData = serde_json::from_str(&data_json)?;
-            let (attempts_s, created_at_s, processed_at_s, finished_at_s) = meta_fields;
-
-            let attempts: u32 = attempts_s.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let created_at: u64 = created_at_s.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let processed_at: Option<u64> = processed_at_s.and_then(|s| s.parse().ok());
-            let finished_at: Option<u64> = finished_at_s.and_then(|s| s.parse().ok());
-
-            Ok(Some(Job {
-                id: job_id.to_string(),
-                data: data_t,
-                attempts,
-                created_at,
-                processed_at,
-                finished_at,
-            }))
-        } else {
-            Ok(None)
-        }
+        Job::read(
+            &self.redis,
+            &self.keys.job_data_hash,
+            &self.job_meta_hash_name(job_id),
+            job_id,
+        )
+        .await
     }
 
     /// Count jobs by status across all lanes or for a specific lane
@@ -776,27 +624,28 @@ impl<H: DurableExecution> MultilaneQueue<H> {
             .unwrap()
             .as_secs();
 
-        let result: String = MULTILANE_CANCEL_SCRIPT
+        let (result, row): (String, Option<crate::cancellation::Row>) = MULTILANE_CANCEL_SCRIPT
             .key(&self.keys.lanes_zset)
             .key(&self.keys.failed_list)
             .key(&self.keys.pending_cancellation_set)
             .key(self.job_meta_hash_name(job_id))
             .key(&self.keys.job_data_hash)
+            .key(&self.keys.dedupe_set)
             .arg(&self.queue_id)
             .arg(job_id)
             .arg(now)
+            .arg(u8::from(
+                self.options.idempotency_mode == crate::IdempotencyMode::Active,
+            ))
             .invoke_async(&mut self.redis.clone())
             .await?;
 
         match result.as_str() {
             "cancelled_immediately" => {
-                if let Err(e) = self.process_cancelled_job(job_id).await {
-                    tracing::error!(
-                        job_id = job_id,
-                        error = ?e,
-                        "Failed to process immediately cancelled job"
-                    );
-                }
+                let snapshot = row.ok_or_else(|| TwmqError::Runtime {
+                    message: "Missing cancellation snapshot".into(),
+                })?;
+                self.process_cancelled_job(snapshot).await;
                 Ok(CancelResult::CancelledImmediately)
             }
             "cancellation_pending" => Ok(CancelResult::CancellationPending),
@@ -809,145 +658,33 @@ impl<H: DurableExecution> MultilaneQueue<H> {
 
     /// Start the multilane worker
     pub fn work(self: &Arc<Self>) -> WorkerHandle<MultilaneQueue<H>> {
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let semaphore = Arc::new(Semaphore::new(self.options.local_concurrency));
-        let completed = Arc::new(tokio::sync::Notify::new());
-        let handler = self.handler.clone();
-        let outer_queue_clone = self.clone();
-
-        let join_handle = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(outer_queue_clone.options.polling_interval);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let handler_clone = handler.clone();
-            let always_poll = outer_queue_clone.options.always_poll;
-
-            tracing::info!(
-                "Multilane worker started for queue: {}",
-                outer_queue_clone.queue_id()
-            );
-
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = &mut shutdown_rx => {
-                        tracing::info!("Shutdown signal received for multilane queue: {}", outer_queue_clone.queue_id());
-                        break;
-                    }
-
-                    // Completed permits refill backlog immediately; the timer still
-                    // discovers external work and performs lease/delay housekeeping.
-                    _ = async {
-                        tokio::select! {
-                            _ = interval.tick() => {},
-                            _ = completed.notified() => {},
-                        }
-                    } => {
-                        let queue_clone = outer_queue_clone.clone();
-                        let available_permits = semaphore.available_permits();
-
-                        if available_permits == 0 && !always_poll {
-                            tracing::trace!("No permits available, waiting...");
-                            continue;
-                        }
-
-                        tracing::trace!("Available permits: {}", available_permits);
-
-                        // A Redis reconnect can outlast shutdown. Cancel only
-                        // acquisition: an applied pop with an unseen reply leaves
-                        // leases to expire; no handler or completion is cancelled.
-                        let popped = tokio::select! {
-                            biased;
-                            _ = &mut shutdown_rx => {
-                                tracing::info!("Shutdown interrupted queue polling");
-                                break;
-                            }
-                            result = timings::measure(QueueType::Multilane, Phase::PopBatch,
-                                queue_clone.pop_batch_jobs(available_permits)) => result,
-                        };
-                        match popped {
-                            Ok(jobs) => {
-                                tracing::trace!("Got {} jobs across lanes", jobs.len());
-
-                                for (lane_id, job) in jobs {
-                                    let permit = semaphore.clone().acquire_owned().await.unwrap();
-                                    let queue_clone = queue_clone.clone();
-                                    let job_id = job.id().to_string();
-                                    let handler_clone = handler_clone.clone();
-                                    let completed = completed.clone();
-                                    let dispatch_timer = Timer::start(QueueType::Multilane, Phase::DispatchWait);
-                                    let span = tracing::info_span!(
-                                        "twmq_multilane_worker",
-                                        job_id,
-                                        lane_id = lane_id.as_str()
-                                    );
-
-                                    tokio::spawn(async move {
-                                        dispatch_timer.finish(timings::Outcome::Success);
-                                        let timer = Timer::start(QueueType::Multilane, Phase::Handler);
-                                        let result = handler_clone.process(&job).await;
-                                        timer.finish_job(&result);
-
-                                        if let Err(e) = timings::measure(
-                                            QueueType::Multilane,
-                                            Phase::Complete,
-                                            queue_clone.complete_job_in_lane(&lane_id, &job, result),
-                                        )
-                                        .await
-                                        {
-                                            tracing::error!(
-                                                "Failed to complete job {} handling: {:?}",
-                                                job.id(),
-                                                e
-                                            );
-                                        }
-
-                                        drop(permit);
-                                        completed.notify_one();
-                                    }.instrument(span));
-                                }
-                            }
-                            Err(e) => {
-                                tracing::error!("Failed to pop batch jobs: {:?}", e);
-                                tokio::select! {
-                                    biased;
-                                    _ = &mut shutdown_rx => break,
-                                    _ = sleep(Duration::from_millis(1000)) => {},
-                                }
-                            }
-                        };
-                    }
+        worker::start(
+            self,
+            &self.options,
+            QueueType::Multilane,
+            |queue, n| async move {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+                queue.acquire_batch(n, now).await
+            },
+            |queue, (lane, job), timer| {
+                let span = tracing::info_span!(
+                    "twmq_multilane_worker",
+                    job_id = job.id(),
+                    lane_id = lane.as_str()
+                );
+                async move {
+                    worker::execute(
+                        QueueType::Multilane,
+                        timer,
+                        queue.handler.as_ref(),
+                        &job,
+                        |result| queue.complete_job_in_lane(&lane, &job, result),
+                    )
+                    .await;
                 }
-            }
-
-            // Graceful shutdown
-            tracing::info!(
-                "Waiting for {} active jobs to complete for multilane queue: {}",
-                outer_queue_clone.options.local_concurrency - semaphore.available_permits(),
-                outer_queue_clone.queue_id()
-            );
-
-            let _permits: Vec<_> = (0..outer_queue_clone.options.local_concurrency)
-                .map(|_| semaphore.clone().acquire_owned())
-                .collect::<futures::future::JoinAll<_>>()
-                .await
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| TwmqError::Runtime {
-                    message: format!("Failed to acquire permits during shutdown: {e}"),
-                })?;
-
-            tracing::info!(
-                "All jobs completed, multilane worker shutdown complete for queue: {}",
-                outer_queue_clone.queue_id()
-            );
-            Ok(())
-        });
-
-        WorkerHandle {
-            join_handle,
-            shutdown_tx,
-            queue: self.clone(),
-        }
+                .instrument(span)
+            },
+        )
     }
 
     /// Pop jobs from multiple lanes in a fair round-robin manner with full atomicity
@@ -955,27 +692,38 @@ impl<H: DurableExecution> MultilaneQueue<H> {
         self: &Arc<Self>,
         batch_size: usize,
     ) -> RedisResult<Vec<(String, BorrowedJob<H::JobData>)>> {
-        if batch_size > 0 && self.options.lease_duration.as_secs() == 0 {
-            return Err(redis::RedisError::from((
-                redis::ErrorKind::InvalidClientConfig,
-                "lease_duration must be at least 1 second",
-            )));
+        let sampled = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        self.pop_batch_at(batch_size, sampled).await
+    }
+
+    async fn pop_batch_at(
+        self: &Arc<Self>,
+        batch_size: usize,
+        sampled: Duration,
+    ) -> RedisResult<Vec<(String, BorrowedJob<H::JobData>)>> {
+        Ok(self
+            .acquire_batch(batch_size, sampled)
+            .await?
+            .finish()
+            .await)
+    }
+
+    async fn acquire_batch(
+        self: &Arc<Self>,
+        batch_size: usize,
+        sampled: Duration,
+    ) -> RedisResult<worker::Batch<(String, BorrowedJob<H::JobData>)>> {
+        if batch_size > 0 {
+            self.options.check_lease()?;
         }
 
         #[cfg(test)]
         self.poll_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        let results_from_lua: (
-            Vec<(String, String, String, String, String, String, String)>,
-            Vec<(String, String)>,
-            Vec<(String, String)>,
-        ) = timings::measure(
+        let now = sampled.as_secs();
+        type Row = (String, String, Vec<u8>, String, String, String, String);
+        let results_from_lua: crate::job::PopReply<Row, (String, String)> = timings::measure(
             QueueType::Multilane,
             Phase::RedisPop,
             MULTILANE_POP_BATCH_SCRIPT
@@ -983,12 +731,16 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                 .key(&self.keys.job_data_hash)
                 .key(&self.keys.pending_cancellation_set)
                 .key(&self.keys.failed_list)
-                .key(&self.keys.success_list)
+                .key(&self.keys.dedupe_set)
                 .arg(&self.queue_id)
                 .arg(now)
                 .arg(batch_size)
                 .arg(self.options.lease_duration.as_secs())
                 .arg(nanoid::nanoid!())
+                .arg(crate::deadline::score(sampled.as_millis()))
+                .arg(u8::from(
+                    self.options.idempotency_mode == crate::IdempotencyMode::Active,
+                ))
                 .invoke_async(&mut self.redis.clone()),
         )
         .await?;
@@ -1003,15 +755,11 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                 "Job lease expired, moved back to pending"
             );
         }
-        for (lane_id, job_id) in &cancelled_jobs {
-            tracing::info!(
-                job_id = job_id,
-                lane_id = lane_id,
-                "Job cancelled by user request"
-            );
+        let mut batch = worker::Batch::new(job_results.len());
+        for snapshot in cancelled_jobs {
+            let queue = self.clone();
+            batch.hook(async move { queue.process_cancelled_job(snapshot).await });
         }
-
-        let mut jobs = Vec::with_capacity(job_results.len());
         for (
             lane_id,
             job_id_str,
@@ -1022,7 +770,7 @@ impl<H: DurableExecution> MultilaneQueue<H> {
             lease_token,
         ) in job_results
         {
-            match serde_json::from_str::<H::JobData>(&job_data_t_json) {
+            match serde_json::from_slice::<H::JobData>(&job_data_t_json) {
                 Ok(data_t) => {
                     let attempts: u32 = attempts_str.parse().unwrap_or(1);
                     let created_at: u64 = created_at_str.parse().unwrap_or(now);
@@ -1041,18 +789,18 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                     let lease_key = self.lease_key_name(&job.id, &lease_token);
                     let borrowed =
                         BorrowedJob::new(job, lease_token).with_lease_keys(metadata_key, lease_key);
-                    jobs.push((lane_id, borrowed));
+                    batch.jobs.push((lane_id, borrowed));
                 }
                 Err(e) => {
                     tracing::error!(
                         job_id = job_id_str,
                         lane_id = lane_id,
                         error = ?e,
-                        "Failed to deserialize job data. Spawning task to move job to failed state.",
+                        "Failed to deserialize job data, scheduling failure handling.",
                     );
 
                     let queue_clone = self.clone();
-                    tokio::spawn(async move {
+                    batch.hook(async move {
                         let job: Job<Option<H::JobData>> = Job {
                             id: job_id_str,
                             data: None,
@@ -1085,60 +833,20 @@ impl<H: DurableExecution> MultilaneQueue<H> {
             }
         }
 
-        // Process cancelled jobs through hook system
-        for (lane_id, job_id) in cancelled_jobs {
-            let queue_clone = self.clone();
-            tokio::spawn(async move {
-                if let Err(e) = queue_clone.process_cancelled_job(&job_id).await {
-                    tracing::error!(
-                        job_id = job_id,
-                        lane_id = lane_id,
-                        error = ?e,
-                        "Failed to process cancelled job"
-                    );
-                }
-            });
-        }
-
-        Ok(jobs)
+        Ok(batch)
     }
 
-    /// Process a cancelled job through the hook system with user cancellation error
-    async fn process_cancelled_job(&self, job_id: &str) -> Result<(), TwmqError> {
-        match self.get_job(job_id).await? {
-            Some(job) => {
-                let cancellation_error = H::ErrorData::user_cancelled();
-
-                let mut pipeline = redis::pipe();
-                pipeline.atomic();
-
-                let mut tx_context = TransactionContext::borrowed(&mut pipeline, self.queue_id());
-
-                let fail_hook_data = FailHookData {
-                    error: &cancellation_error,
-                };
-
-                let borrowed_job = BorrowedJob::new(job, "cancelled".to_string());
-                self.handler
-                    .on_fail(&borrowed_job, fail_hook_data, &mut tx_context)
-                    .await;
-
-                pipeline.query_async::<()>(&mut self.redis.clone()).await?;
-
-                tracing::info!(
-                    job_id = job_id,
-                    "Successfully processed job cancellation hooks"
-                );
-
-                Ok(())
-            }
-            None => {
-                tracing::warn!(
-                    job_id = job_id,
-                    "Cancelled job not found when trying to process hooks"
-                );
-                Ok(())
-            }
+    async fn process_cancelled_job(&self, row: crate::cancellation::Row) {
+        let id = row.0.clone();
+        if let Err(error) =
+            crate::cancellation::notify(self.handler.as_ref(), self.queue_id(), &self.redis, row)
+                .await
+        {
+            tracing::error!(job_id = id, ?error, "Failed to process cancelled job");
+        }
+        // Apply the ordinary failed retention policy even on a bad payload.
+        if let Err(error) = self.post_fail_completion().await {
+            tracing::error!(job_id = id, ?error, "Failed to prune cancelled job");
         }
     }
 
@@ -1212,45 +920,6 @@ impl<H: DurableExecution> MultilaneQueue<H> {
             "successful",
         )
         .await
-    }
-
-    fn add_nack_operations(
-        &self,
-        job: &BorrowedJob<H::JobData>,
-        lease_key: &str,
-        meta_key: &str,
-        error: &H::ErrorData,
-        delay: Option<Duration>,
-        position: RequeuePosition,
-        pipeline: &mut Pipeline,
-    ) -> Result<(), TwmqError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        pipeline.del(lease_key);
-        pipeline.hdel(meta_key, "lease_token");
-
-        let error_record = JobErrorRecord {
-            attempt: job.job.attempts,
-            error,
-            details: JobErrorType::nack(delay, position),
-            created_at: now,
-        };
-
-        let error_json = crate::diagnostics::encode_record(&error_record)?;
-        crate::diagnostics::append_record(
-            pipeline,
-            &self.job_errors_list_name(&job.job.id),
-            error_json,
-        );
-
-        Ok(())
-    }
-
-    async fn post_nack_completion(&self) -> Result<(), TwmqError> {
-        Ok(())
     }
 
     fn add_fail_operations(
@@ -1338,6 +1007,7 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                 self.handler
                     .on_success(job, success_hook_data, &mut tx_context)
                     .await;
+                tx_context.check()?;
                 self.add_success_operations(
                     job,
                     &lease_key,
@@ -1361,64 +1031,52 @@ impl<H: DurableExecution> MultilaneQueue<H> {
                 self.handler
                     .on_nack(job, nack_hook_data, &mut tx_context)
                     .await;
-                self.add_nack_operations(
-                    job,
-                    &lease_key,
-                    &meta_key,
-                    error,
-                    *delay,
-                    *position,
-                    &mut hook_pipeline,
-                )?;
-
-                // Remove from lane's active hash and requeue to appropriate lane queue
-                hook_pipeline.hdel(self.lane_active_hash_name(lane_id), &job.job.id);
-
-                if let Some(delay_duration) = delay {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap()
-                        .as_secs();
-                    let delay_until = now + delay_to_queue_seconds(*delay_duration);
-
-                    hook_pipeline
-                        .hset(meta_key.as_ref(), "reentry_position", position.as_str())
-                        .zadd(
-                            self.lane_delayed_zset_name(lane_id),
-                            &job.job.id,
-                            delay_until,
-                        );
+                tx_context.check()?;
+                let target = if delay.is_some() {
+                    self.lane_delayed_zset_name(lane_id)
                 } else {
-                    match position {
-                        RequeuePosition::First => {
-                            hook_pipeline.lpush(self.lane_pending_list_name(lane_id), &job.job.id);
-                        }
-                        RequeuePosition::Last => {
-                            hook_pipeline.rpush(self.lane_pending_list_name(lane_id), &job.job.id);
-                        }
-                    }
+                    self.lane_pending_list_name(lane_id)
+                };
+                return crate::requeue::Retry {
+                    redis: &self.redis,
+                    dedup: &self.keys.dedupe_set,
+                    lease: &lease_key,
+                    meta: &meta_key,
+                    errors: &self.job_errors_list_name(job.id()),
+                    active: &self.lane_active_hash_name(lane_id),
+                    target: &target,
+                    lane: Some(lane_id),
+                    wake_on_arrival: None,
                 }
+                .commit(job, error, *delay, *position, hook_pipeline)
+                .await;
             }
             Err(JobError::Fail(error)) => {
                 let fail_hook_data = FailHookData { error };
                 self.handler
                     .on_fail(job, fail_hook_data, &mut tx_context)
                     .await;
+                tx_context.check()?;
                 self.add_fail_operations(job, &lease_key, &meta_key, error, &mut hook_pipeline)?;
                 // Remove from lane's active hash
                 hook_pipeline.hdel(self.lane_active_hash_name(lane_id), &job.job.id);
             }
         }
 
-        if self
-            .transaction_connections
-            .commit_if_leased(QueueType::Multilane, &lease_key, hook_pipeline)
-            .await?
-        {
-            match &result {
-                Ok(_) => self.post_success_completion().await?,
-                Err(JobError::Nack { .. }) => self.post_nack_completion().await?,
-                Err(JobError::Fail(_)) => self.post_fail_completion().await?,
+        let owner = crate::transaction::Lease {
+            key: &lease_key,
+            meta: &meta_key,
+            active: &self.lane_active_hash_name(lane_id),
+            dedup: &self.keys.dedupe_set,
+            lane: Some(lane_id),
+            id: job.id(),
+            token: &job.lease_token,
+        };
+        if owner.commit(&self.redis, hook_pipeline).await? {
+            if result.is_ok() {
+                self.post_success_completion().await?;
+            } else {
+                self.post_fail_completion().await?;
             }
         }
         Ok(())
@@ -1458,6 +1116,7 @@ impl<H: DurableExecution> MultilaneQueue<H> {
         self.handler
             .on_queue_error(job, queue_error_hook_data, &mut tx_context)
             .await;
+        tx_context.check()?;
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1492,11 +1151,16 @@ impl<H: DurableExecution> MultilaneQueue<H> {
             hook_pipeline.srem(&self.keys.dedupe_set, &job.id);
         }
 
-        if self
-            .transaction_connections
-            .commit_if_leased(QueueType::Multilane, &lease_key, hook_pipeline)
-            .await?
-        {
+        let owner = crate::transaction::Lease {
+            key: &lease_key,
+            meta: &job_meta_hash,
+            active: &self.lane_active_hash_name(lane_id),
+            dedup: &self.keys.dedupe_set,
+            lane: Some(lane_id),
+            id: &job.id,
+            token: lease_token,
+        };
+        if owner.commit(&self.redis, hook_pipeline).await? {
             self.post_fail_completion().await?;
         }
         Ok(())

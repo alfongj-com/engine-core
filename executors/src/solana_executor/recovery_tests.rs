@@ -22,6 +22,28 @@ use twmq::{
     redis::{self, AsyncCommands},
 };
 
+// Fault tests can keep one manual lock across several reconciliation
+// passes. The queue captures this read in its lease-acquisition script.
+impl SolanaExecutorJobHandler {
+    async fn execute_transaction(
+        &self,
+        rpc_client: &RpcClient,
+        job_data: &SolanaExecutorJobData,
+        lock: &TransactionLock,
+        attempt_number: u32,
+    ) -> JobResult<SolanaExecutorResult, SolanaExecutorError> {
+        let id = &job_data.transaction_id;
+        let stored = self
+            .storage
+            .get_attempt(id, lock)
+            .await
+            .map_err(|e| self.handle_redis_error(e, id))?;
+        let action = Self::check_claim(job_data, stored).await?;
+        self.execute_claim(rpc_client, job_data, lock, attempt_number, action)
+            .await
+    }
+}
+
 struct Fixture {
     handler: SolanaExecutorJobHandler,
     redis: redis::aio::ConnectionManager,
@@ -44,7 +66,10 @@ impl Fixture {
         let hash = Hash::new_unique();
         let message =
             VersionedMessage::V0(v0::Message::try_compile(&key.pubkey(), &[], &[], hash).unwrap());
-        let signed = VersionedTransaction::try_new(message, &[&key]).unwrap();
+        let signed = VersionedTransaction {
+            signatures: vec![key.sign_message(&message.serialize())],
+            message,
+        };
         let wire = base64::engine::general_purpose::STANDARD
             .encode(encode_transaction_wire(&signed).unwrap());
         let attempt = SolanaTransactionAttempt::new(signed.signatures[0], hash, Some(100), 1, wire);
@@ -112,6 +137,21 @@ impl Fixture {
             attempt,
         }
     }
+    // Adjust only this isolated test fixture to simulate elapsed wall time.
+    // A real worker must never be able to rewind the persisted send clock.
+    async fn age_last_send(&self, mut attempt: SolanaTransactionAttempt) {
+        attempt.last_broadcast_at = attempt.last_broadcast_at.checked_sub(2_000).unwrap();
+        let _: () = self
+            .redis
+            .clone()
+            .set(
+                self.handler.storage.attempt_key(&self.data.transaction_id),
+                serde_json::to_string(&attempt).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
     async fn seed(&self) -> TransactionLock {
         let lock = self
             .handler
@@ -218,6 +258,24 @@ async fn rpc_with_timeout(
     Arc<Mutex<Vec<Value>>>,
     tokio::task::JoinHandle<()>,
 ) {
+    rpc_script(replies, timeout, None).await
+}
+
+#[path = "projection_tests.rs"]
+mod projection_tests;
+
+#[path = "observations.rs"]
+mod observations;
+
+async fn rpc_script(
+    replies: Vec<Reply>,
+    timeout: Duration,
+    probe: Option<Arc<observations::Probe>>,
+) -> (
+    RpcClient,
+    Arc<Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
         "http://{}/secret-path?apiKey=RPC_SECRET_SENTINEL",
@@ -258,6 +316,9 @@ async fn rpc_with_timeout(
             assert_eq!(request["method"], reply.method);
             if reply.method == "getSignatureStatuses" {
                 assert_eq!(request["params"][1]["searchTransactionHistory"], true);
+            }
+            if let Some(probe) = &probe {
+                probe.verify(&request).await;
             }
             requests.lock().unwrap().push(request.clone());
             if let Some(mut body) = reply.body {
@@ -357,13 +418,14 @@ async fn persisted_before_send_crash_recovers_identical_bytes_without_signing() 
         SolanaExecutorError::TransactionSent { .. }
     ));
     finish(server).await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(
-        seen[2]["params"][0],
-        f.attempt.signed_transaction.as_ref().unwrap().as_str()
-    );
-    assert_eq!(seen[2]["params"][1]["maxRetries"], 0);
-    drop(seen);
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen[2]["params"][0],
+            f.attempt.signed_transaction.as_ref().unwrap().as_str()
+        );
+        assert_eq!(seen[2]["params"][1]["maxRetries"], 0);
+    }
     let stored = f.stored(&lock).await;
     assert_eq!(stored.signature, f.attempt.signature);
     assert_eq!(stored.broadcast_attempts, 1);
@@ -440,15 +502,10 @@ async fn serialized_hash_admission_and_rebroadcast_are_independent_of_finality()
         assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, 2).await),
         SolanaExecutorError::NotYetConfirmed { .. }
     ));
-    let mut stored = f.stored(&lock).await;
+    let stored = f.stored(&lock).await;
     assert_eq!(stored.blockhash, f.attempt.blockhash);
     assert_eq!(stored.blockhash_last_valid_height, None);
-    stored.last_broadcast_at = 0;
-    f.handler
-        .storage
-        .update_attempt("intent", &stored, &lock)
-        .await
-        .unwrap();
+    f.age_last_send(stored).await;
     assert!(matches!(
         assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, 3).await),
         SolanaExecutorError::TransactionSent { .. }
@@ -459,26 +516,27 @@ async fn serialized_hash_admission_and_rebroadcast_are_independent_of_finality()
         f.attempt.signature.to_string()
     );
     finish(server).await;
-    let requests = seen.lock().unwrap();
-    for index in [0, 4] {
-        assert_eq!(
-            requests[index]["params"][0],
-            f.attempt.blockhash.to_string()
-        );
-        assert_eq!(requests[index]["params"][1]["commitment"], "processed");
+    {
+        let requests = seen.lock().unwrap();
+        for index in [0, 4] {
+            assert_eq!(
+                requests[index]["params"][0],
+                f.attempt.blockhash.to_string()
+            );
+            assert_eq!(requests[index]["params"][1]["commitment"], "processed");
+        }
+        for index in [1, 5] {
+            assert_eq!(
+                requests[index]["params"][0],
+                f.attempt.signed_transaction.as_ref().unwrap().as_str()
+            );
+            assert_eq!(
+                requests[index]["params"][1]["preflightCommitment"],
+                "processed"
+            );
+        }
+        assert_eq!(requests[7]["params"][1]["commitment"], "finalized");
     }
-    for index in [1, 5] {
-        assert_eq!(
-            requests[index]["params"][0],
-            f.attempt.signed_transaction.as_ref().unwrap().as_str()
-        );
-        assert_eq!(
-            requests[index]["params"][1]["preflightCommitment"],
-            "processed"
-        );
-    }
-    assert_eq!(requests[7]["params"][1]["commitment"], "finalized");
-    drop(requests);
     let stored = f.stored(&lock).await;
     assert_eq!(stored.broadcast_attempts, 2);
     assert_eq!(stored.signed_transaction, f.attempt.signed_transaction);
@@ -518,10 +576,11 @@ async fn serialized_hash_not_visible_is_retried_before_signing() {
         ))
     ));
     finish(server).await;
-    let requests = seen.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0]["params"][1]["commitment"], "processed");
-    drop(requests);
+    {
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["params"][1]["commitment"], "processed");
+    }
     lock.release().await.unwrap();
     f.cleanup().await;
 }
@@ -788,13 +847,8 @@ async fn lost_response_and_already_processed_reconcile_one_signature() {
             .contains("RPC_SECRET_SENTINEL")
     );
     assert!(!format!("{error:?}").contains("RPC_SECRET_SENTINEL"));
-    let mut stored = f.stored(&lock).await;
-    stored.last_broadcast_at = 0;
-    f.handler
-        .storage
-        .update_attempt("intent", &stored, &lock)
-        .await
-        .unwrap();
+    let stored = f.stored(&lock).await;
+    f.age_last_send(stored).await;
     let error = assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, 2).await);
     assert!(matches!(error, SolanaExecutorError::SendFailed { .. }));
     assert!(
@@ -809,15 +863,16 @@ async fn lost_response_and_already_processed_reconcile_one_signature() {
         f.attempt.signature.to_string()
     );
     finish(server).await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen[0]["params"][0], seen[3]["params"][0]);
-    assert_eq!(
-        seen.iter()
-            .filter(|r| r["method"] == "sendTransaction")
-            .count(),
-        2
-    );
-    drop(seen);
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0]["params"][0], seen[3]["params"][0]);
+        assert_eq!(
+            seen.iter()
+                .filter(|r| r["method"] == "sendTransaction")
+                .count(),
+            2
+        );
+    }
     assert_eq!(f.stored(&lock).await.broadcast_attempts, 2);
     lock.release().await.unwrap();
     f.cleanup().await;
@@ -1196,19 +1251,57 @@ async fn response_timeout_retains_the_exact_attempt_for_recovery() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
-async fn a_receipt_for_another_signature_is_not_success() {
+async fn contradictory_finalized_receipts_cannot_erase_or_rebuild_an_attempt() {
     let f = Fixture::new().await;
     let lock = f.seed().await;
-    let mut wrong = details(&f.attempt);
-    wrong.body.as_mut().unwrap()["result"]["transaction"]["signatures"][0] =
-        json!(solana_signature::Signature::default().to_string());
-    let (rpc, _, server) = rpc(vec![status(finalized()), wrong]).await;
-    assert!(matches!(
-        assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, 1).await),
-        SolanaExecutorError::InternalError { .. }
-    ));
+    let mut replies = Vec::new();
+    for field in [
+        "signature",
+        "slot",
+        "missingMeta",
+        "legacyError",
+        "differentFailures",
+    ] {
+        let mut observed = finalized();
+        let mut wrong = details(&f.attempt);
+        let tx = &mut wrong.body.as_mut().unwrap()["result"];
+        match field {
+            "signature" => {
+                tx["transaction"]["signatures"][0] =
+                    json!(solana_signature::Signature::default().to_string())
+            }
+            "slot" => tx["slot"] = json!(91),
+            "missingMeta" => tx["meta"] = Value::Null,
+            "legacyError" => tx["meta"]["status"] = json!({"Err":"AccountNotFound"}),
+            "differentFailures" => {
+                observed["err"] = json!("AccountNotFound");
+                observed["status"] = json!({"Err":"AccountNotFound"});
+                tx["meta"]["err"] = json!("AccountNotFound");
+                tx["meta"]["status"] = json!({"Err":"AccountInUse"});
+            }
+            _ => unreachable!(),
+        }
+        replies.extend([status(observed), wrong]);
+    }
+    // An eventual consistent observation can settle the original signature.
+    replies.extend([status(finalized()), details(&f.attempt)]);
+    let (rpc, seen, server) = rpc(replies).await;
+    for n in 1..=5 {
+        assert!(matches!(
+            assert_nack(f.handler.execute_transaction(&rpc, &f.data, &lock, n).await),
+            SolanaExecutorError::InternalError { .. }
+        ));
+        let stored = f.stored(&lock).await;
+        assert_eq!(stored.signed_transaction, f.attempt.signed_transaction);
+        assert_eq!(stored.signature, f.attempt.signature);
+        assert_eq!(stored.broadcast_attempts, f.attempt.broadcast_attempts);
+    }
+    let Ok(final_result) = f.handler.execute_transaction(&rpc, &f.data, &lock, 6).await else {
+        panic!("A matching finalized receipt must reconcile the original attempt");
+    };
+    assert_eq!(final_result.signature, f.attempt.signature.to_string());
     finish(server).await;
-    assert!(f.handler.storage.has_attempt("intent").await.unwrap());
+    assert_eq!(seen.lock().unwrap().len(), 12);
     lock.release().await.unwrap();
     f.cleanup().await;
 }
@@ -1307,15 +1400,16 @@ async fn confirmed_revert_then_reorg_cannot_terminate_or_resign_a_legacy_confirm
         "finalized matching success should reconcile the original attempt"
     );
     finish(server).await;
-    let requests = seen.lock().unwrap();
-    assert_eq!(requests.len(), 6);
-    assert_eq!(requests[5]["params"][1]["commitment"], "finalized");
-    assert!(
-        !requests
-            .iter()
-            .any(|request| request["method"] == "sendTransaction")
-    );
-    drop(requests);
+    {
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[5]["params"][1]["commitment"], "finalized");
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request["method"] == "sendTransaction")
+        );
+    }
     assert_eq!(
         f.stored(&lock).await.signed_transaction,
         f.attempt.signed_transaction
@@ -1474,6 +1568,29 @@ async fn terminal_journal_resumes_cleanup_and_missing_projection_never_signs() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+/// The queue claim may have acquired a temporary processing lock. It must
+/// release it without consulting a provider, signing or advancing any counter.
+async fn assert_claim_parked(f: &Fixture, job: &BorrowedJob<SolanaExecutorJobData>) {
+    let mut redis = f.redis.clone();
+    let attempt = f.handler.storage.attempt_key("intent");
+    let lock = format!("{}:solana_tx_lock:intent", f.namespace);
+    let before: Option<String> = redis.get(&attempt).await.unwrap();
+    assert!(matches!(
+        f.handler.process(job).await,
+        Err(JobError::Nack {
+            delay: Some(RECOVERY_PARK_DELAY),
+            position: RequeuePosition::Last,
+            ..
+        })
+    ));
+    assert!(f.handler.rpc_cache.is_empty());
+    assert!(!redis.exists::<_, bool>(&lock).await.unwrap());
+    assert_eq!(
+        redis.get::<_, Option<String>>(&attempt).await.unwrap(),
+        before
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn sql_attempt_precedes_redis_and_unbound_substitution_never_broadcasts() {
@@ -1503,6 +1620,16 @@ async fn sql_attempt_precedes_redis_and_unbound_substitution_never_broadcasts() 
     let journal = RecoveryJournal::open(&path, &url, Some(namespace.clone()))
         .await
         .unwrap();
+    recovery::install(journal.clone()).unwrap();
+    // The absence of a durable admission cannot enable the embedded path.
+    assert_claim_parked(&f, &f.job()).await;
+    assert!(
+        journal
+            .admission("solana", "intent")
+            .await
+            .unwrap()
+            .is_none()
+    );
     let payload = serde_json::to_value(&f.data).unwrap();
     journal
         .reserve_admission(
@@ -1513,8 +1640,18 @@ async fn sql_attempt_precedes_redis_and_unbound_substitution_never_broadcasts() 
         )
         .await
         .unwrap();
-    recovery::install(journal.clone()).unwrap();
-    let lock = f.seed().await; // simulate a valid signed wire injected before durable assignment
+    let mut changed = f.job();
+    changed
+        .job
+        .data
+        .transaction
+        .execution_options
+        .compute_unit_limit = Some(50_000);
+    assert_claim_parked(&f, &changed).await;
+    // The owner must not adopt a valid wire that appeared only in Redis.
+    f.seed().await.release().await.unwrap();
+    assert_claim_parked(&f, &f.job()).await;
+    let lock = f.handler.storage.try_acquire_lock("intent").await.unwrap();
     let (rpc, seen, server) = rpc(vec![
         Reply {
             method: "getSignatureStatuses",
@@ -1826,6 +1963,52 @@ async fn wrong_cluster_or_unavailable_genesis_never_signs_or_sends() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn confirmed_progress_only_delays_the_next_status_read() {
+    let mut f = Fixture::new().await;
+    f.handler.confirmation_poll_interval = Duration::from_secs(2);
+    let lock = f.seed().await;
+    let counts = [Some(0), Some(17), Some(27), Some(32), None];
+    let mut calls: Vec<_> = counts
+        .iter()
+        .map(|count| {
+            let mut confirmed = finalized();
+            confirmed["confirmationStatus"] = json!("confirmed");
+            confirmed["confirmations"] = json!(count);
+            status(confirmed)
+        })
+        .collect();
+    calls.extend([status(finalized()), details(&f.attempt)]);
+    let (rpc, seen, server) = rpc(calls).await;
+    for (n, millis) in [16_000, 8_500, 3_500, 2_000, 2_000].into_iter().enumerate() {
+        let result = f
+            .handler
+            .execute_transaction(&rpc, &f.data, &lock, n as u32 + 1)
+            .await;
+        assert!(
+            matches!(result, Err(JobError::Nack {
+            error: SolanaExecutorError::NotYetConfirmed { .. }, delay: Some(delay), ..
+        }) if delay == Duration::from_millis(millis)),
+            "poll {n}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), n + 1);
+        let stored = f.stored(&lock).await;
+        assert_eq!(stored.reconciliation_checks, n as u32 + 1);
+        assert_eq!(stored.broadcast_attempts, 0);
+        assert_eq!(stored.signature, f.attempt.signature);
+        assert_eq!(stored.signed_transaction, f.attempt.signed_transaction);
+    }
+    let Ok(last) = f.handler.execute_transaction(&rpc, &f.data, &lock, 6).await else {
+        panic!("matching finalized receipt did not complete the original attempt");
+    };
+    assert_eq!(last.signature, f.attempt.signature.to_string());
+    finish(server).await;
+    assert_eq!(seen.lock().unwrap().len(), 7);
+    lock.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn configured_confirmation_polling_preserves_wire_and_requires_finalized_receipt() {
     let mut f = Fixture::new().await;
     f.handler.confirmation_poll_interval = Duration::from_secs(2);
@@ -2019,22 +2202,25 @@ async fn lost_terminal_publication_reply_retries_original_signature_without_sign
         f.stored(&lock).await.signed_transaction,
         f.attempt.signed_transaction
     );
-    let requests = seen.lock().unwrap();
-    assert_eq!(requests.len(), 4);
-    for request in requests.iter() {
-        match request["method"].as_str().unwrap() {
-            "getSignatureStatuses" => assert_eq!(
-                request["params"][0],
-                json!([f.attempt.signature.to_string()])
-            ),
-            "getTransaction" => {
-                assert_eq!(request["params"][0], f.attempt.signature.to_string());
-                assert_eq!(request["params"][1]["commitment"], "finalized");
+    {
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        for request in requests.iter() {
+            match request["method"].as_str().unwrap() {
+                "getSignatureStatuses" => assert_eq!(
+                    request["params"][0],
+                    json!([f.attempt.signature.to_string()])
+                ),
+                "getTransaction" => {
+                    assert_eq!(request["params"][0], f.attempt.signature.to_string());
+                    assert_eq!(request["params"][1]["commitment"], "finalized");
+                }
+                method => {
+                    panic!("recovery must not sign, fetch a blockhash, or broadcast: {method}")
+                }
             }
-            method => panic!("recovery must not sign, fetch a blockhash, or broadcast: {method}"),
         }
     }
-    drop(requests);
     lock.release().await.unwrap();
 
     // A mismatched marker remains a permanent halt even after this legitimate
@@ -2159,11 +2345,12 @@ async fn restoration_is_insert_only_and_rejects_stale_or_unrelated_owner() {
 fn retained_wire_validation_rejects_changed_identity_crypto_and_encoding() {
     let key = Keypair::new();
     let hash = Hash::new_unique();
-    let signed = VersionedTransaction::try_new(
-        VersionedMessage::V0(v0::Message::try_compile(&key.pubkey(), &[], &[], hash).unwrap()),
-        &[&key],
-    )
-    .unwrap();
+    let message =
+        VersionedMessage::V0(v0::Message::try_compile(&key.pubkey(), &[], &[], hash).unwrap());
+    let signed = VersionedTransaction {
+        signatures: vec![key.sign_message(&message.serialize())],
+        message,
+    };
     let bytes = encode_transaction_wire(&signed).unwrap();
     let wire = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let attempt = SolanaTransactionAttempt::new(signed.signatures[0], hash, Some(100), 1, wire);
@@ -2410,5 +2597,439 @@ async fn processing_queue_lease_competitors_cannot_steal_live_or_legacy_locks() 
     ));
     legacy.release().await.unwrap();
     winner.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL; journal isolated in subprocess"]
+async fn permanent_unsigned_job_result_requires_a_live_owner_and_persists_before_cleanup() {
+    const CHILD: &str = "ENGINE_TEST_SOLANA_UNSIGNED_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "solana_executor::worker::recovery_tests::permanent_unsigned_job_result_requires_a_live_owner_and_persists_before_cleanup", "--ignored", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "child failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    use engine_core::recovery;
+    let f = Fixture::new().await;
+    let directory = std::env::temp_dir().join(format!("solana-refusal-{}", uuid::Uuid::new_v4()));
+    let path = directory.join("ledger.sqlite");
+    let namespace = format!("{}_journal", f.namespace.replace(':', "_"));
+    let url = std::env::var("TEST_REDIS_URL").unwrap();
+    RecoveryJournal::initialize(&path, &url, Some(namespace.clone()))
+        .await
+        .unwrap();
+    let journal = RecoveryJournal::open(&path, &url, Some(namespace.clone()))
+        .await
+        .unwrap();
+    recovery::install(journal.clone()).unwrap();
+    let (rpc, seen, server) = rpc((0..3)
+        .map(|_| {
+            reply(
+                "getLatestBlockhash",
+                json!({"context":{"slot":12},"value":{
+            "blockhash":f.attempt.blockhash.to_string(),"lastValidBlockHeight":321}}),
+            )
+        })
+        .collect())
+    .await;
+    for (id, expected) in [
+        ("durable-nonce", "TRANSACTION_BUILD_FAILED"),
+        ("too-large", "TRANSACTION_BUILD_FAILED"),
+        ("exhausted", "MAX_RETRIES_EXCEEDED"),
+        ("build", "TRANSACTION_BUILD_FAILED"),
+        ("sign", "SIGNING_FAILED"),
+    ] {
+        let mut data = f.data.clone();
+        data.transaction_id = id.into();
+        if id == "build" {
+            data.transaction.input = SolanaTransactionInput::new_with_serialized("!".into());
+        } else if matches!(id, "too-large" | "durable-nonce") {
+            let bytes = if id == "too-large" {
+                vec![9; 17000]
+            } else {
+                4u32.to_le_bytes().to_vec()
+            };
+            data.transaction.input =
+                SolanaTransactionInput::new_with_instructions(vec![SolanaInstructionData {
+                    program_id: Pubkey::default(),
+                    accounts: vec![],
+                    data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                    encoding: InstructionDataEncoding::Base64,
+                }]);
+        }
+        let payload = serde_json::to_value(&data).unwrap();
+        let fingerprint = recovery::admission_fingerprint("solana", &payload).unwrap();
+        journal
+            .reserve_admission("solana", id, &fingerprint, payload.clone())
+            .await
+            .unwrap();
+        let old = f.handler.storage.try_acquire_lock(id).await.unwrap();
+        let _: () = f
+            .redis
+            .clone()
+            .del(format!("{}:solana_tx_lock:{id}", f.namespace))
+            .await
+            .unwrap();
+        let lock = f.handler.storage.try_acquire_lock(id).await.unwrap();
+        assert!(matches!(
+            assert_nack(
+                f.handler
+                    .preparation_result(
+                        &journal,
+                        &data,
+                        &old,
+                        Some(SolanaExecutorError::MaxRetriesExceeded { max_retries: 1 })
+                    )
+                    .await
+            ),
+            SolanaExecutorError::LockLost
+        ));
+        old.release().await.unwrap();
+        assert_eq!(
+            journal.admission_state("solana", id).await.unwrap(),
+            Some(AdmissionState::Admitted)
+        );
+
+        let count = if id == "exhausted" {
+            MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION + 1
+        } else {
+            1
+        };
+        let Err(JobError::Fail(first)) = f
+            .handler
+            .execute_transaction(&rpc, &data, &lock, count)
+            .await
+        else {
+            panic!("missing durable rejection for {id}");
+        };
+        lock.release().await.unwrap();
+        let first = serde_json::to_value(first).unwrap();
+        assert_eq!(first["errorCode"], expected);
+        let proof = journal
+            .terminal_evidence("solana", id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(proof["error"], first);
+        assert!(recovery::is_preparation_failure("solana", &proof));
+        let checkpoint = RecoveryJournal::status(&path).unwrap().checkpoint;
+        // Simulate a crash before the fail hook. A restarted worker
+        // must project the refusal without looking up the RPC endpoint.
+        let mut job = f.job();
+        job.job.id = id.into();
+        job.job.data = data.clone();
+        let Err(JobError::Fail(replayed)) = f.handler.process(&job).await else {
+            panic!("retry must recover the original failure for {id}");
+        };
+        assert_eq!(serde_json::to_value(replayed).unwrap(), first);
+        assert_eq!(
+            checkpoint,
+            RecoveryJournal::status(&path).unwrap().checkpoint
+        );
+        assert!(!f.handler.storage.has_attempt(id).await.unwrap());
+        assert!(journal.rebuild_page(None).await.unwrap().is_empty());
+        assert!(f.handler.rpc_cache.is_empty());
+    }
+    finish(server).await;
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        3,
+        "one blockhash read per instruction job, no send or rebuild"
+    );
+    assert_eq!(RecoveryJournal::status(&path).unwrap().attempts, 0);
+    let _: () = f
+        .redis
+        .clone()
+        .del(format!("{namespace}:recovery:checkpoint"))
+        .await
+        .unwrap();
+    f.cleanup().await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL"]
+async fn leased_claim_keeps_exact_attempt_and_rejects_cross_id_and_stale_writes() {
+    let f = Fixture::new().await;
+    let storage = &f.handler.storage;
+    let old_owner = processing_queue_lease(&f, "old").await;
+    let new_owner = processing_queue_lease(&f, "new").await;
+    let (old, missing) = storage
+        .claim_attempt("intent", Some(&old_owner))
+        .await
+        .unwrap();
+    assert!(missing.is_none());
+    assert!(
+        storage
+            .store_attempt_if_not_exists("foreign", &f.attempt, &old)
+            .await
+            .is_err()
+    );
+    assert!(!storage.has_attempt("foreign").await.unwrap());
+    assert!(
+        storage
+            .store_attempt_if_not_exists("intent", &f.attempt, &old)
+            .await
+            .unwrap()
+    );
+    let key = storage.attempt_key("intent");
+    let mut redis = f.redis.clone();
+    let _: () = redis.expire(&key, 600).await.unwrap();
+    let before: String = redis.get(&key).await.unwrap();
+    assert!(matches!(
+        storage.claim_attempt("intent", Some(&new_owner)).await,
+        Err(LockError::AlreadyLocked)
+    ));
+    assert!(redis.ttl::<_, i64>(&key).await.unwrap() > 0);
+    let _: () = redis.del(old_owner.lease_key()).await.unwrap();
+    let (new, claimed) = storage
+        .claim_attempt("intent", Some(&new_owner))
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_string(&claimed.unwrap()).unwrap(), before);
+    assert_eq!(redis.ttl::<_, i64>(&key).await.unwrap(), -1);
+    assert!(storage.get_attempt("intent", &old).await.is_err());
+    assert!(
+        storage
+            .update_attempt("intent", &f.attempt, &old)
+            .await
+            .is_err()
+    );
+    old.release().await.unwrap();
+    let foreign = storage.try_acquire_lock("foreign").await.unwrap();
+    assert!(storage.get_attempt("intent", &foreign).await.is_err());
+    assert!(
+        storage
+            .update_attempt("intent", &f.attempt, &foreign)
+            .await
+            .is_err()
+    );
+    assert!(
+        storage
+            .resume_reconciliation("intent", &foreign)
+            .await
+            .is_err()
+    );
+    let mut changed = f.attempt.clone();
+    changed.signed_transaction = Some("substitution".to_owned());
+    assert!(
+        storage
+            .update_attempt("intent", &changed, &new)
+            .await
+            .is_err()
+    );
+    changed = f.attempt.clone();
+    changed.restored_from_journal = true;
+    assert!(
+        storage
+            .update_attempt("intent", &changed, &new)
+            .await
+            .is_err()
+    );
+    assert_eq!(redis.get::<_, String>(&key).await.unwrap(), before);
+    let mut debited = f.attempt.clone();
+    debited.broadcast_attempts = 1;
+    debited.last_broadcast_at = 2_000;
+    storage
+        .update_attempt("intent", &debited, &new)
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .update_attempt("intent", &f.attempt, &new)
+            .await
+            .is_err()
+    );
+    let _: () = redis.del(&key).await.unwrap();
+    assert!(
+        storage
+            .update_attempt("intent", &debited, &new)
+            .await
+            .is_err()
+    );
+    assert!(!storage.has_attempt("intent").await.unwrap());
+    foreign.release().await.unwrap();
+    new.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TEST_REDIS_URL"]
+async fn lease_claim_does_not_install_a_lock_on_a_wrong_type_attempt_or_mismatched_job() {
+    let f = Fixture::new().await;
+    let storage = &f.handler.storage;
+    let owner = processing_queue_lease(&f, "owner").await;
+    let key = storage.attempt_key("intent");
+    let mut redis = f.redis.clone();
+    let _: () = redis.lpush(&key, "corrupt").await.unwrap();
+    assert!(matches!(
+        storage.claim_attempt("intent", Some(&owner)).await,
+        Err(LockError::RedisError(_))
+    ));
+    let lock_key = format!("{}:solana_tx_lock:intent", f.namespace);
+    assert!(!redis.exists::<_, bool>(&lock_key).await.unwrap());
+    let mut job = f.job();
+    job.job.id = "foreign".to_owned();
+    assert!(matches!(assert_nack(f.handler.process(&job).await),
+        SolanaExecutorError::InternalError{message} if message.contains("Queue ID")));
+    assert!(!redis.exists::<_, bool>(&lock_key).await.unwrap());
+    assert_eq!(f.handler.rpc_cache.len(), 0);
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL; isolated journal and key file"]
+async fn unavailable_pinned_payer_parks_and_restores_without_spending_unsigned_identity() {
+    use engine_core::recovery;
+    const CHILD: &str = "ENGINE_TEST_TEMPORARY_SOLANA_KEY";
+    let Some(directory) = std::env::var_os(CHILD) else {
+        let dir = std::env::temp_dir().join(format!("solana-key-{}", uuid::Uuid::new_v4()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).unwrap();
+        let output=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","solana_executor::worker::recovery_tests::unavailable_pinned_payer_parks_and_restores_without_spending_unsigned_identity","--ignored","--nocapture"])
+            .env(CHILD,&dir).env("ENGINE_SOLANA_KEYPAIR_FILE",dir.join("payer.json"))
+            .output().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let dir = std::path::PathBuf::from(directory);
+    let path = dir.join("payer.json");
+    let payer = Keypair::new();
+    let mut f = Fixture::with_key(payer.insecure_clone()).await;
+    f.data.signing_credential = SigningCredential::SolanaEnvironment {
+        public_key: payer.pubkey(),
+    };
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut unsigned = decode_transaction_wire(
+        &b64.decode(f.attempt.signed_transaction.as_ref().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    unsigned.signatures[0] = Default::default();
+    f.data.transaction.input = SolanaTransactionInput::new_with_serialized(
+        b64.encode(encode_transaction_wire(&unsigned).unwrap()),
+    );
+    let ledger = dir.join("ledger.sqlite");
+    let url = std::env::var("TEST_REDIS_URL").unwrap();
+    let namespace = format!("{}_journal", f.namespace.replace(':', "_"));
+    RecoveryJournal::initialize(&ledger, &url, Some(namespace.clone()))
+        .await
+        .unwrap();
+    let journal = RecoveryJournal::open(&ledger, &url, Some(namespace.clone()))
+        .await
+        .unwrap();
+    recovery::install(journal.clone()).unwrap();
+    let payload = serde_json::to_value(&f.data).unwrap();
+    journal
+        .reserve_admission(
+            "solana",
+            "intent",
+            &recovery::admission_fingerprint("solana", &payload).unwrap(),
+            payload,
+        )
+        .await
+        .unwrap();
+    let pools = engine_core::pools::SignerPools::default();
+    let lock = f.handler.storage.try_acquire_lock("intent").await.unwrap();
+    let valid = || {
+        reply(
+            "isBlockhashValid",
+            json!({"context":{"slot":150},"value":true}),
+        )
+    };
+    let (rpc, seen, server) = rpc(vec![
+        valid(),
+        valid(),
+        valid(),
+        reply("sendTransaction", json!(f.attempt.signature.to_string())),
+    ])
+    .await;
+    let checkpoint = RecoveryJournal::status(&ledger).unwrap().checkpoint;
+    for count in [1, MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION + 1] {
+        assert!(
+            journal
+                .check_execution_config(&pools, Default::default())
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            f.handler
+                .execute_transaction(&rpc, &f.data, &lock, count)
+                .await,
+            Err(JobError::Nack {
+                error: SolanaExecutorError::SigningFailed { .. },
+                delay: Some(RECOVERY_PARK_DELAY),
+                ..
+            })
+        ));
+        assert_eq!(
+            journal.admission_state("solana", "intent").await.unwrap(),
+            Some(AdmissionState::Admitted)
+        );
+        assert_eq!(
+            RecoveryJournal::status(&ledger).unwrap().checkpoint,
+            checkpoint
+        );
+        assert!(!f.handler.storage.has_attempt("intent").await.unwrap());
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&Keypair::new().to_bytes().to_vec()).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&payer.to_bytes().to_vec()).unwrap(),
+    )
+    .unwrap();
+    journal
+        .check_execution_config(&pools, Default::default())
+        .await
+        .unwrap();
+    let sent = f
+        .handler
+        .execute_transaction(
+            &rpc,
+            &f.data,
+            &lock,
+            MAX_SEND_ATTEMPTS_WITHOUT_TRANSACTION + 2,
+        )
+        .await;
+    assert!(matches!(assert_nack(sent),
+        SolanaExecutorError::TransactionSent { signature, .. } if signature == f.attempt.signature.to_string()
+    ));
+    assert_eq!(RecoveryJournal::status(&ledger).unwrap().attempts, 1);
+    assert_eq!(
+        f.stored(&lock).await.signed_transaction,
+        f.attempt.signed_transaction
+    );
+    finish(server).await;
+    assert_eq!(seen.lock().unwrap().len(), 4);
+    lock.release().await.unwrap();
+    let _: () = f
+        .redis
+        .clone()
+        .del(format!("{namespace}:recovery:checkpoint"))
+        .await
+        .unwrap();
     f.cleanup().await;
 }

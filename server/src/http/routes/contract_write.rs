@@ -12,7 +12,6 @@ use engine_core::{
     },
     transaction::InnerTransaction,
 };
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thirdweb_core::auth::ThirdwebAuth;
 
@@ -27,7 +26,7 @@ use crate::http::{
 // ===== REQUEST/RESPONSE TYPES =====
 
 /// A contract function call with optional ETH value to send
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContractWrite {
     /// The contract function call details
@@ -37,7 +36,6 @@ pub struct ContractWrite {
     ///
     /// If omitted, no ETH will be sent (value = 0).
     /// Uses U256 to handle large numbers precisely.
-    #[schemars(with = "Option<String>")]
     #[schema(value_type = Option<U256Def>)]
     pub value: Option<U256>,
 }

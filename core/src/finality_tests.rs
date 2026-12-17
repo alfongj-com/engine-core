@@ -505,3 +505,26 @@ async fn local_depth_zero_keeps_tip_as_its_qualified_boundary() {
     );
     fixture.done().await;
 }
+
+#[test]
+fn a_page_cannot_prove_two_different_blocks_at_one_height() {
+    let block = |n, h| ReceiptBlock {
+        number: n,
+        hash: hash(h),
+    };
+    let mut pair = [
+        Observation {
+            block: block(10, 10),
+            outcome: None,
+        },
+        Observation {
+            block: block(10, 99),
+            outcome: None,
+        },
+    ];
+    assert!(!consistent_blocks(block(11, 11), &pair));
+    pair[1].outcome = Some(Ok(FinalityAssessment::Orphaned));
+    assert!(consistent_blocks(block(11, 11), &pair));
+    assert!(consistent_blocks(block(10, 10), &pair));
+    assert!(!consistent_blocks(block(10, 99), &pair));
+}

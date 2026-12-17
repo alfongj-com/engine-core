@@ -10,13 +10,13 @@ import argparse
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import tempfile
 import time
 import urllib.error
 import uuid
 
+from local_journal import read_journal
 from local_eoa_recovery import ROOT, FROM, TO, ports, request, rpc, until, stop
 
 
@@ -89,7 +89,8 @@ def main():
         try:
             request(base + "/v1/write/transaction", body, headers)
         except urllib.error.HTTPError as error:
-            assert error.code == expected, (error.code, error.read())
+            with error:
+                assert error.code == expected, (error.code, error.read())
             return
         raise AssertionError("Unsafe replay was accepted")
 
@@ -123,7 +124,7 @@ def main():
         cli("--recover-redis")
         process = engine("engine-recovered.log")
         rejected(first,503)
-        with sqlite3.connect(f"file:{journal}?mode=ro",uri=True) as database:
+        with read_journal(journal) as database:
             state = database.execute("SELECT state FROM admissions WHERE id=?",(first["executionOptions"]["idempotencyKey"],)).fetchone()
             assert state == ("quarantined",), state
         assert int(rpc(rpc_url,"eth_getTransactionCount",[FROM,"pending"]),16) == 1
@@ -145,7 +146,8 @@ def main():
             try:
                 request(base + "/health")
             except urllib.error.HTTPError as error:
-                return error.code == 503
+                with error:
+                    return error.code == 503
             return False
         until(halted_live)
         rejected(payload(namespace + "-must-not-send"),503)

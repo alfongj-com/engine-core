@@ -2,11 +2,15 @@ use super::*;
 use crate::solana_executor::rpc_cache::{SolanaRpcCache, SolanaRpcUrls};
 use engine_core::execution_options::solana::SolanaChainId;
 use solana_signature::Signature;
+use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     task::{JoinHandle, JoinSet},
 };
+
+#[path = "fanout_observations.rs"]
+mod observations;
 
 const SECRET: &str = "BATCH_RPC_SECRET_SENTINEL";
 
@@ -97,9 +101,14 @@ impl Http {
             .unwrap()
     }
     fn sender(&self) -> Arc<CoalescingRpcSender> {
+        self.sender_with_window(StatusBatchWindow::default())
+    }
+
+    fn sender_with_window(&self, window: StatusBatchWindow) -> Arc<CoalescingRpcSender> {
         Arc::new(CoalescingRpcSender::new(
             BoundedRpcSender::new(self.url.clone()),
             MetricChain::Solana(SolanaChainId::SolanaLocal),
+            window,
         ))
     }
 }
@@ -306,7 +315,7 @@ async fn only_four_http_batches_run_while_later_polls_wait() {
         exchanges.push(http.next().await);
     }
     replies.push(enqueue(&sender, signature(9)));
-    tokio::time::sleep(COLLECTION_DELAY * 3).await;
+    tokio::time::sleep(StatusBatchWindow::default().duration() * 3).await;
     assert!(
         http.requests.try_recv().is_err(),
         "fifth batch escaped the HTTP bound"
@@ -443,6 +452,7 @@ async fn timeout_and_actor_shutdown_fail_all_waiters() {
     let sender = Arc::new(CoalescingRpcSender::new(
         BoundedRpcSender::new_with_timeout(http.url.clone(), Duration::from_millis(30)),
         MetricChain::Unknown,
+        StatusBatchWindow::default(),
     ));
     let pending = spawn_polls(sender.clone(), vec![signature(1), signature(2)]);
     let unanswered = http.next().await;
@@ -536,6 +546,38 @@ async fn endpoint_cluster_and_history_configuration_never_share_batches() {
 }
 
 #[tokio::test]
+async fn the_cached_client_uses_its_configured_collection_window() {
+    let mut http = Http::new().await;
+    for millis in [1, 5, 13, 25] {
+        let window = StatusBatchWindow::from_millis(millis).unwrap();
+        let cache = SolanaRpcCache::new_with_status_window(
+            SolanaRpcUrls {
+                devnet: http.url.clone(),
+                mainnet: http.url.clone(),
+                local: http.url.clone(),
+            },
+            Some(window),
+        );
+        let client = cache.get_or_create(SolanaChainId::SolanaLocal).await;
+        let start = Instant::now();
+        let pending = tokio::spawn(async move {
+            let signatures = [Signature::from([1; 64])];
+            client
+                .get_signature_statuses_with_history(&signatures)
+                .await
+        });
+        let exchange = http.next().await;
+        assert!(start.elapsed() >= Duration::from_millis(millis));
+        assert_eq!(
+            exchange.request["params"],
+            json!([[signature(1)],{"searchTransactionHistory":true}])
+        );
+        exchange.reply(statuses(vec![Value::Null]));
+        assert!(finish(pending).await.unwrap().value[0].is_none());
+    }
+}
+
+#[tokio::test]
 async fn disabled_coalescing_keeps_singleton_history_requests_and_provisional_status() {
     let mut http = Http::new().await;
     let cache = SolanaRpcCache::new_with_status_batching(
@@ -589,7 +631,7 @@ async fn disabled_coalescing_retains_transport_timeout_redaction_and_no_hidden_r
     let client = Arc::new(crate::solana_executor::rpc_cache::client_with_transport(
         BoundedRpcSender::new_with_timeout(http.url.clone(), Duration::from_millis(30)),
         SolanaChainId::SolanaLocal,
-        false,
+        None,
     ));
     let polling = client.clone();
     let pending = tokio::spawn(async move {
@@ -666,4 +708,153 @@ async fn metrics_distinguish_logical_polls_wait_and_real_batches_without_identif
         .map(|line| line.rsplit_once(' ').unwrap().1.parse::<f64>().unwrap())
         .sum();
     assert_eq!(signature_count, 2.0);
+}
+
+fn blockhash_response(seed: u8) -> Value {
+    json!({"context":{"slot": 123, "apiVersion":"3.0.6"},
+           "value":{"blockhash":solana_hash::Hash::new_from_array([seed;32]).to_string(),
+                    "lastValidBlockHeight":1000 + u64::from(seed)}})
+}
+
+#[tokio::test]
+async fn overlapping_finalized_builds_share_a_single_rpc_per_endpoint_and_expire_on_error() {
+    use solana_commitment_config::CommitmentConfig;
+    let mut http = Http::new().await;
+    let cache = SolanaRpcCache::new(SolanaRpcUrls {
+        devnet: http.url.clone(),
+        mainnet: http.url.clone(),
+        local: http.url.clone(),
+    });
+    let client = cache.get_or_create(SolanaChainId::SolanaLocal).await;
+    for round in 1..=3 {
+        let pending = tokio::spawn({
+            let client = client.clone();
+            async move {
+                futures::future::join_all((0..100).map(|_| {
+                    client.get_latest_blockhash_with_commitment(CommitmentConfig::finalized())
+                }))
+                .await
+            }
+        });
+        let request = http.next().await;
+        assert_eq!(request.request["method"], "getLatestBlockhash");
+        assert_eq!(
+            request.request["params"],
+            json!([{"commitment":"finalized"}])
+        );
+        if round == 2 {
+            request.reject();
+        } else {
+            request.reply(blockhash_response(round));
+        }
+        for result in finish(pending).await {
+            if round == 2 {
+                let error = result.unwrap_err();
+                assert!(!error.to_string().contains(SECRET));
+                assert!(matches!(
+                    error.kind(),
+                    ErrorKind::RpcError(RpcError::RpcResponseError { code: -32005, .. })
+                ));
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    (
+                        solana_hash::Hash::new_from_array([round; 32]),
+                        1000 + u64::from(round)
+                    )
+                );
+            }
+        }
+        assert!(http.requests.try_recv().is_err());
+    }
+    assert_eq!(client.get_transport_stats().request_count, 3);
+}
+
+#[tokio::test]
+async fn independent_clients_and_commitments_use_independent_blockhash_reads() {
+    use solana_commitment_config::CommitmentConfig;
+    for enabled in [true, false] {
+        let mut http = Http::new().await;
+        let cache = SolanaRpcCache::new_with_status_batching(
+            SolanaRpcUrls {
+                devnet: http.url.clone(),
+                mainnet: http.url.clone(),
+                local: http.url.clone(),
+            },
+            enabled,
+        );
+        let local = cache.get_or_create(SolanaChainId::SolanaLocal).await;
+        let other = cache.get_or_create(SolanaChainId::SolanaDevnet).await;
+        let pending = tokio::spawn(async move {
+            let read = |client: Arc<solana_rpc_client::nonblocking::rpc_client::RpcClient>, cfg| async move {
+                client
+                    .get_latest_blockhash_with_commitment(cfg)
+                    .await
+                    .unwrap()
+            };
+            tokio::join!(
+                read(local.clone(), CommitmentConfig::finalized()),
+                read(local.clone(), CommitmentConfig::finalized()),
+                read(other, CommitmentConfig::finalized()),
+                read(local.clone(), CommitmentConfig::processed()),
+                read(local, CommitmentConfig::processed())
+            )
+        });
+        let mut processed = 0;
+        for i in 1..=if enabled { 4 } else { 5 } {
+            let req = http.next().await;
+            if req.request["params"][0]["commitment"] == "processed" {
+                processed += 1;
+            }
+            req.reply(blockhash_response(i));
+        }
+        let (a, b, c, d, e) = finish(pending).await;
+        assert_eq!(processed, 2);
+        assert_eq!(a == b, enabled);
+        assert_ne!(a, c);
+        assert_ne!(d, e);
+        assert!(![a, b, c].contains(&d) && ![a, b, c].contains(&e));
+    }
+}
+
+#[test]
+fn finalized_blockhash_fanout_is_strict_and_bounded() {
+    let exact = json!([{"commitment":"finalized"}]);
+    use RpcRequest::*;
+    assert!(finalized_blockhash_query(&GetLatestBlockhash, &exact));
+    for method in [
+        GetBlockHeight,
+        SendTransaction,
+        GetSignatureStatuses,
+        IsBlockhashValid,
+    ] {
+        assert!(!finalized_blockhash_query(&method, &exact));
+    }
+    for params in [
+        Value::Null,
+        json!([]),
+        json!([{}]),
+        json!([{"commitment":"confirmed"}]),
+        json!([{"commitment":"finalized","minContextSlot":1}]),
+        json!([{"commitment":"finalized"},{}]),
+    ] {
+        assert!(!finalized_blockhash_query(&GetLatestBlockhash, &params));
+    }
+    let expected = blockhash_response(1);
+    let mut response = expected.clone();
+    response["unused"] = json!("s".repeat(4096));
+    response["context"]["private"] = json!("s".repeat(4096));
+    response["value"]["private"] = json!("s".repeat(4096));
+    assert_eq!(checked_blockhash(response).unwrap(), expected);
+    for (path, value) in [
+        ("/context/apiVersion", json!("s".repeat(4096))),
+        ("/value/blockhash", json!("not a hash")),
+        ("/value/blockhash", json!("s".repeat(4096))),
+        ("/value/lastValidBlockHeight", Value::Null),
+    ] {
+        let mut response = expected.clone();
+        *response.pointer_mut(path).unwrap() = value;
+        assert!(checked_blockhash(response).is_err());
+    }
+    assert!(checked_blockhash(Value::Null).is_err());
 }

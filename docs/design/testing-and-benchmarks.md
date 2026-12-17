@@ -1,6 +1,9 @@
 # Testing and benchmark design
 
-Status: proposed validation contract, 2026-09-15. Upstream baseline: `b6b7a0bbdc737b3a2b09611305b71b1bf6aba6e8`. Measured results belong in `docs/baselines/`; scenarios below are not automatically implemented or passed.
+This September 2026 design describes proposed checks against upstream
+`b6b7a0bbdc737b3a2b09611305b71b1bf6aba6e8`. See the [current verification
+commands](../../LOCAL_TESTING.md) and [measured results](../performance.md)
+for what actually ran.
 
 ## Context, goals and non-goals
 
@@ -66,7 +69,11 @@ Define sustainable capacity as a rate with stable queue depth during measurement
 
 Upstream `twmq/benches/throughput.rs` increments `jobs_processed` in the handler before durable completion and counts NACK retries. Its sequential awaited producer and delayed missed ticks can miss the target offered rate. The sustainability heuristic checks backlog after a drain period. Its cleanup passes a wildcard to `DEL`, which does not expand patterns. Treat output as exploratory queue load data, not certified unique completions or blockchain TPS.
 
-`scripts/benchmarks/eoa.ts` measures HTTP and webhook observations; webhook latency includes delivery. Preserve those results but add independent receipt/state verification. `integration-tests/README.md` claims full coverage from an in-process server; running code in-process only makes coverage measurable and does not prove it.
+The retired webhook benchmark measured HTTP and callback timing. Its loopback
+callback no longer passes the webhook policy. The [local replacement](../../scripts/benchmarks/README.md)
+checks each settlement independently. Preserve the distinction when reading
+old results. Running integration tests in process makes coverage measurable.
+Coverage still needs to be collected and evaluated.
 
 ## Implementation sequence and gates
 

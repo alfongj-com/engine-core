@@ -2,6 +2,7 @@
 //! TEST_REDIS_URL=redis://127.0.0.1:16379/ cargo test -p engine-executors eoa::store::atomic::tests -- --ignored
 //! No node, account credentials, or live chain is used.
 use super::*;
+use crate::eoa::store::BorrowedTransactionData;
 use crate::{eoa::store::EoaTransactionRequest, metrics::EoaMetrics, webhook::WebhookRetryConfig};
 use alloy::primitives::{Bytes, U256};
 use engine_core::{chain::RpcCredentials, credentials::SigningCredential};
@@ -11,6 +12,11 @@ use std::{
 };
 use thirdweb_core::auth::ThirdwebAuth;
 use twmq::redis::{Client, aio::ConnectionManager};
+
+#[path = "hydration_observations.rs"]
+mod hydration_observations;
+#[path = "wake_observations.rs"]
+mod wake_observations;
 
 struct Fixture {
     client: Client,
@@ -390,6 +396,115 @@ async fn pending_failure_commits_status_removal_and_retention() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn pending_cleanup_rejects_any_borrow_or_bad_destination_before_removing_a_prefix() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut requests = [pending("first"), pending("second")];
+    requests[0]
+        .user_request
+        .webhook_options
+        .push(engine_core::execution_options::WebhookOptions {
+            url: "https://example.invalid/ignored".into(),
+            secret: None,
+            user_metadata: None,
+        });
+    let pending = owner.pending_transactions_zset_name();
+    let borrowed = owner.borrowed_transactions_hashmap_name();
+    let first = owner.transaction_data_key_name("first");
+    let second = owner.transaction_data_key_name("second");
+    let mut redis = fixture.shared.clone();
+    let _: () = redis
+        .zadd_multiple(&pending, &[(1, "first"), (2, "second")])
+        .await
+        .unwrap();
+    let _: () = redis.hset(&borrowed, "second", "signed").await.unwrap();
+    let queue = fixture.webhook_queue().await;
+    let run = || {
+        owner.fail_pending_transactions_batch(
+            requests
+                .iter()
+                .map(|r| (r, EoaExecutorWorkerError::UserCancelled))
+                .collect(),
+            queue.clone(),
+        )
+    };
+    assert!(matches!(
+        run().await,
+        Err(TransactionStoreError::TransactionConflict { .. })
+    ));
+    assert_eq!(redis.zcard::<_, usize>(&pending).await.unwrap(), 2);
+    assert!(!redis.exists::<_, bool>(&first).await.unwrap());
+
+    let _: () = redis.del(&borrowed).await.unwrap();
+    let _: () = redis.set(&second, "wrong type").await.unwrap();
+    assert!(run().await.is_err());
+    assert_eq!(redis.zcard::<_, usize>(&pending).await.unwrap(), 2);
+    assert!(!redis.exists::<_, bool>(&first).await.unwrap());
+    assert_eq!(redis.ttl::<_, i64>(&second).await.unwrap(), -1);
+
+    let _: () = redis.del(&second).await.unwrap();
+    let webhooks = queue.pending_list_name();
+    let _: () = redis.set(&webhooks, "wrong type").await.unwrap();
+    assert!(run().await.is_err());
+    assert_eq!(redis.zcard::<_, usize>(&pending).await.unwrap(), 2);
+    assert!(!redis.exists::<_, bool>(&first).await.unwrap());
+    let _: () = redis.del(&webhooks).await.unwrap();
+
+    let _: () = redis
+        .set(owner.eoa_lock_key_name(), "owner-b")
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner
+            .commit_pending_cleanup(&["first"], &twmq::redis::pipe())
+            .await,
+        Err(TransactionStoreError::LockLost { .. })
+    ));
+    let _: () = redis
+        .set(owner.eoa_lock_key_name(), "owner-a")
+        .await
+        .unwrap();
+    for members in [&["first", "first"], &["first", "absent"]] {
+        assert!(
+            owner
+                .commit_pending_cleanup(members, &twmq::redis::pipe())
+                .await
+                .is_err()
+        );
+    }
+    for ttl in [0, -1, i64::MAX] {
+        let mut pipeline = twmq::redis::pipe();
+        pipeline
+            .hset(&first, "status", "failed")
+            .expire(&first, ttl);
+        assert!(
+            owner
+                .commit_pending_cleanup(&["first"], &pipeline)
+                .await
+                .is_err()
+        );
+    }
+    assert!(!redis.exists::<_, bool>(&first).await.unwrap());
+    assert_eq!(redis.zcard::<_, usize>(&pending).await.unwrap(), 2);
+    let _: () = redis.zadd(&pending, "unrelated", 3).await.unwrap();
+    assert_eq!(run().await.unwrap().published, 2);
+    assert_eq!(redis.llen::<_, usize>(&webhooks).await.unwrap(), 1);
+    assert_eq!(
+        redis
+            .zrange::<_, Vec<String>>(&pending, 0, -1)
+            .await
+            .unwrap(),
+        ["unrelated"]
+    );
+    assert!(matches!(
+        run().await,
+        Err(TransactionStoreError::TransactionNotInPendingQueue { .. })
+    ));
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn command_errors_are_not_retried_as_watch_conflicts() {
     let fixture = Fixture::new().await;
     let owner = fixture.owner().await;
@@ -567,48 +682,6 @@ async fn recycled_nonce_cannot_be_reserved_by_two_intents() {
     fixture.cleanup().await;
 }
 
-struct PendingRemoval<'a> {
-    inner: MovePendingToBorrowedWithIncrementedNonces<'a>,
-    observer: ConnectionManager,
-    attempts: AtomicUsize,
-}
-
-impl SafeRedisTransaction for PendingRemoval<'_> {
-    type ValidationData = Vec<String>;
-    type OperationResult = (usize, Option<u64>);
-    fn name(&self) -> &str {
-        "pending removal race"
-    }
-    fn watch_keys(&self) -> Vec<String> {
-        self.inner.watch_keys()
-    }
-    async fn validation(
-        &self,
-        conn: &mut MultiplexedConnection,
-        store: &EoaExecutorStore,
-    ) -> Result<Self::ValidationData, TransactionStoreError> {
-        let result = self.inner.validation(conn, store).await?;
-        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-            let _: () = self
-                .observer
-                .clone()
-                .zrem(
-                    store.pending_transactions_zset_name(),
-                    &self.inner.transactions[0].transaction_id,
-                )
-                .await?;
-        }
-        Ok(result)
-    }
-    fn operation(
-        &self,
-        pipeline: &mut Pipeline,
-        data: Self::ValidationData,
-    ) -> Self::OperationResult {
-        self.inner.operation(pipeline, data)
-    }
-}
-
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn removed_pending_request_cannot_be_borrowed_from_a_stale_read() {
@@ -616,22 +689,206 @@ async fn removed_pending_request_cannot_be_borrowed_from_a_stale_read() {
     let owner = fixture.owner().await;
     seed_pending(&owner, &["cancelled"], 0).await;
     let transactions = [borrowed("cancelled", 0)];
-    let operation = PendingRemoval {
-        inner: MovePendingToBorrowedWithIncrementedNonces {
-            transactions: &transactions,
-            keys: &owner.keys,
-            eoa: owner.eoa(),
-            chain_id: owner.chain_id(),
-        },
-        observer: fixture.client.get_connection_manager().await.unwrap(),
-        attempts: AtomicUsize::new(0),
-    };
+    // A removal may race preparation. The script must check again in its
+    // own turn, before it increments the cursor or stores the signed wire.
+    let removed: usize = fixture
+        .shared
+        .clone()
+        .zrem(owner.pending_transactions_zset_name(), "cancelled")
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
     assert!(matches!(
-        owner.execute_with_watch_and_retry(&operation).await,
+        owner
+            .atomic_move_pending_to_borrowed_with_incremented_nonces(&transactions)
+            .await,
         Err(TransactionStoreError::TransactionNotInPendingQueue { .. })
     ));
     assert_eq!(owner.get_borrowed_transactions_count().await.unwrap(), 0);
     assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 0);
+    fixture.cleanup().await;
+}
+
+async fn snapshot_claim(conn: &mut ConnectionManager, keys: &[String]) -> Vec<Option<Vec<u8>>> {
+    let mut pipe = twmq::redis::pipe();
+    for key in keys {
+        pipe.cmd("DUMP").arg(key);
+    }
+    pipe.query_async(conn).await.unwrap()
+}
+
+async fn reserve_pair(
+    owner: &AtomicEoaExecutorStore,
+    records: &[BorrowedTransactionData],
+    fresh: bool,
+) -> Result<usize, TransactionStoreError> {
+    if fresh {
+        owner
+            .atomic_move_pending_to_borrowed_with_incremented_nonces(records)
+            .await
+    } else {
+        owner
+            .atomic_move_pending_to_borrowed_with_recycled_nonces(records)
+            .await
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn every_claim_precondition_and_lost_reply_preserves_unrelated_work() {
+    // The 384 starting states of EoaClaim. The third request arrives
+    // before the claim, between it and its retry, or never.
+    // Run each through the production script twice. DUMP covers wrong-wire
+    // overwrites, membership, scores and every cursor, including absent keys.
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let keys = [
+        owner.eoa_lock_key_name(),
+        owner.pending_transactions_zset_name(),
+        owner.borrowed_transactions_hashmap_name(),
+        owner.optimistic_transaction_count_key_name(),
+        owner.recycled_nonces_zset_name(),
+    ];
+    let [lock, pending, busy, cursor, holes] = &keys;
+    let mut cases = 0;
+    let mut grants = 0;
+    for (fresh, arrival) in [true, false]
+        .into_iter()
+        .flat_map(|fresh| [Some(1), Some(2), None].map(|arrival| (fresh, arrival)))
+    {
+        let first = if fresh { 2 } else { 0 };
+        let records = [borrowed("a", first), borrowed("b", first + 1)];
+        let variants = if fresh { 3 } else { 9 };
+        for state in 0..(32 * variants) {
+            let membership = state % 4;
+            let existing = (state / 4) % 4;
+            let current = (state / 16) % 2 == 1;
+            let source = state / 32;
+            let mut seed = twmq::redis::pipe();
+            seed.atomic().del(&keys[..]).set(
+                lock,
+                if current {
+                    owner.worker_id()
+                } else {
+                    "new-owner"
+                },
+            );
+            if arrival == Some(1) {
+                seed.zadd(pending, "peer", 3);
+            }
+            if !fresh {
+                seed.set(cursor, 6);
+            } else if source != 0 {
+                seed.set(cursor, source);
+            }
+            for (i, tx) in records.iter().enumerate() {
+                let id = &tx.transaction_id;
+                if membership & (1 << i) != 0 {
+                    seed.zadd(pending, id, i);
+                }
+                if existing & (1 << i) != 0 {
+                    seed.hset(busy, id, "original-wire");
+                }
+                if !fresh {
+                    // 0 missing, 1 present with a mismatched score, 2 valid.
+                    let slot = if i == 0 { source % 3 } else { source / 3 };
+                    if slot != 0 {
+                        seed.zadd(holes, i, if slot == 1 { i + 10 } else { i });
+                    }
+                }
+            }
+            seed.query_async::<()>(&mut conn).await.unwrap();
+            let before = snapshot_claim(&mut conn, &keys).await;
+            let reserved = reserve_pair(&owner, &records, fresh).await;
+            let valid = current && membership == 3 && existing == 0 && source == variants - 1;
+            let after = snapshot_claim(&mut conn, &keys).await;
+            if valid {
+                assert_eq!(reserved.unwrap(), 2);
+                let (remaining, next, wires, gaps): (Vec<String>, u64, Vec<String>, usize) =
+                    twmq::redis::pipe()
+                        .zrange(pending, 0, -1)
+                        .get(cursor)
+                        .cmd("HMGET")
+                        .arg(busy)
+                        .arg("a")
+                        .arg("b")
+                        .zcard(holes)
+                        .query_async(&mut conn)
+                        .await
+                        .unwrap();
+                if arrival == Some(1) {
+                    assert_eq!(remaining, ["peer"]);
+                } else {
+                    assert!(remaining.is_empty());
+                }
+                assert_eq!(next, if fresh { 4 } else { 6 });
+                assert_eq!(gaps, 0);
+                for (wire, tx) in wires.iter().zip(&records) {
+                    assert_eq!(wire, &serde_json::to_string(tx).unwrap());
+                }
+                assert_eq!(wires.len(), records.len());
+                grants += 1;
+            } else {
+                assert!(reserved.is_err(), "fresh={fresh} state={state}");
+                assert_eq!(before, after, "fresh={fresh} state={state}");
+            }
+            let before_retry = if arrival == Some(2) {
+                let added: usize = conn.zadd(pending, "peer", 3).await.unwrap();
+                assert_eq!(added, 1);
+                snapshot_claim(&mut conn, &keys).await
+            } else {
+                after
+            };
+            assert!(reserve_pair(&owner, &records, fresh).await.is_err());
+            assert_eq!(snapshot_claim(&mut conn, &keys).await, before_retry);
+            cases += 1;
+        }
+    }
+    assert_eq!((cases, grants), (3 * 384, 3 * 2));
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn invalid_claim_key_types_cannot_leave_partial_reservations() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let records = [borrowed("a", 0), borrowed("b", 1)];
+    for fresh in [true, false] {
+        let keys = [
+            owner.eoa_lock_key_name(),
+            owner.pending_transactions_zset_name(),
+            owner.borrowed_transactions_hashmap_name(),
+            if fresh {
+                owner.optimistic_transaction_count_key_name()
+            } else {
+                owner.recycled_nonces_zset_name()
+            },
+        ];
+        for corrupt in &keys {
+            let mut seed = twmq::redis::pipe();
+            seed.atomic()
+                .del(&keys[..])
+                .set(&keys[0], owner.worker_id())
+                .zadd(&keys[1], "a", 1)
+                .zadd(&keys[1], "b", 2);
+            if fresh {
+                seed.set(&keys[3], 0);
+            } else {
+                seed.zadd(&keys[3], 0, 0).zadd(&keys[3], 1, 1);
+            }
+            seed.del(corrupt).rpush(corrupt, "wrong-type");
+            seed.query_async::<()>(&mut conn).await.unwrap();
+            let before = snapshot_claim(&mut conn, &keys).await;
+            assert!(matches!(
+                reserve_pair(&owner, &records, fresh).await,
+                Err(TransactionStoreError::RedisError { .. })
+            ));
+            assert_eq!(snapshot_claim(&mut conn, &keys).await, before);
+        }
+    }
     fixture.cleanup().await;
 }
 
@@ -1018,6 +1275,82 @@ async fn reverted_receipt_fails_once_without_retrying_or_recycling_nonce() {
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn replacement_limit_and_cooldown_are_fenced_by_owner_and_hash() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let id = "bound:member";
+    let mut conn = fixture.shared.clone();
+    let original: SubmittedTransactionDehydrated = borrowed(id, 7).into();
+    let _: () = conn
+        .zadd(
+            owner.submitted_transactions_zset_name(),
+            original.to_redis_string_with_nonce().0,
+            7,
+        )
+        .await
+        .unwrap();
+    assert!(owner.claim_replacement(7, 60_000).await.unwrap());
+    assert!(!owner.claim_replacement(7, 60_000).await.unwrap());
+    let bound = engine_core::recovery::MAX_REBUILD_ATTEMPTS;
+    for n in 1..bound {
+        let replacement = borrowed(id, 7);
+        let mut tx: SubmittedTransactionDehydrated = (&replacement).into();
+        assert!(
+            owner
+                .add_gas_bump_attempt(&tx, replacement.signed_transaction.clone())
+                .await
+                .unwrap()
+        );
+        tx.submitted_at += 1;
+        assert!(
+            !owner
+                .add_gas_bump_attempt(&tx, replacement.signed_transaction)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            owner.get_submitted_transactions_count().await.unwrap() as usize,
+            n + 1
+        );
+    }
+    let extra = borrowed(id, 7);
+    let tx: SubmittedTransactionDehydrated = (&extra).into();
+    assert!(matches!(
+        owner
+            .add_gas_bump_attempt(&tx, extra.signed_transaction.clone())
+            .await,
+        Err(TransactionStoreError::CapacityExceeded)
+    ));
+    assert_eq!(
+        owner.get_transaction_attempts_count(id).await.unwrap() as usize,
+        bound - 1
+    );
+    assert!(
+        owner
+            .get_transaction_id_for_hash(&extra.hash)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let _: () = conn
+        .set(owner.eoa_lock_key_name(), "replacement-owner")
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner.claim_replacement(8, 60_000).await,
+        Err(TransactionStoreError::LockLost { .. })
+    ));
+    assert!(matches!(
+        owner
+            .add_gas_bump_attempt(&tx, extra.signed_transaction)
+            .await,
+        Err(TransactionStoreError::LockLost { .. })
+    ));
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn successful_receipt_still_confirms_once_and_retains_history() {
     mined_receipt_is_terminal(true).await;
 }
@@ -1112,6 +1445,73 @@ async fn retained_finality_backlog_is_bounded_independently_of_mempool_capacity(
 
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn oversized_finality_page_makes_progress_in_whole_nonce_groups() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let hooks = fixture.webhook_queue().await;
+    let mut confirmed = vec![];
+    let mut members = Vec::new();
+    // 65 groups of 64 sibling hashes would previously wedge a cleanup
+    // request forever after exceeding the 4096-member validation budget.
+    for nonce in 0..65u64 {
+        let id = format!("group-{nonce}");
+        let request = serializable_request(&id);
+        owner.add_transaction(request).await.unwrap();
+        let mut hash = String::new();
+        for index in 0..64 {
+            hash = alloy::primitives::keccak256((nonce * 64 + index).to_be_bytes()).to_string();
+            let tx = SubmittedTransactionDehydrated {
+                nonce,
+                transaction_hash: hash.clone(),
+                transaction_id: id.clone(),
+                queued_at: 1,
+                submitted_at: 2,
+            };
+            members.push((nonce, tx.to_redis_string_with_nonce().0));
+        }
+        let receipt = serde_json::json!({"transactionHash":hash,"transactionIndex":"0x0","blockNumber":"0xa","blockHash":alloy::primitives::B256::repeat_byte(9),
+            "from":Address::ZERO,"to":Address::ZERO,"cumulativeGasUsed":"0x5208","gasUsed":"0x5208","effectiveGasPrice":"0x1","contractAddress":null,"logs":[],
+            "logsBloom":format!("0x{}","00".repeat(256)),"status":"0x1","type":"0x2"});
+        confirmed.push(ConfirmedTransaction {
+            nonce,
+            transaction_hash: hash,
+            transaction_id: id,
+            receipt: serde_json::from_value(receipt.clone()).unwrap(),
+            receipt_serialized: receipt.to_string(),
+            finality: fixture_finality(),
+        });
+    }
+    let _: () = twmq::redis::pipe()
+        .del(owner.pending_transactions_zset_name())
+        .zadd_multiple(owner.submitted_transactions_zset_name(), &members)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    for (settled, left) in [(64, 64), (1, 0)] {
+        let report = owner
+            .clean_submitted_transactions(
+                &confirmed,
+                crate::TransactionCounts {
+                    latest: 65,
+                    preconfirmed: 65,
+                },
+                hooks.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.moved_to_success, settled);
+        assert_eq!(
+            owner.get_submitted_transactions_count().await.unwrap(),
+            left
+        );
+    }
+    assert_eq!(owner.get_cached_transaction_count().await.unwrap(), 65);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn noop_cleanup_requires_final_receipt_for_each_nonce_not_shared_noop_id() {
     let fixture = Fixture::new().await;
     let owner = fixture.owner().await;
@@ -1163,6 +1563,41 @@ async fn noop_cleanup_requires_final_receipt_for_each_nonce_not_shared_noop_id()
     let remaining = owner.get_all_submitted_transactions().await.unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].nonce, 1);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn cleanup_reclaims_only_an_explicit_contiguous_suffix() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let _: () = twmq::redis::pipe()
+        .set(owner.last_transaction_count_key_name(), 12)
+        .set(owner.optimistic_transaction_count_key_name(), 15)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .clean_and_get_recycled_nonces()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 15);
+    let _: () = conn
+        .zadd_multiple(owner.recycled_nonces_zset_name(), &[(12, 12), (14, 14)])
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.clean_and_get_recycled_nonces().await.unwrap(),
+        vec![12]
+    );
+    assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 14);
+    assert_eq!(owner.get_recycled_nonces().await.unwrap(), vec![12]);
+    assert!(owner.reset_nonces(11).await.is_err());
+    assert_eq!(owner.get_cached_transaction_count().await.unwrap(), 12);
     fixture.cleanup().await;
 }
 
@@ -1443,4 +1878,448 @@ async fn timing_separates_local_connection_wait_from_redis_conflict_and_commit()
     assert_eq!(sample("count", "redis_backoff", "success"), 1.0);
     assert!(!text.contains(&fixture.namespace));
     fixture.cleanup().await;
+}
+
+/// Park after the final empty read, exactly where the old completion protocol
+/// lost a concurrent wakeup. All queue actions use the production Redis paths.
+struct WalletDrain {
+    redis: ConnectionManager,
+    pending: String,
+    observed: tokio::sync::mpsc::UnboundedSender<Vec<String>>,
+    release: tokio::sync::Notify,
+    idle_wait: Option<bool>,
+}
+
+impl twmq::DurableExecution for WalletDrain {
+    type Output = ();
+    type ErrorData = crate::eoa::worker::error::EoaExecutorWorkerError;
+    type JobData = crate::eoa::worker::EoaExecutorWorkerJobData;
+    fn drain_zset(&self, _: &Self::JobData) -> Option<String> {
+        Some(self.pending.clone())
+    }
+
+    fn interruptible(&self, _: &Self::ErrorData, _: Duration) -> bool {
+        self.idle_wait == Some(true)
+    }
+
+    async fn process(
+        &self,
+        _: &twmq::BorrowedJob<Self::JobData>,
+    ) -> twmq::job::JobResult<(), Self::ErrorData> {
+        let (ids,): (Vec<String>,) = twmq::redis::pipe()
+            .atomic()
+            .zrange(&self.pending, 0, -1)
+            .del(&self.pending)
+            .ignore()
+            .query_async(&mut self.redis.clone())
+            .await
+            .unwrap();
+        let defer = self.idle_wait.is_some() && ids == ["first"];
+        self.observed.send(ids).unwrap();
+        self.release.notified().await;
+        if defer {
+            return Err(twmq::job::JobError::Nack {
+                delay: Some(Duration::from_secs(3600)),
+                error: Self::ErrorData::InternalError {
+                    message: "test delay".into(),
+                },
+                position: twmq::job::RequeuePosition::Last,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn atomic_admission_and_drain_cover_both_sides_of_the_final_empty_read() {
+    use crate::transaction_registry::TransactionRegistry;
+    use twmq::{IdempotencyMode, job::JobStatus, queue::QueueOptions};
+    let fixture = Fixture::new().await;
+    let mut redis = fixture.shared.clone();
+    let store = fixture.store();
+    let registry = TransactionRegistry::new(redis.clone(), Some(fixture.namespace.clone()));
+    let (observed, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let queue = Arc::new(
+        twmq::Queue::new(
+            &std::env::var("TEST_REDIS_URL").unwrap(),
+            &format!("{}:wallet", fixture.namespace),
+            Some(QueueOptions {
+                idempotency_mode: IdempotencyMode::Active,
+                local_concurrency: 1,
+                polling_interval: Duration::from_millis(10),
+                ..Default::default()
+            }),
+            WalletDrain {
+                redis: redis.clone(),
+                pending: store.pending_transactions_zset_name(),
+                observed,
+                release: tokio::sync::Notify::new(),
+                idle_wait: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+
+    // A malformed *last* key may not leave earlier writes behind.
+    let _: () = redis
+        .set(queue.pending_cancellation_set_name(), 1)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .admit(serializable_request("first"), &registry, &queue)
+            .await
+            .is_err()
+    );
+    assert_eq!(store.get_pending_transactions_count().await.unwrap(), 0);
+    assert!(
+        registry
+            .get_transaction_queue("first")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.get_transaction_data("first").await.unwrap().is_none());
+    let _: () = redis
+        .del(queue.pending_cancellation_set_name())
+        .await
+        .unwrap();
+    let admit = |id: &str| store.admit(serializable_request(id), &registry, &queue);
+    admit("first").await.unwrap();
+    let worker = queue.work();
+    let id = format!("eoa_{}_31337", Address::ZERO);
+    let bounded = Duration::from_secs(5);
+    assert_eq!(
+        tokio::time::timeout(bounded, receiver.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ["first"]
+    );
+    for result in futures::future::join_all((0..16).map(|_| admit("during"))).await {
+        result.unwrap();
+    }
+    assert_eq!(store.get_pending_transactions_count().await.unwrap(), 1);
+    assert_eq!(
+        registry
+            .get_transaction_queue("during")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("eoa_executor")
+    );
+    assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 0);
+    queue.handler.release.notify_one();
+    assert_eq!(
+        tokio::time::timeout(bounded, receiver.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ["during"]
+    );
+    assert_eq!(queue.count(JobStatus::Success).await.unwrap(), 0);
+    queue.handler.release.notify_one();
+    tokio::time::timeout(bounded, async {
+        while queue.count(JobStatus::Success).await.unwrap() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !redis
+            .sismember::<_, _, bool>(queue.dedupe_set_name(), &id)
+            .await
+            .unwrap()
+    );
+    admit("after").await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(bounded, receiver.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ["after"]
+    );
+    assert!(
+        queue
+            .get_job(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .finished_at
+            .is_none()
+    );
+    queue.handler.release.notify_one();
+    tokio::time::timeout(bounded, worker.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 0);
+    assert_eq!(queue.count(JobStatus::Active).await.unwrap(), 0);
+    assert_eq!(store.get_pending_transactions_count().await.unwrap(), 0);
+    assert!(receiver.try_recv().is_err());
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn fresh_admission_interrupts_only_the_idle_wait_on_either_side_of_its_commit() {
+    use crate::transaction_registry::TransactionRegistry;
+    use twmq::{IdempotencyMode, job::JobStatus, queue::QueueOptions};
+    let bounded = Duration::from_secs(4);
+    for (idle, before) in [(true, true), (true, false), (false, true), (false, false)] {
+        let f = Fixture::new().await;
+        let mut redis = f.shared.clone();
+        let store = f.store();
+        let registry = TransactionRegistry::new(redis.clone(), Some(f.namespace.clone()));
+        let (observed, mut read) = tokio::sync::mpsc::unbounded_channel();
+        let queue = Arc::new(
+            twmq::Queue::new(
+                &std::env::var("TEST_REDIS_URL").unwrap(),
+                &format!("{}:wallet", f.namespace),
+                Some(QueueOptions {
+                    idempotency_mode: IdempotencyMode::Active,
+                    local_concurrency: 1,
+                    polling_interval: Duration::from_millis(10),
+                    ..Default::default()
+                }),
+                WalletDrain {
+                    redis: redis.clone(),
+                    pending: store.pending_transactions_zset_name(),
+                    observed,
+                    release: tokio::sync::Notify::new(),
+                    idle_wait: Some(idle),
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let admit = |id: &str| store.admit(serializable_request(id), &registry, &queue);
+        let wallet = format!("eoa_{}_31337", Address::ZERO);
+        let meta = queue.job_meta_hash_name(&wallet);
+        let delayed = queue.delayed_zset_name();
+        admit("first").await.unwrap();
+        let worker = queue.work();
+        assert_eq!(
+            tokio::time::timeout(bounded, read.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            ["first"]
+        );
+
+        // A 1h test deadline lets us observe the scheduling decision without
+        // relying on subsecond wall time. Production selects ordinary 1s waits.
+        let mut deadline = None;
+        if !before {
+            queue.handler.release.notify_one();
+            tokio::time::timeout(bounded, async {
+                while queue.count(JobStatus::Delayed).await.unwrap() != 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            deadline = redis
+                .zscore::<_, _, Option<f64>>(&delayed, &wallet)
+                .await
+                .unwrap();
+            assert!(deadline.is_some_and(|d| d > 0.0));
+            assert_eq!(
+                redis
+                    .hexists::<_, _, bool>(&meta, "wake_on_arrival")
+                    .await
+                    .unwrap(),
+                idle
+            );
+            admit("first").await.unwrap();
+            assert_eq!(
+                redis
+                    .zscore::<_, _, Option<f64>>(&delayed, &wallet)
+                    .await
+                    .unwrap(),
+                deadline
+            );
+        }
+        for result in futures::future::join_all((0..16).map(|_| admit("second"))).await {
+            result.unwrap();
+        }
+        if before {
+            queue.handler.release.notify_one();
+        }
+        if !idle {
+            // Backoff is never shortened, even by a genuinely new request.
+            tokio::time::timeout(bounded, async {
+                while queue.count(JobStatus::Delayed).await.unwrap() != 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let actual: f64 = redis.zscore(&delayed, &wallet).await.unwrap();
+            assert!(actual > 0.0 && deadline.is_none_or(|d| d == actual));
+            assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 0);
+            let _: () = redis.zadd(&delayed, &wallet, 0).await.unwrap();
+        }
+        assert_eq!(
+            tokio::time::timeout(bounded, read.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            ["second"]
+        );
+        assert!(
+            !redis
+                .hexists::<_, _, bool>(&meta, "wake_on_arrival")
+                .await
+                .unwrap()
+        );
+        queue.handler.release.notify_one();
+        tokio::time::timeout(bounded, worker.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(queue.count(JobStatus::Success).await.unwrap(), 1);
+        for status in [JobStatus::Delayed, JobStatus::Pending, JobStatus::Active] {
+            assert_eq!(queue.count(status).await.unwrap(), 0);
+        }
+        assert_eq!(store.get_pending_transactions_count().await.unwrap(), 0);
+        assert!(read.try_recv().is_err());
+        f.cleanup().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn nonce_cursor_stays_exact_across_fresh_and_recycled_reservations() {
+    use crate::eoa::nonce::MAX_CURSOR;
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut observer = fixture.shared.clone();
+    seed_pending(&owner, &["last", "oversize"], MAX_CURSOR - 1).await;
+    let _: () = observer
+        .set(owner.last_transaction_count_key_name(), MAX_CURSOR - 1)
+        .await
+        .unwrap();
+    assert_eq!(owner.get_inflight_budget(50).await.unwrap(), 1);
+    let last = borrowed("last", MAX_CURSOR - 1);
+    let bad = borrowed("oversize", MAX_CURSOR);
+    assert!(
+        owner
+            .atomic_move_pending_to_borrowed_with_incremented_nonces(&[last.clone(), bad.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(owner.get_pending_transactions_count().await.unwrap(), 2);
+    assert_eq!(
+        owner.get_optimistic_transaction_count().await.unwrap(),
+        MAX_CURSOR - 1
+    );
+    owner
+        .atomic_move_pending_to_borrowed_with_incremented_nonces(&[last])
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.get_optimistic_transaction_count().await.unwrap(),
+        MAX_CURSOR
+    );
+    assert_eq!(owner.get_inflight_budget(50).await.unwrap(), 0);
+    let _: () = observer
+        .zadd(owner.recycled_nonces_zset_name(), MAX_CURSOR, MAX_CURSOR)
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .atomic_move_pending_to_borrowed_with_recycled_nonces(&[bad])
+            .await
+            .is_err()
+    );
+    assert_eq!(owner.get_pending_transactions_count().await.unwrap(), 1);
+    assert_eq!(owner.get_borrowed_transactions_count().await.unwrap(), 1);
+    assert_eq!(owner.get_recycled_nonces().await.unwrap(), vec![MAX_CURSOR]);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn cleanup_only_returns_unconsumed_holes_and_advances_a_stale_cursor() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.owner().await;
+    let mut conn = fixture.shared.clone();
+    let pending = borrowed("last", 12);
+    let _: () = twmq::redis::pipe()
+        .hset(
+            owner.borrowed_transactions_hashmap_name(),
+            "last",
+            serde_json::to_string(&pending).unwrap(),
+        )
+        .set(owner.last_transaction_count_key_name(), 10)
+        .set(owner.optimistic_transaction_count_key_name(), 11)
+        .zadd_multiple(
+            owner.recycled_nonces_zset_name(),
+            &[(8, 8), (9, 9), (10, 10), (11, 11), (13, 13)],
+        )
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.clean_and_get_recycled_nonces().await.unwrap(),
+        vec![10, 11]
+    );
+    assert_eq!(owner.get_recycled_nonces().await.unwrap(), vec![10, 11]);
+    assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 13);
+    assert_eq!(owner.get_inflight_budget(8).await.unwrap(), 5);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn conflicting_recycled_projection_fails_before_cleanup_mutates_evidence() {
+    for conflict in ["borrowed", "submitted", "score"] {
+        let fixture = Fixture::new().await;
+        let owner = fixture.owner().await;
+        let mut conn = fixture.shared.clone();
+        let mut seed = twmq::redis::pipe();
+        seed.hset(
+            owner.borrowed_transactions_hashmap_name(),
+            "top",
+            serde_json::to_string(&borrowed("top", 9)).unwrap(),
+        )
+        .set(owner.last_transaction_count_key_name(), 3)
+        .set(owner.optimistic_transaction_count_key_name(), 12)
+        .zadd(
+            owner.recycled_nonces_zset_name(),
+            5,
+            if conflict == "score" { 4 } else { 5 },
+        )
+        .zadd(owner.recycled_nonces_zset_name(), 11, 11);
+        match conflict {
+            "borrowed" => {
+                seed.hset(
+                    owner.borrowed_transactions_hashmap_name(),
+                    "collision",
+                    serde_json::to_string(&borrowed("collision", 5)).unwrap(),
+                );
+            }
+            "submitted" => {
+                let active = crate::eoa::store::SubmittedNoopTransaction {
+                    nonce: 5,
+                    transaction_hash: alloy::primitives::B256::repeat_byte(33).to_string(),
+                };
+                let (member, nonce) = active.to_redis_string_with_nonce();
+                seed.zadd(owner.submitted_transactions_zset_name(), member, nonce);
+            }
+            _ => {}
+        }
+        let _: () = seed.query_async(&mut conn).await.unwrap();
+        assert!(
+            owner.clean_and_get_recycled_nonces().await.is_err(),
+            "{conflict}"
+        );
+        assert_eq!(owner.get_recycled_nonces().await.unwrap(), vec![5, 11]);
+        assert_eq!(owner.get_optimistic_transaction_count().await.unwrap(), 12);
+        fixture.cleanup().await;
+    }
 }

@@ -21,6 +21,7 @@ fn idle() -> EoaExecutorWorkerResult {
 struct SchedulingHandler {
     result: EoaExecutorWorkerResult,
     delegation: Option<bool>,
+    full: bool,
     fail_workflow: bool,
     first: Mutex<bool>,
     observations: mpsc::UnboundedSender<String>,
@@ -51,9 +52,11 @@ impl DurableExecution for SchedulingHandler {
                 }
                 .handle());
             }
-            self.result.clone().into_job_result(self.delegation)
+            self.result
+                .clone()
+                .into_job_result(self.delegation, self.full)
         } else {
-            idle().into_job_result(self.delegation)
+            idle().into_job_result(self.delegation, self.full)
         }
     }
 }
@@ -62,59 +65,119 @@ impl DurableExecution for SchedulingHandler {
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn progress_requeues_at_tail_while_unknown_and_poll_only_work_stays_delayed() {
     let url = std::env::var("TEST_REDIS_URL").unwrap();
-    // Expected delay seconds are TWMQ's real persisted schedule, not the
-    // application's subsecond Duration. The blocker freezes queue consumption
-    // after the target's lease commit. Its pop can legitimately promote a
-    // one-second delay if that deadline elapsed, so inspect the persisted
-    // scheduling decision as well as the atomic queue snapshot.
-    for (name, sent, recovered, pending, borrowed, confirmed, delegation, failure, delay) in [
-        ("send_progress", 1, 0, 1, 0, 0, Some(false), false, None),
+    // The blocker freezes consumption after the target's lease commit.
+    // Its own pop can promote an already-due timer. Check the recorded
+    // decision and either the exact score or the resulting queue order.
+    let mut active = idle();
+    active.pending_transactions = 1;
+    active.submitted_transactions = 1;
+    let mut sent = active.clone();
+    sent.sent_transactions = 1;
+    let mut recovered = active.clone();
+    recovered.recovered_transactions = 1;
+    let mut unknown = active.clone();
+    unknown.borrowed_transactions = 1;
+    let mut recycled = active.clone();
+    recycled.recycled_nonces = 1;
+    let mut finality = active.clone();
+    finality.confirmed_transactions = 1;
+    let mut waiting = sent.clone();
+    waiting.pending_transactions = 0;
+    let mut unsigned = active.clone();
+    unsigned.submitted_transactions = 0;
+    let ordinary = Some(1_000);
+    for (name, result, delegation, full, failure, delay) in [
         (
-            "recovered_progress",
-            0,
-            1,
-            1,
-            0,
-            0,
+            "send_progress",
+            sent.clone(),
             Some(false),
+            false,
             false,
             None,
         ),
-        ("no_progress", 0, 0, 1, 0, 0, Some(false), false, Some(1)),
-        ("unknown_only", 0, 0, 1, 1, 0, Some(false), false, Some(1)),
-        ("finality_only", 0, 0, 1, 0, 1, Some(false), false, Some(1)),
         (
-            "no_unsigned_work",
-            1,
-            0,
-            0,
-            0,
-            0,
+            "recovered_progress",
+            recovered,
             Some(false),
             false,
-            Some(1),
+            false,
+            None,
         ),
-        ("delegated", 1, 0, 1, 0, 0, Some(true), false, Some(2)),
-        ("unknown_delegation", 1, 0, 1, 0, 0, None, false, Some(1)),
         (
-            "workflow_failure",
-            1,
-            0,
-            1,
-            0,
-            0,
+            "window_filled",
+            sent.clone(),
             Some(false),
             true,
-            Some(10),
+            false,
+            Some(300),
+        ),
+        (
+            "window_still_full",
+            active.clone(),
+            Some(false),
+            true,
+            false,
+            Some(300),
+        ),
+        (
+            "no_progress",
+            active.clone(),
+            Some(false),
+            false,
+            false,
+            ordinary,
+        ),
+        ("unknown_only", unknown, Some(false), true, false, ordinary),
+        ("gaps", recycled, Some(false), true, false, ordinary),
+        (
+            "finality_only",
+            finality,
+            Some(false),
+            false,
+            false,
+            ordinary,
+        ),
+        (
+            "no_unsigned_work",
+            waiting,
+            Some(false),
+            true,
+            false,
+            ordinary,
+        ),
+        (
+            "no_submissions",
+            unsigned,
+            Some(false),
+            true,
+            false,
+            ordinary,
+        ),
+        (
+            "delegated",
+            sent.clone(),
+            Some(true),
+            true,
+            false,
+            Some(2_000),
+        ),
+        (
+            "unknown_delegation",
+            sent.clone(),
+            None,
+            true,
+            false,
+            ordinary,
+        ),
+        (
+            "workflow_failure",
+            sent,
+            Some(false),
+            true,
+            true,
+            Some(10_000),
         ),
     ] {
-        let mut result = idle();
-        result.sent_transactions = sent;
-        result.recovered_transactions = recovered;
-        result.pending_transactions = pending;
-        result.borrowed_transactions = borrowed;
-        result.confirmed_transactions = confirmed;
-        result.submitted_transactions = 1;
         let (observations, mut observed) = mpsc::unbounded_channel();
         let queue = Arc::new(
             Queue::new(
@@ -128,6 +191,7 @@ async fn progress_requeues_at_tail_while_unknown_and_poll_only_work_stays_delaye
                 SchedulingHandler {
                     result,
                     delegation,
+                    full,
                     fail_workflow: failure,
                     first: Mutex::new(true),
                     observations,
@@ -140,6 +204,13 @@ async fn progress_requeues_at_tail_while_unknown_and_poll_only_work_stays_delaye
         for id in ["target", "blocker", "tail"] {
             queue.push(JobOptions::new(()).with_id(id)).await.unwrap();
         }
+        let clock = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        };
+        let before = clock();
         let worker = queue.work();
         for expected in ["target", "blocker"] {
             assert_eq!(
@@ -152,7 +223,7 @@ async fn progress_requeues_at_tail_while_unknown_and_poll_only_work_stays_delaye
             );
         }
         let mut conn = queue.redis.clone();
-        let (queued, scheduled, serialized_error): (Vec<String>, Option<u64>, String) =
+        let (queued, scheduled, serialized_error): (Vec<String>, Option<f64>, String) =
             twmq::redis::pipe()
                 .atomic()
                 .lrange(queue.pending_list_name(), 0, -1)
@@ -163,24 +234,26 @@ async fn progress_requeues_at_tail_while_unknown_and_poll_only_work_stays_delaye
                 .unwrap();
         let record: twmq::job::JobErrorRecord<EoaExecutorWorkerError> =
             serde_json::from_str(&serialized_error).unwrap();
-        if let Some(seconds) = delay {
+        if let Some(ms) = delay {
             let twmq::job::JobErrorType::Nack(options) = &record.details else {
                 panic!("{name}: expected a requeue decision");
             };
-            assert_eq!(
-                options.delay.unwrap().as_secs_f64().ceil() as u64,
-                seconds,
-                "{name}"
-            );
-            let deadline = record.created_at + seconds;
+            assert_eq!(options.delay, Some(Duration::from_millis(ms)), "{name}");
+            let created = u128::from(record.created_at) * 1_000;
+            let after = clock();
+            // The diagnostic stores integer seconds. Bound the actual
+            // millisecond deadline between observations around the NACK.
+            let earliest = before.max(created) + u128::from(ms);
+            let latest = (after + 1).min(created + 1_000) + u128::from(ms);
             if let Some(at) = scheduled {
                 assert_eq!(queued, ["tail"], "{name}: delayed work stays off pending");
-                assert_eq!(at, deadline, "{name}");
-            } else {
+                let at = (at * 1_000.0).round() as u128;
                 assert!(
-                    chrono::Utc::now().timestamp() as u64 >= deadline,
-                    "{name}: promoted before its persisted deadline"
+                    (earliest..=latest).contains(&at),
+                    "{name}: score {at} outside {earliest}..={latest}"
                 );
+            } else {
+                assert!(after >= earliest, "{name}: promoted prematurely");
                 assert_eq!(queued, ["tail", "target"], "{name}: due work goes to tail");
             }
         } else {

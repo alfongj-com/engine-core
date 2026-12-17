@@ -3,45 +3,52 @@
   "files": [
     {
       "path": "core/src/chain.rs",
-      "sha256": "39ede93dd327f7218ed406f9b7cb04d99b84a4311a6fc4b73274d13c6b4f59f6",
+      "sha256": "386510c981d8ec959e16adbbf34281eb7e3bfc03edef05aa48e64b67a61d1340",
       "models": [
-        "Finality"
+        "Finality",
+        "PoolNetwork"
       ]
     },
     {
       "path": "core/src/execution_options/solana.rs",
-      "sha256": "4dc9400d27ccd560e0b11189de6e36d8b8febb329d7e54f7788fed62a79063b5",
+      "sha256": "22e39d50d0f770eec38b8d3ea66e1ab3893e883d6de1a4aefed2a62ca813f2ec",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "JournalPeers"
       ]
     },
     {
       "path": "core/src/finality.rs",
-      "sha256": "ffdad9f88eb09c4e38c9d3c87978395061753ef5a4b63af7ada6e33c2b3e6aae",
+      "sha256": "6b6b7a4fbb073e5d2812d467ed8c43faf9201ec0a59f99edd066682afb50eace",
       "models": [
         "Finality",
-        "DepthCheckpoint"
+        "DepthCheckpoint",
+        "CheckpointRace",
+        "DepthPoll",
+        "ReceiptPage"
       ]
     },
     {
       "path": "core/src/finality_tests.rs",
-      "sha256": "32963ae19ae04e72057363e1b41173646a89ae3a29042ef7b1fca3807a3a2a69",
+      "sha256": "64ce1d239005551f0640ecf4da5e45181930bf80099120be3763ae832c1d7ff5",
       "models": [
         "Finality",
-        "DepthCheckpoint"
+        "DepthCheckpoint",
+        "ReceiptPage"
       ]
     },
     {
       "path": "core/src/lib.rs",
-      "sha256": "5a036570fc7c8af0e118636955ed625a5dc00fa69da230ae317dc999484189cb",
+      "sha256": "0a92beb41d717cd9276e1abea5d5832cd8e506f32f1f7199af435d5bdee6411c",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "PoolAssignment"
       ]
     },
     {
       "path": "core/src/recovery.rs",
-      "sha256": "fb7d79a232a5d42dd70599cc8f77aebc1a4bfecfcfa5c1430d758652343e1d68",
+      "sha256": "da4feb62dfaeedb85fcba9a823759035a83000af732010251a9e513c0454b454",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -49,12 +56,31 @@
         "DisasterRecoveryProjection",
         "SolanaRetainedAttempt",
         "IntentCancellation",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "JournalGroup",
+        "HealthSnapshot",
+        "PoolAssignment",
+        "PooledExecution",
+        "JournalPacking",
+        "SqlDispatch",
+        "CheckpointRace",
+        "PoolNetwork",
+        "JournalLanes",
+        "JournalPeers",
+        "UserOpSend",
+        "UserOpReceipt",
+        "PoolRotation",
+        "PoolStatus",
+        "WorkerGeneration",
+        "PoolStatusPage",
+        "PoolRetry",
+        "ChainFence",
+        "Replacement"
       ]
     },
     {
       "path": "core/src/recovery/operations.rs",
-      "sha256": "3a115e52f3467288c9b9fbfcb1e3c9bdfcbe76dc10f7f7e34361ed0506b6bb31",
+      "sha256": "3218d76c92a035cee1750886cf92f8cc4e7e8f19822f1b58aaf46b981bc5bcdf",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
@@ -66,25 +92,33 @@
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
-        "SolanaRetainedAttempt"
+        "SolanaRetainedAttempt",
+        "PrivatePublication"
       ],
-      "sha256": "985972b45b768f775d2e8b3cc51bf7de2c69991b74199f5471b0c48a22a712c9"
+      "sha256": "4ced5e790f89db99b15627642fc876347b5ad04d52aa932f770199da1b57d5c8"
     },
     {
       "path": "core/src/recovery/history_index_tests.rs",
-      "sha256": "f300a3ae043026c0d95d18483c5622ec8e744ae9c4e04a6fe68bedbd9848ab75",
+      "sha256": "15a564f8076d4a48a70ad0265046a7028e577bb901b2d161802d40f80486a884",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
-        "Finality"
+        "Finality",
+        "PoolAssignment",
+        "PooledExecution",
+        "SolanaRetainedAttempt",
+        "PoolRotation"
       ]
     },
     {
       "path": "core/src/recovery/tests.rs",
-      "sha256": "ef65edcf263e81ae06fdd75d9e3236e789298b695acd6c5b78226d413865f5b5",
+      "sha256": "9dd3b097978da18bfd6872568205ff8e4dac1eeb1b49a2fd33ced29dc39b13e8",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "PooledExecution",
+        "CheckpointRace",
+        "UserOpReceipt"
       ]
     },
     {
@@ -118,11 +152,16 @@
     },
     {
       "path": "executors/src/eoa/store/atomic.rs",
-      "sha256": "4d02c71160125282aaa57cb3a930a8142d905669e1a12f085d3b8f8ccb69d8ea",
+      "sha256": "91ed83d9522c6caeaeb6964757539c1f7351b03bbfb20c4a3a55b06e97aaa513",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "EoaClaim",
+        "EoaPoll",
+        "NonceAllocator",
+        "Replacement",
+        "PendingRemoval"
       ]
     },
     {
@@ -135,136 +174,180 @@
     },
     {
       "path": "executors/src/eoa/store/hydrate.rs",
-      "sha256": "f9c2cc8aa38a5464f2743111bfdf53fd675a1f9c95e7227273e7a5e9c513677b",
+      "sha256": "f85a1fd9deadd0dea1caa45f2722558598fd808bd2f806960507710434b17514",
       "models": [
-        "EoaRecovery"
+        "EoaRecovery",
+        "EoaHydration"
       ]
     },
     {
       "path": "executors/src/eoa/store/mod.rs",
-      "sha256": "e9a183a779b8a7cd14031f28aa87558ca1b05ec39c69f888103f9687e748ac66",
+      "sha256": "735f88dd0776a7a42a34a12cb427d8ce1d186c6d7fd01f650f4663b4b0eec3aa",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
-        "NonceAllocator"
+        "NonceAllocator",
+        "EoaWake",
+        "EoaHydration",
+        "EoaDispatch",
+        "EoaPoll",
+        "Replacement"
       ]
     },
     {
       "path": "executors/src/eoa/store/pending.rs",
-      "sha256": "35ded002ae75dee3716c20f9f7c8dc3e01163f696520fb9a5f09b2577881225e",
+      "sha256": "45ba34db358f21afca0c50a079006fbdd1a47c939cfd350c7c52b1950f3a4991",
       "models": [
         "EoaRecovery",
-        "NonceAllocator"
+        "NonceAllocator",
+        "EoaClaim"
       ]
     },
     {
       "path": "executors/src/eoa/store/submitted.rs",
-      "sha256": "3ea633b27bd2d1db0831c36b71b41984d9d054e07323f382aa42314fb56eecf6",
+      "sha256": "0027454293f5893f1ed4ce75cadac2b212047fb31f81c5366fa48dc1721f5341",
       "models": [
         "EoaRecovery",
         "Finality",
-        "NonceAllocator"
+        "NonceAllocator",
+        "EoaHydration",
+        "EoaPoll",
+        "Replacement"
       ]
     },
     {
       "path": "executors/src/eoa/store/tests.rs",
-      "sha256": "d2abd50df66dc1ffc64f2564752e104f946b43f086f50e38d332a1474edb7370",
+      "sha256": "8f0dd9fec8404afee4900405db2c35b5ed939e19ec679ceb9d1daa915ba4fa58",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
-        "NonceAllocator"
+        "NonceAllocator",
+        "EoaWake",
+        "EoaClaim",
+        "EoaHydration",
+        "PendingRemoval"
       ]
     },
     {
       "path": "executors/src/eoa/worker/confirm.rs",
-      "sha256": "6b3fbb79f39ee209009b5ec37d7de88bbee90905b0d5e9f34e6ed2343bac600a",
+      "sha256": "b72a6b098d511d73879e12e2c330716b061bb30304abf8f27bd19f6fcba57b32",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
         "Finality",
-        "NonceAllocator"
+        "NonceAllocator",
+        "JournalGroup",
+        "DepthPoll",
+        "EoaDispatch",
+        "EoaPoll",
+        "Replacement",
+        "ReceiptPage"
       ]
     },
     {
       "path": "executors/src/eoa/worker/error.rs",
-      "sha256": "fd803a733d4ff4d78eb2ed1ceb46a7a0a23eb01a3e8aade83986c25889495982",
+      "sha256": "c6c9e0bb6e345ebd5de701d20e769a6e411cd4811f1a56d2a3ae0522f209c316",
       "models": [
-        "EoaRecovery"
+        "EoaRecovery",
+        "EoaDispatch"
       ]
     },
     {
       "path": "executors/src/eoa/worker/fee_math.rs",
-      "sha256": "98a27d1919e073ccf8d3ce66ce665bd03a6e6a14671fe371e7c1e2b7006db6f0",
+      "sha256": "0b314ccd7ecac6027a0934b94005b6eaebaca6267e273683ced488a41974d457",
       "models": [
-        "Fees"
+        "Fees",
+        "EoaRecovery",
+        "EoaDispatch"
       ]
     },
     {
       "path": "executors/src/eoa/worker/fee_tests.rs",
-      "sha256": "25fe8b4ff444f1fdeb3f7660796fd966abf2906170268b01fcbb33b24b6e0faa",
+      "sha256": "dcd5e615f5770361d3a34082cfc283383e64254be62e54e77fa3e6c9e9d8988b",
       "models": [
-        "Fees"
+        "Fees",
+        "EoaDispatch"
       ]
     },
     {
       "path": "executors/src/eoa/worker/gap_replay.rs",
-      "sha256": "e5761b451c1943e37ae5a21c6c45fbd5e7f6bc758630fc36fce0f74cff336bda",
+      "sha256": "58ec425eba387a4355b06e7c1ca37b8aeb130a6104b37708ff484153c4be1549",
       "models": [
         "EoaRecovery",
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "EoaDispatch",
+        "Replacement"
       ]
     },
     {
       "path": "executors/src/eoa/worker/gap_replay_tests.rs",
-      "sha256": "3405e2f312acb0a82425d8b885dc908e1910ea2a4f018d1da6c38a1b1573971f",
+      "sha256": "0a250782d0ed38a16b8029b458a4386477b2072bee0f12b8965c894097f0a289",
       "models": [
         "EoaRecovery",
         "DisasterRecovery",
-        "NonceAllocator"
+        "NonceAllocator",
+        "EoaDispatch"
       ]
     },
     {
       "path": "executors/src/eoa/worker/mod.rs",
-      "sha256": "101bda3be41e70e31e18f846dce3d2bfe3fed6238ecd77d545ab4a000e751fa1",
+      "sha256": "b9f3d0a78e78322f6099ec22859cca6f4323fe0a0d80a57c371eecf9d08a36c8",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
-        "Finality"
+        "Finality",
+        "EoaWake",
+        "PooledExecution",
+        "PoolNetwork",
+        "QueueDeadline",
+        "EoaClaim",
+        "EoaDispatch",
+        "EoaPoll"
       ]
     },
     {
       "path": "executors/src/eoa/worker/receipt_tests.rs",
-      "sha256": "ae63aed8e6a48697348f523a591ae4c712a251c8283d97b0c3dc6e24c28d6267",
+      "sha256": "f01a55eb8842400cfbe56c59c91d0731342c59d42d3f1536e62a8334c2ccef5b",
       "models": [
         "EoaRecovery",
-        "Finality"
+        "Finality",
+        "EoaDispatch"
       ]
     },
     {
       "path": "executors/src/eoa/worker/scheduling_tests.rs",
       "models": [
         "EoaRecovery",
-        "QueueLease"
+        "QueueLease",
+        "QueueDeadline"
       ],
-      "sha256": "4b6ebe3eed89f0c00a2beb0b65c8eb605343fe0672b27d50f1ad5eaad2e03ba7"
+      "sha256": "8ab3c8731d0546739204b497b497bd11cb797ab8b08cdad10b40534f73705e76"
     },
     {
       "path": "executors/src/eoa/worker/send.rs",
-      "sha256": "80952afc77864cd2ef79f5d8e1469f43c308a865234a1d49284e019bd49bf26b",
+      "sha256": "79b5f8f5c078f8ce7c3a6d40f20deea8d75d9df22d040cd3998fc9ffa5bc6f06",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
-        "NonceAllocator"
+        "NonceAllocator",
+        "JournalGroup",
+        "PooledExecution",
+        "EoaDispatch",
+        "SharedRead",
+        "EoaClaim",
+        "QueueDeadline",
+        "Replacement"
       ]
     },
     {
       "path": "executors/src/eoa/worker/send_dispatch_tests.rs",
-      "sha256": "fae28d5de96148a315357c6ca610b0e7c9efbe9243d52e4ce54f82fce7f703b2",
+      "sha256": "1e9fd3d518ce64c6aa57335d4724636e2b39ebc48d2af1f502282214b6b92707",
       "models": [
         "EoaRecovery",
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "EoaDispatch"
       ]
     },
     {
@@ -272,98 +355,135 @@
       "models": [
         "EoaRecovery",
         "DisasterRecovery",
-        "NonceAllocator"
+        "NonceAllocator",
+        "EoaDispatch"
       ],
-      "sha256": "44ec24cd2cb9be1b9fc38b7a57fad6fa023f4964f2a50a62c765dde9c22279b0"
+      "sha256": "f9dda62987ba3f9ca4a145c5ed9f36b20891dbee6f5aaa48434d53a660539805"
     },
     {
       "path": "executors/src/eoa/worker/transaction.rs",
-      "sha256": "91c81d42d63c80a988ddf77e74322238144c191bdf527b50af2edc50beb325e4",
+      "sha256": "4729500a3fc6558316762c1b8b97878af7d674e13b69c8693938ecec07e16d8a",
       "models": [
         "DisasterRecovery",
         "Fees",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "SharedRead",
+        "EoaDispatch",
+        "EoaRecovery",
+        "Replacement",
+        "AuthorizationNonce"
       ]
     },
     {
       "path": "executors/src/external_bundler/confirm.rs",
-      "sha256": "25a974c5c43812ea55d4f710a927b54c8814ea219e3ccd8a0c55e6a943f54a2c",
+      "sha256": "5743990ce5aff533b0a43afc8bc7b58c141c68f3d3c5d07263fecf9061a104ab",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "UserOpSend",
+        "UserOpReceipt"
       ]
     },
     {
       "path": "executors/src/external_bundler/send.rs",
-      "sha256": "c5042c851c86d7568cb8ba3c708dcb218492cbeb03001b680b5250af1c3d98a3",
+      "sha256": "58f83af9d660fdc51476d714f2ef07f7d457e62947921e82e26a34c6754bca49",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "UserOpSend",
+        "UserOpReceipt"
       ]
     },
     {
       "path": "executors/src/external_bundler/send_security_tests.rs",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "UserOpSend"
       ],
-      "sha256": "1449ea9bb4cf97e798c9f92eb62cf385b5f7e528379205ed77774e02d63e637a"
+      "sha256": "c7f73813da9c794254cdfa4ec6ddc60179f73390469f3a059078802201d2b971"
     },
     {
       "path": "executors/src/finality.rs",
-      "sha256": "0053f11388a09fab463ba2caba2bb2c01dfa7058fd7cce527bb223c98c681c3b",
+      "sha256": "b4831c2c00b440643f5511c62847aa7721ad7582b9e08e5b316214d4b70f060e",
       "models": [
         "DisasterRecovery",
         "Finality",
-        "DepthCheckpoint"
+        "DepthCheckpoint",
+        "CheckpointRace",
+        "DepthPoll",
+        "ReceiptProbe",
+        "ReceiptPage"
       ]
     },
     {
       "path": "executors/src/finality_tests.rs",
-      "sha256": "b12fbfee8e11097d5f94936b4563bc57ec3d4adb549f349df3c1906fd77d4341",
+      "sha256": "cdc29ff6f5877b6ebba8d000cce51a07894cd6564e95e3a6b111c5d7077f36d0",
       "models": [
         "DisasterRecovery",
         "Finality",
-        "DepthCheckpoint"
+        "DepthCheckpoint",
+        "CheckpointRace",
+        "DepthPoll",
+        "UserOpSend",
+        "UserOpReceipt",
+        "EoaPoll",
+        "EoaDispatch",
+        "ReceiptPage"
       ]
     },
     {
       "path": "executors/src/lib.rs",
-      "sha256": "21ac2d5146b9d0f79f8ce6897d881da5cd1e857aad75d41c8477d98ca63805ad",
+      "sha256": "8e578b6e774b83c26ffb4053f5f9bd50cb7714b5cb90cee5c05e59a123dc4baf",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "SharedRead"
       ]
     },
     {
       "path": "executors/src/recovery.rs",
-      "sha256": "6ee2947842af62c03e2ffd7ac9ad2725c8196fd655cbf8e697e8f89a5396f55e",
+      "sha256": "317852fd3f95b76608eb847f30b40d9f83b6a88981ee4562a8ec4634b31cd6ac",
       "models": [
         "DisasterRecovery",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "JournalGroup",
+        "EoaDispatch",
+        "NonceAllocator",
+        "UserOpSend",
+        "UserOpReceipt",
+        "EoaRecovery",
+        "Replacement",
+        "AuthorizationNonce"
       ]
     },
     {
       "path": "executors/src/recovery_tests.rs",
-      "sha256": "978c1b9df0b6775f89104511b1641c910ac3e326e7b000ba112a29c88584a9af",
+      "sha256": "a510cd5859aefb17d86b22cdff7dc35d94cab5581a8ac794de539acdbf7101de",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "EoaRecovery",
+        "EoaDispatch"
       ]
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "38823ac3b417f8d915a06db564c1d63c9d40ccb8d87159b749e2ce03045276ed",
+      "sha256": "6d27b310a4bb95fd92450a2fc15a7f03f178910a30be6d70c305bfa5758b0714",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
         "SolanaRetainedAttempt",
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "PooledExecution",
+        "Finality",
+        "SolanaAttemptCAS"
       ]
     },
     {
       "path": "executors/src/solana_executor/rpc_cache.rs",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "StatusFanout"
       ],
-      "sha256": "ea37a1527c49a77c7b28eaa9df72568ee42f15699dfed119b927ee68b88b5d11"
+      "sha256": "acc3963a3a3390a18a4f21a8b543ad6d557427a76c2e7a73d70621e4da94dd78"
     },
     {
       "path": "executors/src/solana_executor/rpc_cache_tests.rs",
@@ -374,28 +494,39 @@
     },
     {
       "path": "executors/src/solana_executor/storage.rs",
-      "sha256": "d30768ed53f3577cdedfa3e811c0b8f5ecbbd9a7471c9090ed8130c732761b00",
+      "sha256": "2aac6ea113a8fc7828fb60176980a81fc6a921460738128a0ad8a17a48849507",
       "models": [
         "Admission",
         "SolanaRecovery",
         "SolanaRetainedAttempt",
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "SolanaAttemptCAS",
+        "QueueLease",
+        "HookCommit"
       ]
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "949635564e23a12402ec7da0999ba400737bccf3be1ea2ec1ed3372f50dbd505",
+      "sha256": "48afbebc83f4683ac039007ffbcb4cd60ddbc42f75d933f908ba2d9bd2735cf5",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
         "DisasterRecoveryProjection",
         "SolanaRetainedAttempt",
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "JournalGroup",
+        "PooledExecution",
+        "PoolAssignment",
+        "Finality",
+        "QueueDeadline",
+        "SolanaAttemptCAS",
+        "ReceiptProbe",
+        "SolanaPreparation"
       ]
     },
     {
       "path": "scripts/capacity_faults.py",
-      "sha256": "59e2bc4d90bceca2682c27e35c5871ee538d4878a795f990fa90e6d5f90afa13",
+      "sha256": "d11cd13836d29370012491f8a6655a696b11001412c4080b27cbd392fe19d9f3",
       "models": [
         "Finality",
         "EoaRecovery",
@@ -404,7 +535,7 @@
     },
     {
       "path": "scripts/local_eoa_recovery.py",
-      "sha256": "5b1975411f94477700feee8d924d7926dbb5e3748722f299964956aeac1f6571",
+      "sha256": "776cee765c57232eba10385efc282968ba88d05361c0bda22f2924e62c9d5fe4",
       "models": [
         "DisasterRecovery",
         "EoaRecovery"
@@ -412,7 +543,7 @@
     },
     {
       "path": "scripts/local_eoa_reorg.py",
-      "sha256": "9db7b030ac5bcdb626b7f42a4669603963d222e6cea6ea09faa59935e62f2e32",
+      "sha256": "5b88990a2b5f2422d21cbd3a17e6ec0db203c60bd863ddf861c46e676e669523",
       "models": [
         "Finality",
         "EoaRecovery",
@@ -421,14 +552,14 @@
     },
     {
       "path": "scripts/local_redis_disaster.py",
-      "sha256": "bff0e95aea7ab0039d9d5ba395d9627858020d95ddb5be991882db7d8b77901b",
+      "sha256": "0ea1bea07d8136a1455e3beb5eea8f63bc33a15df6022aa331ee13475d68e587",
       "models": [
         "DisasterRecovery"
       ]
     },
     {
       "path": "scripts/local_solana_recovery.py",
-      "sha256": "b84148062ab7dd5332e9451ac8bb6a345f1fcde6739f40cb743a8f73af3de293",
+      "sha256": "efc0922fdbe51f4c3b8dc3b46719f11c51e5e64498c6a20989785a678cf0ac5c",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -446,40 +577,53 @@
     },
     {
       "path": "server/src/bin/engine-recovery.rs",
-      "sha256": "6735e363437738bab7e68dd4a482433594920c91020459989575acc05a477e4f",
+      "sha256": "ca19374a1e5d583af829b7370f8b773e47591fa9f63d32273d9b2aba7b4358f0",
       "models": [
         "DisasterRecovery"
       ]
     },
     {
       "path": "server/src/chains.rs",
-      "sha256": "6d7b39513182c1a0374c300a003aad8b69b65af8fbd0bea432c67f2e74288760",
+      "sha256": "a4eaca736e7ec574e2c9a7a6bf2484451bdc2752212fc40a93f3692b052c1350",
       "models": [
-        "Finality"
+        "Finality",
+        "PoolNetwork"
       ]
     },
     {
       "path": "server/src/chains_tests.rs",
-      "sha256": "a639def5320cb791987180ff672b952b1cb1f6551a5af2a8fe7c901c990497a4",
+      "sha256": "3fdedb06e44577ee1cc7366f81052571388ee04afe458614f10cd8c484d9725c",
       "models": [
-        "Finality"
+        "Finality",
+        "PoolNetwork"
       ]
     },
     {
       "path": "server/src/config.rs",
-      "sha256": "e1e671b87cd1a31f8ecc750ddeeb3041d007b787aa41051020920d2185eb68d5",
+      "sha256": "1b34f09c1853b19478f02d91c565fdeb7b9ddf4272e4f9b69174e0bbf1af77f1",
       "models": [
         "DisasterRecovery",
-        "Finality"
+        "Finality",
+        "QueueDeadline",
+        "SolanaRecovery",
+        "WorkerSlots",
+        "ServiceDrain",
+        "StatusFanout",
+        "EoaDispatch"
       ]
     },
     {
       "path": "server/src/execution_router/mod.rs",
-      "sha256": "57cc155c76448a9cba562649ed0c51620c61447d749190852f79c09bf2799701",
+      "sha256": "d3cd7dbdc8bf5f7b7ab9b1520317a3f8b5493f4dfad37be109e587af344ce2b3",
       "models": [
         "Admission",
         "DisasterRecovery",
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "EoaWake",
+        "PoolAssignment",
+        "PoolRetry",
+        "AuthorizationNonce",
+        "SolanaPreparation"
       ]
     },
     {
@@ -491,24 +635,36 @@
     },
     {
       "path": "server/src/http/routes/admin/queue.rs",
-      "sha256": "35e9ec4bd381d4225e3fbb80d6fa76614b16e6cab2b6c52160b35112dce88678",
+      "sha256": "30a12e61f26d9723995629b6d240f29bcff05073022255bd1ce974173ef80c79",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "QueueLease"
       ]
     },
     {
       "path": "server/src/http/server.rs",
-      "sha256": "1ede68cd3e6e390a0762820b771a611c227fc0becaf59de5aa97f378daed3240",
+      "sha256": "6362a078cc750e45be8a3f9003c4095fbb32b8da28e3c8ba05c65c6ffa937a2c",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "PoolAssignment",
+        "HealthSnapshot",
+        "ReceiptProbe",
+        "PoolStatus",
+        "PoolRotation",
+        "ServiceDrain",
+        "PoolStatusPage"
       ]
     },
     {
       "path": "server/src/http/server_tests.rs",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "PoolAssignment",
+        "HealthSnapshot",
+        "ServiceDrain",
+        "PoolStatusPage"
       ],
-      "sha256": "76c9b9eb507caf21b6b303080d102614992c2e416f571acf80bf4e5140801156"
+      "sha256": "951f09a7fc360041afa916d9ab242859a7404619189d1c8b5abcbf5f6fde8fb6"
     },
     {
       "path": "server/src/lib.rs",
@@ -519,26 +675,40 @@
     },
     {
       "path": "server/src/main.rs",
-      "sha256": "1dac7382f3e5a71509b16e5def0895b4a23ddfdd827431a9ced6991c09131458",
+      "sha256": "11e37f8f6767d64146b3760770b3b1c2620f2ddf4489c6f51ab1b1d2ee1fe34c",
       "models": [
         "DisasterRecovery",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "PoolAssignment",
+        "PoolNetwork",
+        "WorkerGeneration",
+        "PoolAuthority",
+        "ServiceDrain"
       ]
     },
     {
       "path": "server/src/queue/manager.rs",
-      "sha256": "ccca5fa04f028476807f82c8b7353c25373604bb605fe57d74ab2aa38a2c199a",
+      "sha256": "cb2878acf7b8a4f7b06d7ace01e054bd663fe6fcae076fda630956a39e6258ea",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "Admission",
+        "WorkerGeneration",
+        "WorkerSlots",
+        "ServiceDrain",
+        "StatusFanout",
+        "EoaDispatch",
+        "QueueLease",
+        "HookCommit"
       ]
     },
     {
       "path": "server/src/recovery.rs",
-      "sha256": "f923f9aac76a57f6d857105f7d0dd743a58bd5b9c107202687b26dc411926015",
+      "sha256": "c86dadea16db47b04348f8ba2f8d75b384962f5df0357a8831bf19426b03d9ca",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
-        "IntentCancellation"
+        "IntentCancellation",
+        "PoolRetry"
       ]
     },
     {
@@ -557,19 +727,25 @@
     },
     {
       "path": "server/tests/api_safety.rs",
-      "sha256": "46f3d185650e3ca83f3e438a6c053d2cac4d96cf3e0692b68d376c972ab7f784",
+      "sha256": "53333b84e8e536c44689ddce192528124c58ddd102f08190d9289bf01bb333d9",
       "models": [
         "Admission",
         "DisasterRecovery",
         "SolanaRecovery",
-        "IntentCancellation"
+        "IntentCancellation",
+        "ReceiptProbe",
+        "QueueLease",
+        "StatusFanout",
+        "PoolRetry",
+        "EoaDispatch"
       ]
     },
     {
       "path": "twmq/src/diagnostic_tests.rs",
-      "sha256": "69f2c27fa363fefb3b51102787dc5b8527a88ab28d5f11374c1ed207cf797cee",
+      "sha256": "a797dc59299f2e31e90161758d63d7bfd6c9d55eda014cdaf0aab017dfe6fba6",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "QueueDeadline"
       ]
     },
     {
@@ -581,61 +757,82 @@
     },
     {
       "path": "twmq/src/lease_tests.rs",
-      "sha256": "da8c291aacd7250ea758ed388fd8ceac857ba85d9f060b2cb9b56448a3f5d4a9",
+      "sha256": "2ba6027b836fafc72f2d5871374e495a17d8f4ed8fe8bd1e4bac5ca24a5f19e2",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "EoaWake",
+        "QueueDeadline"
       ]
     },
     {
       "path": "twmq/src/lib.rs",
-      "sha256": "243930ccee873442087dce00ac6370f5c3005b7a537eba343622e1dbc911af32",
+      "sha256": "57952941320ea2e704bb2e369a0e80ddd5382d6ebf5177f02c52f3f1ced8759b",
       "models": [
         "QueueLease",
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "EoaWake",
+        "QueueDeadline",
+        "WorkerGeneration",
+        "WorkerSlots",
+        "HookCommit"
       ]
     },
     {
       "path": "twmq/src/multilane.rs",
-      "sha256": "87e6bfd59d56efb2218241994dc7710d4439a877e4355b7d56c4f06932c1631e",
+      "sha256": "e9e3ee5a367e060178f1a88ce4300979827382217e78bad7726d2a7fc1488be2",
       "models": [
         "QueueLease",
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "LaneOrder",
+        "WorkerSlots",
+        "QueueDeadline",
+        "EoaWake",
+        "HookCommit"
       ]
     },
     {
       "path": "twmq/src/multilane_diagnostic_tests.rs",
-      "sha256": "fa1a36455db6c9b899a7a0bf96d7c567882aa38843615a86348361460c3a04b8",
+      "sha256": "dbef3620bc45777acce31ed89ebb2786c0467a33d222f0c3aaa1675a02ae8602",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "LaneOrder",
+        "QueueDeadline"
       ]
     },
     {
       "path": "twmq/src/multilane_lease_tests.rs",
-      "sha256": "3119a75e2af91fc1ee37d429e598ffe45b6d0e03152bdd1e9f098e37b6bd4af7",
+      "sha256": "e88d0654dcfaa3db4e0820d1c42163829a42bdce4e2c56af131ab0fe46352855",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "LaneOrder",
+        "QueueDeadline"
       ]
     },
     {
       "path": "twmq/src/transaction.rs",
-      "sha256": "b8627ed3fa1ac20cfcf0d71bcf7583d0af15dbbb83cd705f50dd07f9d6c16359",
+      "sha256": "0434b7251ed6f5bd2ff12accc5edc90aee9de58d7ce4bee2eae2f06ec0188df1",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "HookCommit",
+        "PendingRemoval"
       ]
     },
     {
       "path": "core/src/recovery/cancellation_tests.rs",
-      "sha256": "aec7f3893bc1d1a1c9242a4524b4406286f8b8ad321406077bc7ab652b0b589b",
+      "sha256": "8a12cc601b7632947751e40a27f693ab67ba69c26426274e32d1edee924c40ac",
       "models": [
         "DisasterRecovery",
-        "IntentCancellation"
+        "IntentCancellation",
+        "SqlDispatch",
+        "PoolRetry"
       ]
     },
     {
       "path": "server/src/shutdown.rs",
       "sha256": "21ebd4b9aac7fd380d612ac80eba9c05b15af9f780613020a8f55f4aca370fd3",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "ServiceDrain"
       ]
     },
     {
@@ -643,9 +840,10 @@
       "models": [
         "DisasterRecoveryProjection",
         "EoaRecovery",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "SolanaRecovery"
       ],
-      "sha256": "103edf434760a66355f05bfcb9f57b416a7da9bf8bb473d307e7e4f98969ba80"
+      "sha256": "0d9132334795572ec945f056dfe6d9b34632d429ebabb8ae0f3f39fa460a9b67"
     },
     {
       "path": "core/src/recovery/projection.rs",
@@ -660,23 +858,32 @@
       "models": [
         "DisasterRecoveryProjection",
         "DisasterRecovery",
-        "SolanaRetainedAttempt"
+        "SolanaRetainedAttempt",
+        "JournalGroup",
+        "HealthSnapshot",
+        "PoolStatus",
+        "WorkerGeneration",
+        "PoolStatusPage"
       ],
-      "sha256": "79c9f11b6c29811f07eaa462063a04d347f5e9b17b1f426164158e4b35f3fd6d"
+      "sha256": "5a59155005a2b47eef0ed65374f00135378c653f6e303d86e49bc8a6409e053e"
     },
     {
       "path": "core/src/recovery/projection_transport_tests.rs",
       "models": [
         "DisasterRecoveryProjection"
       ],
-      "sha256": "039c1f453044f9d3128727676d543638a78a211b53a15ccbf9bbeded95eac145"
+      "sha256": "0a019e7d5da39a8cbe8116bd71eefeba2e5db4b119932a2db6b18cb9d93e4acc"
     },
     {
       "path": "core/src/recovery/fairness.rs",
       "models": [
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "JournalGroup",
+        "HealthSnapshot",
+        "JournalLanes",
+        "JournalPeers"
       ],
-      "sha256": "1ea5fdcfb0cf48c592b05804762b17b06228b68212cd7224f7b52b60bfec8b96"
+      "sha256": "8b5b3c21887befa7bb3c27750f1901b563d3e3cf04881e36f68f8c9e2754a524"
     },
     {
       "path": "test-support/redis_reply_loss.rs",
@@ -685,43 +892,51 @@
         "SolanaRecovery",
         "SolanaRetainedAttempt"
       ],
-      "sha256": "798c8ea293da5d0b322856d6f8339edeb2b08a9715e44ef6f18d6b5618b5459a"
+      "sha256": "95b78856846f70a5f0ec0921651ed29006cba2d801637d6505e5a744c2c7e09c"
     },
     {
       "path": "executors/src/solana_executor/status_batcher.rs",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "SharedRead",
+        "StatusFanout"
       ],
-      "sha256": "37a4fbcaf35dc1f28234c252490320b0b4aa9b33398f9cc71c0322926522e834"
+      "sha256": "7ac98e14f7581e40430f693ca7473eefa079df48c3f8a7a07a5bd68accb489ba"
     },
     {
       "path": "executors/src/solana_executor/status_batcher_tests.rs",
       "models": [
-        "SolanaRecovery"
+        "SolanaRecovery",
+        "SharedRead",
+        "StatusFanout"
       ],
-      "sha256": "30bf928cdea825e9b85d8a83af4db922bf09d507451b4f157258a13ceef2f3d8"
+      "sha256": "7be5d56cbcd72d301ae3f6ad0e567cc3acf2e7e5a4598a115280e74f25c5585b"
     },
     {
       "path": "server/src/http/error.rs",
       "models": [
         "DisasterRecoveryProjection"
       ],
-      "sha256": "1c86ac510b41d449c60372cc43cedb275939777ef5f67bc07a29ac448c24c4cb"
+      "sha256": "7710ca6a41468bc8d80fa5d746cd203b5d737165be9478141c981c9e00037989"
     },
     {
       "path": "twmq/src/shutdown_tests.rs",
-      "sha256": "6a1fd3884a599bf3789fa5155fc80434d9e45d0153ab7d5fc99f531dacee2625",
+      "sha256": "c3b6a93b852b72318137ec0517438a45531d56c5830e689bb3a58cd0657a2588",
       "models": [
-        "QueueLease"
+        "QueueLease",
+        "WorkerSlots",
+        "ServiceDrain"
       ]
     },
     {
       "path": "core/src/recovery/solana_projection.rs",
       "models": [
         "SolanaRetainedAttempt",
-        "DisasterRecoveryProjection"
+        "DisasterRecoveryProjection",
+        "PooledExecution",
+        "ReceiptProbe"
       ],
-      "sha256": "f936b03daf26971f2dc840262e0e8f4b2f8bd35038d65f39c1bc58f280f65aa8"
+      "sha256": "576b737c74fef2e853175686ad6758fa5c8063d676e9706ed51b2c157c3987ba"
     },
     {
       "path": "core/src/recovery/solana_projection_tests.rs",
@@ -748,18 +963,22 @@
     },
     {
       "path": "core/src/credentials.rs",
-      "sha256": "c4d8f739808830e5f2ca5a83a60070ee7ddd28773eee561b5c842f1219189e0c",
+      "sha256": "37cb12195093de5a89e844b76cae8ac2a6d21e8d5102bd7b0657336bc813b22a",
       "models": [
         "DisasterRecovery",
-        "EoaRecovery"
+        "EoaRecovery",
+        "PoolAssignment",
+        "PoolNetwork",
+        "SolanaPreparation"
       ]
     },
     {
       "path": "twmq/src/job.rs",
       "models": [
-        "SolanaProcessingLease"
+        "SolanaProcessingLease",
+        "QueueLease"
       ],
-      "sha256": "f8319570db55a67dbd932dc8a1a2aca4f28d2efc606781519a1b0302b254f90c"
+      "sha256": "a6f439797c1e82c781cdb4f229c72c1862c919272c8484a284a468e2c3dc9ea8"
     },
     {
       "path": "server/src/execution_router/cancellation_tests.rs",
@@ -775,7 +994,7 @@
         "EoaRecovery",
         "DisasterRecovery"
       ],
-      "sha256": "84e399d485aa66c8870157bc410c4c8fc3756bc38c16a27fabd10b50cdafd1c6"
+      "sha256": "119754fde6b7d49a6c058912d4c7a5bbd00730d2acb2ac37d9d7bb920a96b6ef"
     },
     {
       "path": "executors/src/eoa/store/submitted_member_tests.rs",
@@ -786,23 +1005,36 @@
     },
     {
       "path": "core/src/recovery/inventory.rs",
-      "sha256": "0a48c836c968af6e73372dba19c2756b542a2bbaf1921bfa4833e30d71b141e5",
+      "sha256": "609e007cc11b0236d6d57f939ba1c69c174aeff21870873b6aeeff89975178c0",
       "models": [
         "DisasterRecovery",
-        "QueueRebuild"
+        "QueueRebuild",
+        "PoolAssignment",
+        "PoolNetwork",
+        "PoolStatus",
+        "PooledExecution",
+        "SolanaRetainedAttempt",
+        "PoolRotation",
+        "PoolStatusPage",
+        "PoolViews",
+        "Replacement",
+        "SolanaPreparation",
+        "StatusReaders"
       ]
     },
     {
       "path": "executors/src/eoa/store/rebuild.rs",
-      "sha256": "f35fddf689edef12f947e086bdbba0ff1b5bfb1c094f26ecf707eaeb08b05983",
+      "sha256": "dd8797377ee54a37ca8016e2d0f2eb8c1292519947653315052d6e5b4d9162c6",
       "models": [
         "EoaRecovery",
-        "QueueRebuild"
+        "QueueRebuild",
+        "NonceAllocator",
+        "Replacement"
       ]
     },
     {
       "path": "server/src/queue_rebuild.rs",
-      "sha256": "0f11582aeefe7e54306740b08d4e12e9e6a65d016c453c26147bd4761905801f",
+      "sha256": "261d429f64392086b28ca6ce23a2c3480ba8a78012248b31a7eab3d21a687887",
       "models": [
         "QueueRebuild",
         "SolanaRetainedAttempt"
@@ -818,37 +1050,46 @@
     {
       "path": "core/src/recovery/preparation_failure.rs",
       "models": [
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "PooledExecution",
+        "JournalPacking",
+        "UserOpSend",
+        "ChainFence"
       ],
-      "sha256": "d80a288d9f7753a9ea37e38ed9362af5c7a72095838f16fdd354405383e5de38"
+      "sha256": "1ebf6e4dcb2ff0b1fe7ed3a871e9ab120f3510606a8b324e1b07563af0ace951"
     },
     {
       "path": "core/src/recovery/preparation_failure_tests.rs",
       "models": [
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "PooledExecution",
+        "UserOpSend"
       ],
-      "sha256": "cba89b738e318caa3911511c9566ccbdc07e0465adf324205587f155312deb81"
+      "sha256": "cb9112cfb19e4ac3f2a8fa0f55fbaa040d972faf2ae90a6ef108f70acfd0adaa"
     },
     {
       "path": "executors/src/eoa/worker/send_preparation_failure_tests.rs",
       "models": [
         "EoaPreparationFailure"
       ],
-      "sha256": "bb708dd73fe0e1f8268f9ac78fb72f667d1f23f7370968e400af7cc727c0e517"
+      "sha256": "952675924e825f15c809c02389c91af6ecbe8daf27327042287cdba5ec40ea0e"
     },
     {
       "path": "scripts/local_eoa_preparation_failure.py",
       "models": [
         "EoaPreparationFailure"
       ],
-      "sha256": "f0f97ba93efb7c43dd438dc657b7eb73af955368634ddadc24fdfa130bd3dada"
+      "sha256": "d05caf2969f3426131baf403d3801e29d1ea77febeeb876596ca0fd89e596697"
     },
     {
       "path": "core/src/signer.rs",
-      "sha256": "0604e7d6feafc970b19d3817d7ae8aa6688ee326b879fda1d55c6e958dce3581",
+      "sha256": "7dab3dbf5647c2578f294d5c88adce5361eb643a97c668cc8d30a4aa4606a752",
       "models": [
         "EoaRecovery",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "PoolAssignment",
+        "AuthorizationNonce",
+        "SolanaPreparation"
       ]
     },
     {
@@ -863,9 +1104,10 @@
       "path": "executors/src/eoa/worker/send_failure_progress_tests.rs",
       "models": [
         "EoaRecovery",
-        "EoaPreparationFailure"
+        "EoaPreparationFailure",
+        "EoaDispatch"
       ],
-      "sha256": "1b891224b2e636a7047e37a47fdea257cc695c1f0ad51dfecf1a840ffce79361"
+      "sha256": "663d1516757035f04b1541f557dd9491fcd28b4b68023833abb912f3905875e7"
     },
     {
       "path": "executors/src/eoa/worker/send_kms_service_tests.rs",
@@ -873,7 +1115,841 @@
         "EoaRecovery",
         "EoaPreparationFailure"
       ],
-      "sha256": "b3afb461683f73193479cb6b25054e5b4ba3946cafe01ea006111a2d0c0960fe"
+      "sha256": "8c3c48773dfa176ecacfe6ad0a958a2b981feea86354f8234a7b178d3adcc060"
+    },
+    {
+      "path": "core/src/recovery/broadcast.rs",
+      "sha256": "547e51574a413e29e960a18d7bcb5fcd17adf552642359dcbe39c4c8b2a7d65b",
+      "models": [
+        "JournalGroup",
+        "DisasterRecovery",
+        "EoaRecovery",
+        "SolanaRetainedAttempt",
+        "PooledExecution",
+        "JournalPacking",
+        "UserOpSend",
+        "Replacement"
+      ]
+    },
+    {
+      "path": "core/src/recovery/group.rs",
+      "sha256": "c694a320fb089b79a5e2b456d791007ea89e2602c1a29e294a6caa0fd4da2e72",
+      "models": [
+        "JournalGroup",
+        "DisasterRecoveryProjection",
+        "JournalPacking",
+        "JournalLanes",
+        "JournalPeers",
+        "CheckpointRace"
+      ]
+    },
+    {
+      "path": "core/src/recovery/group_tests.rs",
+      "sha256": "46c5ce42012a92aed8df5704c5ed7eee128f364a361221165ce2318f087295c9",
+      "models": [
+        "JournalGroup",
+        "DisasterRecoveryProjection",
+        "JournalPacking",
+        "JournalPeers",
+        "CheckpointRace"
+      ]
+    },
+    {
+      "path": "core/src/recovery/health.rs",
+      "sha256": "3788269e9ed956a2dd7d2d4af722570bca495ce51d78a59589d914ba21480fdd",
+      "models": [
+        "HealthSnapshot",
+        "DisasterRecoveryProjection",
+        "PoolRetry"
+      ]
+    },
+    {
+      "path": "core/src/recovery/terminal.rs",
+      "sha256": "98bf12c467137b5b5839e6c8a7765c44aa69d383f11755e51ab5e3838a8f8cf6",
+      "models": [
+        "JournalGroup",
+        "Finality",
+        "DisasterRecovery",
+        "PooledExecution",
+        "JournalPacking",
+        "CheckpointRace",
+        "PoolNetwork",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/store/admission.rs",
+      "sha256": "c0bb4d2a1628173c78ee8c5e2179388fa617c137bd3f76c61d61f57065e0c562",
+      "models": [
+        "EoaWake",
+        "Admission",
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/worker/fee_reads.rs",
+      "sha256": "7b846d5d8d6c13cf4fa6d9f1625aa6e1dad04bb5083f455ee5e2bbae2911bcea",
+      "models": [
+        "EoaPreparationFailure",
+        "SharedRead"
+      ]
+    },
+    {
+      "path": "core/src/recovery/policy.rs",
+      "sha256": "9463261bc82ffc67b74f5f803f95428b1b998a782ffd423837fd280cf8bd90e6",
+      "models": [
+        "PooledExecution",
+        "SolanaRetainedAttempt",
+        "IntentCancellation",
+        "JournalGroup",
+        "JournalPacking",
+        "DisasterRecovery",
+        "UserOpSend",
+        "PoolStatusPage",
+        "PoolViews",
+        "PoolRetry"
+      ]
+    },
+    {
+      "path": "core/src/pools.rs",
+      "sha256": "b00302260ec5128a6eed8c727b9eeb1b935b6c06afd7574ed198b91775734435",
+      "models": [
+        "PoolAssignment",
+        "PoolRotation",
+        "PoolStatus",
+        "PoolRetry",
+        "AuthorizationNonce"
+      ]
+    },
+    {
+      "path": "core/src/pools/file.rs",
+      "sha256": "cdb82e6a30928681b080616e1c2b2d520445479b587859bdeaa89fee3eff85cb",
+      "models": [
+        "PoolAssignment",
+        "PoolRotation",
+        "PoolViews",
+        "PrivatePublication"
+      ]
+    },
+    {
+      "path": "core/src/pools/routing.rs",
+      "sha256": "0d474e4fe40f5161a068738ad5c867030a15c9349889517a62c30f5ee0c7d869",
+      "models": [
+        "PoolAssignment",
+        "PoolRotation"
+      ]
+    },
+    {
+      "path": "core/src/pools/tests.rs",
+      "sha256": "f275f5365594409b7dcc81b1bf41a888e8c5ff9aba041b0dd38a759b38c765d1",
+      "models": [
+        "PoolAssignment",
+        "PoolNetwork",
+        "PoolRotation"
+      ]
+    },
+    {
+      "path": "core/src/transaction.rs",
+      "sha256": "7b1080b1b13dd41c32d3e6c071678db45e0ab9808750da2ded9afc570f25d7f1",
+      "models": [
+        "PoolAssignment",
+        "EoaRecovery",
+        "AuthorizationNonce"
+      ]
+    },
+    {
+      "path": "core/src/userop.rs",
+      "sha256": "9e2e252ad2b5e10791f92baee6451e22c72bc54eef6ee4178ac4849617c50a16",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/bin/engine-pool.rs",
+      "sha256": "22af2bab3837e88f9ff9ac11035635016123623e527962b6a528dc6f7f7b5327",
+      "models": [
+        "PoolAssignment",
+        "PoolRotation",
+        "PrivatePublication"
+      ]
+    },
+    {
+      "path": "server/src/http/extractors.rs",
+      "sha256": "282db6e2d8343d89046452cbe55b14a86feaf0f4aebea808cf6db883848207c8",
+      "models": [
+        "PoolAssignment",
+        "PoolStatus",
+        "ReceiptProbe",
+        "PoolAuthority"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/mod.rs",
+      "sha256": "1a3fef5e224761a6c04de78d442a4db0c7f0a31893daf60b3d0ae0dc047fc2d7",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools.rs",
+      "sha256": "bb767121b0baf50bc7ee560af1dfef4029b94f3ab82fadf3f1a329b9b64de7a4",
+      "models": [
+        "PoolAssignment",
+        "PoolNetwork",
+        "PoolStatus",
+        "ReceiptProbe",
+        "PoolRotation",
+        "PoolAuthority",
+        "PoolStatusPage",
+        "PoolRetry",
+        "StatusReaders"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/evm.rs",
+      "sha256": "d3bd62622dd854fd9d726de93d01c9804b675bd5e2b1aa531dddfb2138392f70",
+      "models": [
+        "PoolAssignment"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/solana.rs",
+      "sha256": "73a2e972d957a077be487b69d498154f38fcd1c22ea7e96f7a1423e7af40464b",
+      "models": [
+        "PoolAssignment",
+        "SolanaPreparation"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/status.rs",
+      "sha256": "c5484ed96d141e2d433f4becd1bcabfc79162aaef701ed4dd43386c58e05ef2b",
+      "models": [
+        "PoolAssignment",
+        "PooledExecution",
+        "PoolNetwork",
+        "PoolStatus",
+        "ReceiptProbe",
+        "PoolStatusPage",
+        "PoolViews",
+        "StatusReaders"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/tests.rs",
+      "sha256": "91af5c145640727d84d449857dbbd8e17e5f5789a4ad3d9d9cc2c37d114ecc38",
+      "models": [
+        "PoolAssignment",
+        "PooledExecution"
+      ]
+    },
+    {
+      "path": "server/tests/pool_cli.rs",
+      "sha256": "d88d733be1f364fb0471e700a89d6c6a14e6b052ae1bd419ef2cec5473f70f7c",
+      "models": [
+        "PoolAssignment",
+        "DisasterRecovery",
+        "PoolRotation",
+        "ServiceDrain"
+      ]
+    },
+    {
+      "path": "scripts/local_journal.py",
+      "sha256": "a10f2308e27314b00b195c48fa28668a45e530997f686681fb62e3d36721fdaf",
+      "models": [
+        "DisasterRecovery",
+        "EoaPreparationFailure",
+        "EoaRecovery",
+        "Finality",
+        "SolanaRecovery",
+        "SolanaRetainedAttempt"
+      ]
+    },
+    {
+      "path": "scripts/local_pool.py",
+      "sha256": "b1f0429f7737b2af803ce614a99a6dd0dee06f03fed947cc908943bc796dee67",
+      "models": [
+        "PoolAssignment",
+        "PooledExecution",
+        "DisasterRecoveryProjection",
+        "EoaPreparationFailure",
+        "Finality",
+        "QueueRebuild",
+        "SolanaRetainedAttempt",
+        "PoolNetwork",
+        "JournalPeers",
+        "PoolStatus",
+        "ReceiptProbe",
+        "PoolRotation",
+        "WorkerGeneration",
+        "PoolAuthority",
+        "PoolStatusPage"
+      ]
+    },
+    {
+      "path": "scripts/pool_fixture.py",
+      "sha256": "c5874a6d75912256c10e25b654fea0f09764344c321f634d410c3e9a04f955ff",
+      "models": [
+        "PoolAssignment",
+        "PooledExecution",
+        "Finality",
+        "SolanaRecovery",
+        "PoolRotation",
+        "StatusFanout",
+        "EoaDispatch"
+      ]
+    },
+    {
+      "path": "core/src/recovery/metrics.rs",
+      "sha256": "0b62cad67a4e16a2fdd2682c7d6b9c8a38aba668e06db9152cbd682d2c937548",
+      "models": [
+        "JournalPacking",
+        "HealthSnapshot"
+      ]
+    },
+    {
+      "path": "twmq/src/metrics.rs",
+      "sha256": "41d92373ac47add37a1fe257a9f61c4fa996da00c342bc2e6496bb6575f73600",
+      "models": [
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/worker/dispatch.rs",
+      "sha256": "3aa685fa8be9c08cb65b7f19114ecaed5282280fbfb55361b73266558db1d14f",
+      "models": [
+        "EoaDispatch",
+        "QueueDeadline",
+        "EoaWake",
+        "EoaPoll",
+        "Replacement"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/mod.rs",
+      "sha256": "ac0864778d7810e1bc6113f5a5fc4043347d78d334f0eb258fa9063c1e6ea3eb",
+      "models": [
+        "NonceAllocator",
+        "EoaRecovery"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/authorization_cache.rs",
+      "sha256": "34e36614b8baedbb45d11579aa81d9c7e1f9fd1f264b1529dee7d206e938ab36",
+      "models": [
+        "Admission"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/nonce.rs",
+      "sha256": "772f0b30ea531aada7d7e850a1b0826811c066ad9265b7154bfd7ca040b35c3c",
+      "models": [
+        "NonceAllocator",
+        "EoaClaim"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/store/error.rs",
+      "sha256": "deaa548580ac415017cc3969b9da41d2a899674b4af2e42990d655667141d492",
+      "models": [
+        "NonceAllocator",
+        "EoaRecovery"
+      ]
+    },
+    {
+      "path": "executors/src/shared_read.rs",
+      "sha256": "b17935fd6d7382e4e2fe679ee6e22903bfe3c1f14ce9c6110dcbdb18015c36f2",
+      "models": [
+        "SharedRead"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/mod.rs",
+      "sha256": "b681119f408ad8f880799eb02d48c545975ac7d57ff2b6dc7f09011120610823",
+      "models": [
+        "SharedRead",
+        "SolanaRecovery",
+        "Finality",
+        "SolanaAttemptCAS",
+        "StatusFanout"
+      ]
+    },
+    {
+      "path": "executors/src/transaction_registry.rs",
+      "sha256": "ac273dfd398002185c5b6d5ed72f554d654a5ca54fff81978b8991d2402ff46c",
+      "models": [
+        "Admission",
+        "QueueRebuild"
+      ]
+    },
+    {
+      "path": "twmq/src/error.rs",
+      "sha256": "08f17f0dd6130342df74b80cbc8e3b262c1acce69978d354d120cb52f46b4e6c",
+      "models": [
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "twmq/src/hooks.rs",
+      "sha256": "92140e780105142e11f5a607c70eb4b69c4632d49d0e5ac9b8f67c0d018d0732",
+      "models": [
+        "QueueLease",
+        "HookCommit",
+        "PendingRemoval"
+      ]
+    },
+    {
+      "path": "twmq/src/queue.rs",
+      "sha256": "48e31d922a03904a418e2519bd9881a55a0ea882f489976dde6039f858b8d773",
+      "models": [
+        "QueueLease",
+        "WorkerGeneration",
+        "WorkerSlots"
+      ]
+    },
+    {
+      "path": "twmq/src/shutdown.rs",
+      "sha256": "be9d3977efe0e5e047c356d3f426a7588f6eada9deac1f53633a3d4ac7db3b6c",
+      "models": [
+        "QueueLease",
+        "WorkerSlots",
+        "ServiceDrain"
+      ]
+    },
+    {
+      "path": "core/src/recovery/transition_tests.rs",
+      "sha256": "926bbe5a60f71a8ef498523566939655249737ca836505ccdb4091d345da1eb1",
+      "models": [
+        "PooledExecution",
+        "DisasterRecovery",
+        "SolanaRetainedAttempt",
+        "IntentCancellation",
+        "EoaPreparationFailure"
+      ]
+    },
+    {
+      "path": "formal/rust/src/state_table.rs",
+      "sha256": "0e3b87f7c62bdaefeaf8bd25e861d35d1069e6caca4c6d46a5a60a70badba5ed",
+      "models": [
+        "PooledExecution",
+        "IntentCancellation",
+        "EoaPreparationFailure"
+      ]
+    },
+    {
+      "path": "core/src/finality/decision.rs",
+      "sha256": "278b96ef80df885c7d9e8858b593fd62f068643af9ca26d61ef751e548bbdd78",
+      "models": [
+        "DepthCheckpoint",
+        "Finality",
+        "CheckpointRace",
+        "DepthPoll"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/finality.rs",
+      "sha256": "983ff433cdc98faf5ab791730acfcd512bd7a112aa758cc8e319d8a0e08b9b96",
+      "models": [
+        "SolanaRecovery",
+        "Finality",
+        "ReceiptProbe",
+        "StatusFanout"
+      ]
+    },
+    {
+      "path": "core/src/recovery/chain_checkpoint.rs",
+      "sha256": "d6f20fe70d61f53540073e3fb11c99e17e88c391465ee3b979cc9971a138db7e",
+      "models": [
+        "Finality",
+        "CheckpointRace",
+        "DepthCheckpoint",
+        "PoolNetwork",
+        "JournalGroup",
+        "JournalPacking",
+        "DisasterRecoveryProjection",
+        "UserOpReceipt",
+        "ChainFence"
+      ]
+    },
+    {
+      "path": "twmq/src/deadline.rs",
+      "sha256": "eb427cc1cdce6764099d3a6f24b438f9289c3ac649d34d1ede6eac686c9c3bcf",
+      "models": [
+        "QueueDeadline"
+      ]
+    },
+    {
+      "path": "executors/src/finality_observations.rs",
+      "sha256": "f5661138c8115d329a7a605bb36c5b9316a64aa341e853c5c7636c7db922537f",
+      "models": [
+        "Finality",
+        "PooledExecution",
+        "CheckpointRace",
+        "DepthPoll"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/claim.rs",
+      "sha256": "dd3d43e839d8ed1570ac7a2b9a43a621573452320f0300ef58168c25672d59b3",
+      "models": [
+        "SolanaRecovery",
+        "SolanaRetainedAttempt",
+        "SolanaProcessingLease",
+        "PooledExecution"
+      ]
+    },
+    {
+      "path": "twmq/src/requeue.rs",
+      "sha256": "0235ce8adca845203f861cc888192009c3535c736ead9f4ff164ccf205c5f494",
+      "models": [
+        "QueueLease",
+        "QueueDeadline",
+        "EoaWake",
+        "HookCommit"
+      ]
+    },
+    {
+      "path": "twmq/src/requeue_tests.rs",
+      "sha256": "2da65b25d7fc1e926bd21cc7547713258d8285931abc97b49e75d030f46fef84",
+      "models": [
+        "QueueLease",
+        "QueueDeadline"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/observations.rs",
+      "sha256": "bc0e470d3f160b7aa33c200dd738b56b5450286eb5bd5741f287daeae664c412",
+      "models": [
+        "SolanaRecovery",
+        "SolanaAttemptCAS"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/counters.rs",
+      "sha256": "395f552b97275fa28b34a4224b40308f72ef905c3b7c0ef13a80cf26766b8a26",
+      "models": [
+        "SolanaAttemptCAS",
+        "SolanaRetainedAttempt",
+        "SolanaRecovery"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/projection_tests.rs",
+      "sha256": "903b22255ed3a3e834c9c7181ba8b373621b6ad72738cdbf65362f921cce6784",
+      "models": [
+        "SolanaAttemptCAS",
+        "SolanaProcessingLease",
+        "SolanaRetainedAttempt"
+      ]
+    },
+    {
+      "path": "aa-types/src/userop.rs",
+      "sha256": "2d9370a4025e8bfc9c681ef0ab67d1f567cfb386cf943c2a9ad6fbd8de550cd6",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/retry.rs",
+      "sha256": "e38c2281f7357382daff006b7ae519f7b2da8bd8a80e957573a9718742d27dc8",
+      "models": [
+        "UserOpSend"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/send_recovery.rs",
+      "sha256": "f18376af6df96f19efc27a989fc1517189f35cf1bd8d61f3a388a71a7cbaeeea",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/event.rs",
+      "sha256": "aaad8c624e3d8506ed118e27df891d01e826809c62c594276aad7386faf26250",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "core/src/rpc_clients/bundler.rs",
+      "sha256": "80162888a64bfe5e8a0e03ade9ed2e67b85b01adea5405fce11cbb2657e85a1a",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "core/src/recovery/userop_history.rs",
+      "sha256": "ff4c607ddbcb1405ecb70671d39653b979f05f08b8d22d054731cbfa4671fdc0",
+      "models": [
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/deployment.rs",
+      "sha256": "50880cb2c31cf4b8b48acfee266a0987358ddf0991514ef3be6ca241f0939de9",
+      "models": [
+        "UserOpSend",
+        "QueueLease",
+        "HookCommit"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/deployment_tests.rs",
+      "sha256": "9ffd6bc2f59cb8229217fc9a444d33973c36a5a82fe9d6fcd098ad4ec5dc0fa1",
+      "models": [
+        "UserOpSend"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/mod.rs",
+      "sha256": "102f14230edb3c7ec9d85a28f9ccd77a0b073b2a6f285682c8167553741bc798",
+      "models": [
+        "UserOpSend",
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/history.rs",
+      "sha256": "f7f1eee50d55a7f4183324c4a7d8fe74d78b87790a2ff7d0e38ec78315a29041",
+      "models": [
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "executors/src/external_bundler/history_tests.rs",
+      "sha256": "1c279bf904ebcc591619eccdc5e4f41a6d8c42c171ec1387c12e9f2e0c38751e",
+      "models": [
+        "UserOpReceipt"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/status_observations.rs",
+      "sha256": "e926e036e117050076d1a7fd4714921c20f06a82c4d0139a77860b06951819ec",
+      "models": [
+        "PoolStatus",
+        "ReceiptProbe",
+        "PoolRotation",
+        "PoolAuthority",
+        "PoolStatusPage",
+        "PoolViews"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/receipt_check.rs",
+      "sha256": "96cdfe5e6c0ff65e6c5365dfd5e75b6f5a4000d77a27f1e8cfc910dca8e1bba0",
+      "models": [
+        "ReceiptProbe"
+      ]
+    },
+    {
+      "path": "server/tests/receipt_probe/mod.rs",
+      "sha256": "aa11378dfcda6fc5191350440b635b905584ac6e287399a2d53280d450e27fde",
+      "models": [
+        "ReceiptProbe",
+        "PoolAuthority"
+      ]
+    },
+    {
+      "path": "core/src/recovery/rotation_observations.rs",
+      "sha256": "9aae39cddd87c7d46bbb3f3e69b44dfd500866db53002c9b84c05241116d71e9",
+      "models": [
+        "PoolRotation",
+        "PoolStatus",
+        "PoolViews"
+      ]
+    },
+    {
+      "path": "core/src/recovery/activity.rs",
+      "sha256": "506f76f81c78645a34f565dfafc86510f714a14ca8f4fa16a3efc5d764d95d60",
+      "models": [
+        "PoolRotation",
+        "PoolStatus",
+        "SqlDispatch",
+        "PoolViews"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/store/hydration_observations.rs",
+      "sha256": "15924241f6adf371445268dab03de758cd12ef54d6797e3f68dc097355e755fe",
+      "models": [
+        "EoaHydration"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/worker/dispatch_observations.rs",
+      "sha256": "7c5790c4708d428f974b582a29743c9a4c5a1cc07ba6a69fafdf349471cc3228",
+      "models": [
+        "EoaDispatch"
+      ]
+    },
+    {
+      "path": "twmq/src/generation.rs",
+      "sha256": "023f1531d40f56f5e80bc0e720d155b5378a21db98192d84988ae29eec320f77",
+      "models": [
+        "WorkerGeneration"
+      ]
+    },
+    {
+      "path": "twmq/src/generation_tests.rs",
+      "sha256": "e79e805cc22fcb61bc5c9a7098d8b5882c3030cd090c60ebfb791e0dec0efc9f",
+      "models": [
+        "WorkerGeneration"
+      ]
+    },
+    {
+      "path": "core/src/recovery/worker_session.rs",
+      "sha256": "95153a6ba2a3c96d1ed1e919f69b11b03ba4e96d8640cf47e6735787be553785",
+      "models": [
+        "WorkerGeneration",
+        "DisasterRecoveryProjection"
+      ]
+    },
+    {
+      "path": "twmq/tests/redis/prune.rs",
+      "sha256": "012f80a29c4a6b3e364d90ac07029753c9e40d74dccf03a8b32e5f3af2bf73c9",
+      "models": [
+        "QueueLease"
+      ]
+    },
+    {
+      "path": "twmq/tests/redis/multilane_batch_pop.rs",
+      "sha256": "0b350bf3ed5dd9f290633c685e2bd2748a6dddd5e6939646e06f632559bdfe2e",
+      "models": [
+        "QueueLease",
+        "LaneOrder"
+      ]
+    },
+    {
+      "path": "twmq/src/enqueue.rs",
+      "sha256": "a9bf73231f13a3047ca4fe8ee08637c60451067eb470409e6a1101499c6be9b2",
+      "models": [
+        "QueueLease",
+        "LaneOrder",
+        "QueueDeadline",
+        "EoaWake",
+        "HookCommit"
+      ]
+    },
+    {
+      "path": "twmq/src/worker.rs",
+      "sha256": "ad76041527ed3c6c7fa8cae38c6dbf9ce47f86cf7e2ea16c352f040472907eb1",
+      "models": [
+        "WorkerSlots"
+      ]
+    },
+    {
+      "path": "server/configuration/server_base.yaml",
+      "sha256": "cf6fca5a846d264748adde5ad1d1b0fc6f6750a8285337388926480ebcafb936",
+      "models": [
+        "ServiceDrain",
+        "StatusFanout"
+      ]
+    },
+    {
+      "path": "server/configuration/server_production.yaml",
+      "sha256": "0c7dd8d895d3e2a76b64db6c6f5c0f5197548cfcf17945dd4c61033ace3557a9",
+      "models": [
+        "ServiceDrain"
+      ]
+    },
+    {
+      "path": "twmq/src/deadline_observations.rs",
+      "sha256": "412c0135b02bdab925033521e12d10c0ec4fa854c41b0deedb704e26ee68b312",
+      "models": [
+        "QueueDeadline"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/store/wake_observations.rs",
+      "sha256": "5924012180a5d91d0ca5558a64bf90d795f01e3377d25f98f3dd2c70deed0e54",
+      "models": [
+        "EoaWake"
+      ]
+    },
+    {
+      "path": "executors/src/clock.rs",
+      "sha256": "9e76e5905fac3aa0d8622790d8202678494bcfcf820c054a69580c5ea9c22bc2",
+      "models": [
+        "EoaWake",
+        "EoaClaim"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/fanout_observations.rs",
+      "sha256": "78716f4d2d56543e688a95d282fdde1f160a5743ef40bfd8ec8d32d3b52460dc",
+      "models": [
+        "StatusFanout"
+      ]
+    },
+    {
+      "path": "server/src/http/routes/pools/page_observations.rs",
+      "sha256": "13437fceeb434d8ebd69d65e8092200b5d794a9c42607b5af1f6cdda92be9df0",
+      "models": [
+        "PoolStatusPage",
+        "PoolViews"
+      ]
+    },
+    {
+      "path": "server/tests/pool_retries/mod.rs",
+      "sha256": "862743a9973e0762bc638a0cee5ceb28dde75579f442eb1f4fae074a9f5284d7",
+      "models": [
+        "PoolRetry"
+      ]
+    },
+    {
+      "path": "executors/src/receipt_poll_tests.rs",
+      "sha256": "a91d11174436a1926c5af846b9346316f419066650358fffcdf770b6b2ea8bc3",
+      "models": [
+        "EoaPoll"
+      ]
+    },
+    {
+      "path": "executors/src/metrics/operations.rs",
+      "sha256": "c130e2e35dac222c76175b3dd2c49284d1620744fd042d992af89f6042f49f0e",
+      "models": [
+        "EoaPoll"
+      ]
+    },
+    {
+      "path": "scripts/pool_benchmark.py",
+      "sha256": "13d75e4303d720ceda465fcd081644d3a41fa8386c332ebfbfa2ea6eb9e38706",
+      "models": [
+        "PooledExecution"
+      ]
+    },
+    {
+      "path": "executors/src/eoa/store/replacement.rs",
+      "sha256": "752c8499334a5fffba9c6f27e377827fa5c1faf292080125988b21c3c34770b6",
+      "models": [
+        "Replacement"
+      ]
+    },
+    {
+      "path": "solana-core/src/transaction.rs",
+      "sha256": "a0e069735de39a5329567ea9d61a767d4b57a9da96593bcad8c0398887b32ef7",
+      "models": [
+        "SolanaPreparation"
+      ]
+    },
+    {
+      "path": "twmq/src/cancellation.rs",
+      "sha256": "a39a646be84a528848f9dfb1d035edd45effc8eea8780a8a05f1701215aa97d6",
+      "models": [
+        "QueueLease",
+        "WorkerSlots"
+      ]
+    },
+    {
+      "path": "twmq/src/transaction.lua",
+      "sha256": "af2a623a47308e3f014b5ff3028587713fe81e5a419883488777a81a49d0069f",
+      "models": [
+        "QueueLease",
+        "HookCommit",
+        "PendingRemoval"
+      ]
     }
   ],
   "review": {
@@ -932,7 +2008,7 @@
         "server/src/http/server_tests.rs",
         "server/tests/api_safety.rs"
       ],
-      "reason": "Whole-second Solana polling configuration 1..5 defaults to the prior effective one-second queue delay. Only accepted-send/provisional-status/throttled observation scheduling changes; wire/signature, finalized evidence and lifetime send/read counters retain their transitions. The test exercises processed, absent/rebroadcast-identical, and finalized history. SolanaRecovery abstracts scheduling without clock bounds and does not prove rate pacing or eventual progress. Public health is separately limited to four independent fence tasks that retain their slots after client cancellation/HTTP timeout, returning healthy only after successful current fencing. Health concurrency and timeout behavior remain implementation tests outside the state models; admission/signing fences are unchanged. Production configuration and queue-manager wiring are reviewed source obligations, not formally proved serialization.",
+      "reason": "The 1..5 second base Solana polling interval defaults to one second. Provisional confirmed observations with a count use a bounded scheduling hint of at most ten seconds, checked by Kani. Only accepted-send/provisional-status/throttled observation scheduling changes; wire/signature, finalized evidence and lifetime send/read counters retain their transitions. The tests exercise processed, confirmed, absent/rebroadcast-identical, and finalized history. SolanaRecovery abstracts scheduling without clock bounds and does not prove rate pacing or eventual progress. Public health is separately limited to four independent fence tasks that retain their slots after client cancellation/HTTP timeout, returning healthy only after successful current fencing. Health concurrency and timeout behavior remain implementation tests outside the state models; admission/signing fences are unchanged. Production configuration and queue-manager wiring are reviewed source obligations, not formally proved serialization.",
       "test_compile_repair": "The new Solana regression uses let-Ok-else instead of unwrap because its existing JobError intentionally lacks Debug; only failure diagnostics changed, no runtime transition."
     },
     "gap_recovery_followup": {
@@ -1192,6 +2268,11 @@
   "review_notes": {
     "durable_unsigned_preparation_failure": "An unsigned permanent EOA rejection requires exact admitted payload, no replay key and no attempts under owned FULL journal serialization before Redis failure/TTL/webhook. Batch refusals are per intent: eligible failures publish, uncertain entries retain authority and exact already-terminal entries lose only stale scheduling. Storage, continuity and owner errors still abort. Real mixed-workflow regressions exercise continued confirmation, identical-wire rebroadcast and a fresh terminal queue head; the seven finite protocol cases preserve the authority order but do not model arbitrary batch liveness or prove implementation refinement. Legacy expired Redis-only failures cannot be inferred.",
     "kms_unsigned_retry": "Nested Alloy/AWS causes retain typed SDK code and HTTP status. Known auth/key/request codes are permanent only with a matching non408/non429 4xx; transport, 5xx, throttling, temporary KMS and unknown/legacy errors retry conservatively. Distinct nested error tags round-trip through retained failure evidence. Actual SDK vectors cover503 same-input recovery, permanent auth/key responses and signature errors; a real Redis/worker regression covers denied head, interrupted failure publication and later healthy nonce0 work. No AWS account/IAM/quota or cryptographic proof is claimed.",
-    "kms_source_boundary": "Signer conversion and actual SDK protocol tests are guarded as implementation obligations of unsigned failure classification. The finite EOA models abstract successful preparation and errors; they do not prove AWS metadata, DER/SPKI parsing, signature recovery or signer identity."
+    "kms_source_boundary": "Signer conversion and actual SDK protocol tests are guarded as implementation obligations of unsigned failure classification. The finite EOA models abstract successful preparation and errors; they do not prove AWS metadata, DER/SPKI parsing, signature recovery or signer identity.",
+    "durable_groups_and_pools": "JournalGroup, JournalPacking and HealthSnapshot cover grouped authority and observation boundaries. EoaWake covers the completion race. PoolAssignment, PooledExecution and EoaDispatch cover assignment, send and receipt authority. See formal/group-commit.md and formal/pools.md for source correspondence, fault injections, named witnesses and limits. The queue builder, hook pipelines, errors, shutdown and transaction registry are review dependencies for the scheduling and lease abstraction. RPC authorization checks and disabled bundled execution remain concrete tests.",
+    "nonce_and_shared_reads": "NonceAllocator and the imported Rust nonce policy protect the consumed and outstanding floors and exact Redis/Lua range. Legacy recycled overlap and member checks use real Redis tests. SharedRead covers fixed-scope overlapping read generations, cancellation and fanout. SDK query matching, bounded decoding, connection identity and fee application are tested in Rust. See formal/nonce-allocator.md and formal/shared-reads.md.",
+    "pool_rotation_and_receipts": "PoolRotation models active and proposed key sets separately. A stopped process loses outstanding proposals. Startup rejects missing live signers. Fresh IDs index only eligible keys and retries validate the full roster. CLI-only changes do not replace journal checks. ReceiptProbe covers one operator observation of existing Solana evidence racing an ordinary worker. The probe has no grant, lease reset or signing path. Authentication, private file handling, cancellation, timing and signature validation remain implementation checks.",
+    "confirmed_polling": "A provider count on a confirmed signature may extend the base interval up to 16 seconds. This replaces the ten-second estimate in the earlier polling review. The Kani reference works in half seconds and checks every input, including arbitrary fractional base intervals. Pending or absent history, recovery counters and the requirement for finalized status plus a matching finalized receipt remain separate.",
+    "pool_tuning": "The optional local RPC meter counts individual methods and delays a request before the existing forwarder. Fault injection and custody checks are unchanged. The local EVM fixture binds the same configurable numeric ID to Anvil, requests, assignment, checked transaction and replay key. Solana stays on its local genesis. The tuner uses the existing journal and settlement audit. formal/test_tuning.py exhausts the selection policy over a bounded grid. No protocol transition, timing or service capacity claim follows from that check."
   }
 }

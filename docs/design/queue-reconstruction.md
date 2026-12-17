@@ -61,7 +61,15 @@ Inventory uses a consistent SQLite read transaction per page: at most 16 intents
 64 attempts per intent and 32 MiB of records. An oversized history requires export
 and dedicated reconciliation. This is a memory bound, not a total recovery-time
 or Redis-capacity guarantee. EOA pending capacity still applies. No journal schema
-or checkpoint protocol changes; normal serving adds no inventory queries.
+or checkpoint protocol changes. Each new fee replacement checks the same
+count and byte bounds inside the authorization transaction. At the limit the
+engine keeps polling and replaying existing wires. A NOOP has one wire.
+
+Offline repair verifies legacy timestamp duplicates against the signed
+history. It keeps the newest member per hash and removes only verified
+duplicates under the owner token. The scan stops at 100,000 members or
+32 MiB of member text. Unknown hashes, mixed IDs or larger histories
+require reconciliation. Redis attempt logs and journal rows remain intact.
 
 EOA submitted-index members with colon-containing IDs now use a tagged,
 hex-encoded ID. Existing three/four-field members and ordinary IDs retain their

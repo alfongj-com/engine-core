@@ -2,7 +2,6 @@ use crate::metrics::{ExecutorOperation, measure_eoa};
 use alloy::consensus::{Signed, Transaction, TypedTransaction};
 use alloy::network::AnyTransactionReceipt;
 use alloy::primitives::{Address, Bytes, U256};
-use chrono;
 use engine_core::chain::RpcCredentials;
 use engine_core::credentials::SigningCredential;
 use engine_core::execution_options::WebhookOptions;
@@ -12,6 +11,7 @@ use std::collections::HashMap;
 use std::ops::Deref;
 use twmq::redis::{AsyncCommands, aio::ConnectionManager};
 
+mod admission;
 mod atomic;
 mod borrowed;
 mod pending;
@@ -199,13 +199,9 @@ impl EoaExecutorStoreKeys {
         }
     }
 
-    /// Name of the hashmap that maps `transaction_id` -> `BorrowedTransactionData`
-    ///
-    /// This is used for crash recovery. Before submitting a transaction, we atomically move from pending to this borrowed hashmap.
-    ///
-    /// On worker recovery, if any borrowed transactions are found, we rebroadcast them and move back to pending or submitted
-    ///
-    /// If there's no crash, happy path moves borrowed transactions back to pending or submitted
+    /// Maps each transaction ID to its signed reservation. Move a pending
+    /// request here atomically before dispatch. An uncertain response retains
+    /// the reservation until a later retry or receipt permits reconciliation.
     pub fn borrowed_transactions_hashmap_name(&self) -> String {
         match &self.namespace {
             Some(ns) => format!(
@@ -345,6 +341,9 @@ pub struct EoaHealth {
     pub last_finality_poll_at: u64,
     #[serde(default)]
     pub finality_scan_offset: usize,
+    /// Scheduling hint only. Cleared before the next finality check begins.
+    #[serde(default)]
+    pub fast_finality_poll: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,6 +353,21 @@ pub struct BorrowedTransactionData {
     pub queued_at: u64,
     pub hash: String,
     pub borrowed_at: u64,
+}
+
+impl BorrowedTransactionData {
+    /// HVALS loses the authoritative ID. A foreign field must not restore a
+    /// different request or influence which reserved nonce can be reclaimed.
+    fn from_field(id: String, value: &str) -> Result<Self, TransactionStoreError> {
+        let row: Self = serde_json::from_str(value)?;
+        if row.transaction_id != id
+            || row.hash.parse::<alloy::primitives::B256>().ok().as_ref()
+                != Some(row.signed_transaction.hash())
+        {
+            return Err(TransactionStoreError::TransactionConflict { transaction_id: id });
+        }
+        Ok(row)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -376,7 +390,9 @@ impl From<BorrowedTransactionData> for SubmittedTransactionDehydrated {
             transaction_hash: data.signed_transaction.hash().to_string(),
             transaction_id: data.transaction_id,
             queued_at: data.queued_at,
-            submitted_at: EoaExecutorStore::now(),
+            // A rebuilt reservation may already be submitted. Reuse its
+            // stable start time so an acknowledgement cannot append a duplicate.
+            submitted_at: data.borrowed_at,
         }
     }
 }
@@ -388,7 +404,9 @@ impl From<&BorrowedTransactionData> for SubmittedTransactionDehydrated {
             transaction_hash: data.signed_transaction.hash().to_string(),
             transaction_id: data.transaction_id.clone(),
             queued_at: data.queued_at,
-            submitted_at: EoaExecutorStore::now(),
+            // A rebuilt reservation may already be submitted. Reuse its
+            // stable start time so an acknowledgement cannot append a duplicate.
+            submitted_at: data.borrowed_at,
         }
     }
 }
@@ -429,26 +447,6 @@ static SUBMITTED_PAGE_SCRIPT: std::sync::LazyLock<twmq::redis::Script> =
             "#,
         )
     });
-
-static ADD_TRANSACTION_SCRIPT: std::sync::LazyLock<twmq::redis::Script> = std::sync::LazyLock::new(
-    || {
-        twmq::redis::Script::new(
-            r#"
-            local existing = redis.call('HGET', KEYS[1], 'user_request')
-            if existing then
-                if existing == ARGV[2] then return 0 end
-                return -1
-            end
-            -- A partial/corrupt record also needs reconciliation, not overwrite.
-            if redis.call('EXISTS', KEYS[1]) == 1 then return -1 end
-            if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then return -2 end
-            redis.call('HSET', KEYS[1], 'user_request', ARGV[2], 'status', 'pending', 'created_at', ARGV[3])
-            redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
-            return 1
-        "#,
-        )
-    },
-);
 
 /// Type of nonce allocation for transaction processing
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -554,15 +552,11 @@ impl EoaExecutorStore {
         let borrowed_key = self.borrowed_transactions_hashmap_name();
         let mut conn = self.redis.clone();
 
-        let borrowed_values: Vec<String> = conn.hvals(&borrowed_key).await?;
-        let mut result = Vec::with_capacity(borrowed_values.len());
-
-        for transaction_json in borrowed_values {
-            let borrowed_data: BorrowedTransactionData = serde_json::from_str(&transaction_json)?;
-            result.push(borrowed_data);
-        }
-
-        Ok(result)
+        let fields: Vec<(String, String)> = conn.hgetall(&borrowed_key).await?;
+        fields
+            .into_iter()
+            .map(|(id, value)| BorrowedTransactionData::from_field(id, &value))
+            .collect()
     }
 
     /// Get all hashes below a certain nonce from submitted transactions
@@ -632,14 +626,24 @@ impl EoaExecutorStore {
         let submitted_key = self.submitted_transactions_zset_name();
         let mut conn = self.redis.clone();
 
-        let results: Vec<SubmittedTransactionStringWithNonce> = conn
-            .zrangebyscore_withscores(&submitted_key, nonce, nonce)
+        let limit = engine_core::recovery::MAX_REBUILD_ATTEMPTS;
+        let results: Vec<SubmittedTransactionStringWithNonce> = twmq::redis::cmd("ZRANGEBYSCORE")
+            .arg(&submitted_key)
+            .arg(nonce)
+            .arg(nonce)
+            .arg("WITHSCORES")
+            .arg("LIMIT")
+            .arg(0)
+            .arg(limit + 1)
+            .query_async(&mut conn)
             .await?;
-
-        let submitted_txs: Vec<SubmittedTransactionDehydrated> =
-            SubmittedTransactionDehydrated::from_redis_strings(&results);
-
-        Ok(submitted_txs)
+        let members = SubmittedTransactionDehydrated::from_redis_strings(&results);
+        if results.len() > limit || members.len() != results.len() {
+            return Err(TransactionStoreError::InternalError {
+                message: "Reconcile oversized or malformed submitted nonce group".into(),
+            });
+        }
+        Ok(members)
     }
 
     /// Check EOA health (balance, etc.)
@@ -741,13 +745,8 @@ impl EoaExecutorStore {
             .await
     }
 
-    /// Given a list of (transaction_id, queued_at) tuples, fetch each transaction's
-    /// `user_request` via a pipelined HGET, deserialize into `PendingTransaction`,
-    /// and ZREM any entries whose transaction data has gone missing.
-    ///
-    /// Shared by the various `peek_pending_transactions*` methods to centralize
-    /// hydration, deserialization error handling, and cleanup of orphaned zset
-    /// entries.
+    /// Keep every member if any request is missing or belongs to another
+    /// wallet. A concurrent repair cannot be undone by a stale reader.
     async fn hydrate_pending_transactions(
         &self,
         conn: &mut ConnectionManager,
@@ -764,37 +763,18 @@ impl EoaExecutorStore {
         }
         let user_requests: Vec<Option<String>> = pipe.query_async(conn).await?;
 
-        let mut pending_transactions: Vec<PendingTransaction> =
-            Vec::with_capacity(transaction_ids.len());
-        let mut deletion_pipe = twmq::redis::pipe();
-
-        for ((transaction_id, queued_at), user_request) in
-            transaction_ids.into_iter().zip(user_requests)
-        {
-            match user_request {
-                Some(user_request) => {
-                    let user_request_parsed = serde_json::from_str(&user_request)?;
-                    pending_transactions.push(PendingTransaction {
-                        transaction_id,
-                        queued_at,
-                        user_request: user_request_parsed,
-                    });
-                }
-                None => {
-                    tracing::warn!(
-                        "Transaction {} data was missing, deleting transaction from redis",
-                        transaction_id
-                    );
-                    deletion_pipe.zrem(self.keys.pending_transactions_zset_name(), transaction_id);
-                }
-            }
-        }
-
-        if !deletion_pipe.is_empty() {
-            deletion_pipe.query_async::<()>(conn).await?;
-        }
-
-        Ok(pending_transactions)
+        transaction_ids
+            .into_iter()
+            .zip(user_requests)
+            .map(|((transaction_id, queued_at), raw)| {
+                let user_request = self.required_request(&transaction_id, raw.as_deref())?;
+                Ok(PendingTransaction {
+                    transaction_id,
+                    queued_at,
+                    user_request,
+                })
+            })
+            .collect()
     }
 
     /// Peek at pending transactions with pagination support
@@ -867,7 +847,7 @@ impl EoaExecutorStore {
         let last_tx_count_key = self.last_transaction_count_key_name();
         let mut conn = self.redis.clone();
 
-        // Read both values atomically to avoid race conditions
+        // Scheduling hint only. The transfer to borrowed state rechecks the watched cursor.
         let (optimistic_nonce, last_tx_count, submitted, borrowed): (
             Option<u64>,
             Option<u64>,
@@ -890,12 +870,18 @@ impl EoaExecutorStore {
             None => return Err(self.nonce_sync_required_error()),
         };
 
-        let current_inflight = optimistic.saturating_sub(last_count);
-        let available_budget = max_inflight
-            .saturating_sub(current_inflight)
-            .min(MAX_UNFINALIZED_ATTEMPTS.saturating_sub(submitted.saturating_add(borrowed)));
-
-        Ok(available_budget)
+        super::nonce::budget(
+            optimistic,
+            last_count,
+            max_inflight,
+            submitted,
+            borrowed,
+            MAX_UNFINALIZED_ATTEMPTS,
+        )
+        .ok_or_else(|| TransactionStoreError::InternalError {
+            message: "Nonce cursor is below the consumed count or outside the exact storage range"
+                .into(),
+        })
     }
 
     /// Get current optimistic nonce (without incrementing)
@@ -942,14 +928,10 @@ impl EoaExecutorStore {
             return Ok(None);
         }
 
-        // Extract user_request from the hash data
-        let user_request_json = hash_data.get("user_request").ok_or_else(|| {
-            TransactionStoreError::TransactionNotFound {
-                transaction_id: transaction_id.to_string(),
-            }
-        })?;
-
-        let user_request: EoaTransactionRequest = serde_json::from_str(user_request_json)?;
+        let user_request = self.required_request(
+            transaction_id,
+            hash_data.get("user_request").map(String::as_str),
+        )?;
 
         // Extract receipt if present
         let receipt = hash_data
@@ -1007,7 +989,7 @@ impl EoaExecutorStore {
             return Ok(None);
         };
 
-        let user_request: EoaTransactionRequest = serde_json::from_str(&user_request_json)?;
+        let user_request = self.required_request(transaction_id, Some(&user_request_json))?;
         let created_at = created_at_str.parse::<u64>().map_err(|_| {
             TransactionStoreError::TransactionNotFound {
                 transaction_id: transaction_id.to_string(),
@@ -1027,39 +1009,6 @@ impl EoaExecutorStore {
             Some(count) => Ok(count),
             None => Err(self.nonce_sync_required_error()),
         }
-    }
-
-    /// Add a transaction to the pending queue and store its data
-    /// This is called when a new transaction request comes in for an EOA
-    pub async fn add_transaction(
-        &self,
-        transaction_request: EoaTransactionRequest,
-    ) -> Result<(), TransactionStoreError> {
-        let transaction_id = &transaction_request.transaction_id;
-        let user_request_json = serde_json::to_string(&transaction_request)?;
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-
-        // Admission is immutable for the lifetime of the retained request. A
-        // retry must never turn a borrowed/submitted/completed intent pending.
-        let outcome: i64 = ADD_TRANSACTION_SCRIPT
-            .key(self.transaction_data_key_name(transaction_id))
-            .key(self.pending_transactions_zset_name())
-            .arg(transaction_id)
-            .arg(user_request_json)
-            .arg(now)
-            .arg(MAX_PENDING_TRANSACTIONS)
-            .invoke_async(&mut self.redis.clone())
-            .await?;
-
-        if outcome == -2 {
-            return Err(TransactionStoreError::CapacityExceeded);
-        }
-        if outcome == -1 {
-            return Err(TransactionStoreError::TransactionConflict {
-                transaction_id: transaction_id.clone(),
-            });
-        }
-        Ok(())
     }
 
     /// Reject a full queue before writing a new durable admission. The atomic
@@ -1121,7 +1070,7 @@ impl EoaExecutorStore {
     ///
     /// Used as the canonical time representation for this store
     pub fn now() -> u64 {
-        chrono::Utc::now().timestamp_millis().max(0) as u64
+        crate::clock::current_timestamp_ms()
     }
 
     /// Get count of pending transactions

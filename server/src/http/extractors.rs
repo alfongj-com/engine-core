@@ -1,4 +1,3 @@
-use aide::OperationIo;
 use aws_arn::known;
 use axum::{
     Json,
@@ -42,7 +41,6 @@ fn extract_ecosystem_headers(parts: &Parts) -> (Option<String>, Option<String>) 
 }
 
 /// Extractor for RPC credentials from headers
-#[derive(OperationIo)]
 pub struct RpcCredentialsExtractor(pub RpcCredentials);
 
 impl<S> FromRequestParts<S> for RpcCredentialsExtractor
@@ -113,7 +111,6 @@ where
 }
 
 /// Extractor for optional RPC credentials from headers
-#[derive(OperationIo)]
 pub struct OptionalRpcCredentialsExtractor(pub Option<RpcCredentials>);
 
 impl<S> FromRequestParts<S> for OptionalRpcCredentialsExtractor
@@ -131,7 +128,6 @@ where
 }
 
 /// Extractor for signing credentials from headers
-#[derive(OperationIo)]
 pub struct SigningCredentialsExtractor(pub SigningCredential);
 
 impl FromRequestParts<EngineServerState> for SigningCredentialsExtractor {
@@ -181,8 +177,54 @@ impl FromRequestParts<EngineServerState> for SigningCredentialsExtractor {
     }
 }
 
+/// Pool routes accept only the operator token. Do not consult a default
+/// signing key or allow a client-supplied backend, signer or RPC credential.
+pub struct PoolAuth;
+
+impl<S: Send + Sync> FromRequestParts<S> for PoolAuth {
+    type Rejection = ApiEngineError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Self::verify(
+            parts,
+            &std::env::var("ENGINE_SIGNING_TOKEN").unwrap_or_default(),
+        )
+    }
+}
+
+impl PoolAuth {
+    fn verify(parts: &Parts, configured: &str) -> Result<Self, ApiEngineError> {
+        reject_ambiguous_signer_headers(parts)?;
+        let mut tokens = parts.headers.get_all("x-engine-signing-token").iter();
+        let token = tokens
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        verify_environment_token(configured, token)?;
+        if tokens.next().is_some()
+            || [
+                HEADER_THIRDWEB_SECRET_KEY,
+                HEADER_THIRDWEB_CLIENT_ID,
+                HEADER_THIRDWEB_SERVICE_KEY,
+                HEADER_ENGINE_ACCESS_TOKEN,
+                HEADER_ECOSYSTEM_ID,
+                HEADER_ECOSYSTEM_PARTNER_ID,
+            ]
+            .iter()
+            .any(|header| parts.headers.contains_key(*header))
+        {
+            return Err(EngineError::ValidationError {
+                message:
+                    "Pool requests require exactly one signing token and no provider credentials"
+                        .into(),
+            }
+            .into());
+        }
+        Ok(Self)
+    }
+}
+
 /// The Solana API intentionally does not reuse EVM key selection.
-#[derive(OperationIo)]
 pub struct SolanaSigningCredentialsExtractor(pub SigningCredential);
 
 impl<S: Send + Sync> FromRequestParts<S> for SolanaSigningCredentialsExtractor {
@@ -329,8 +371,6 @@ impl OptionalRpcCredentialsExtractor {
 }
 
 /// Custom JSON extractor that converts serde errors to ApiEngineError
-#[derive(OperationIo)]
-#[aide(input_with = "Json<T>", json_schema)]
 pub struct EngineJson<T>(pub T);
 
 impl<T, S> axum::extract::FromRequest<S> for EngineJson<T>
@@ -364,7 +404,6 @@ where
 }
 
 /// Extractor for diagnostic access authentication
-#[derive(OperationIo)]
 pub struct DiagnosticAuthExtractor;
 
 impl FromRequestParts<EngineServerState> for DiagnosticAuthExtractor {
@@ -381,7 +420,7 @@ impl FromRequestParts<EngineServerState> for DiagnosticAuthExtractor {
             Some(pass) if !pass.is_empty() => pass,
             _ => {
                 return Err(ApiEngineError(EngineError::ValidationError {
-                    message: "Diagnostic access is not configured. Set DIAGNOSTIC_ACCESS_PASSWORD environment variable.".to_string(),
+                    message: "Diagnostic access is not configured. Set APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD.".to_string(),
                 }));
             }
         };
@@ -485,6 +524,66 @@ fn verify_operator_token(
 
 #[cfg(test)]
 mod environment_auth_tests {
+    #[test]
+    fn pool_auth_requires_one_real_token_and_rejects_mixed_backends() {
+        // List the public header spellings independently of the extractor.
+        // Any subset can arrive with a valid, absent, invalid or repeated token.
+        let other = [
+            "x-engine-access-token",
+            "x-thirdweb-secret-key",
+            "x-thirdweb-client-id",
+            "x-thirdweb-service-key",
+            "x-ecosystem-id",
+            "x-ecosystem-partner-id",
+            "x-wallet-access-token",
+            "x-aws-kms-arn",
+            "x-aws-access-key-id",
+            "x-aws-secret-access-key",
+        ];
+        let valid = "0123456789abcdef0123456789abcdef";
+        let wrong = "0123456789abcdef0123456789abcdeg";
+        let short = &valid[..31];
+        let cases: &[(&str, &[&str], bool)] = &[
+            (valid, &[valid], true),
+            (valid, &[], false),
+            (valid, &[""], false),
+            (valid, &[wrong], false),
+            (wrong, &[valid], false),
+            ("", &[valid], false),
+            (short, &[short], false),
+            (valid, &[valid, valid], false),
+            (valid, &[valid, wrong], false),
+            (valid, &[wrong, valid], false),
+            (valid, &[valid, valid, valid], false),
+        ];
+        let mut accepted = 0;
+        for subset in 0..(1usize << other.len()) {
+            let mut request = axum::http::Request::builder().header("accept", "application/json");
+            for (bit, name) in other.iter().enumerate() {
+                if subset & (1 << bit) != 0 {
+                    request = request.header(*name, valid);
+                }
+            }
+            let (base, _) = request.body(()).unwrap().into_parts();
+            for (case, &(configured, provided, token_ok)) in cases.iter().enumerate() {
+                let mut parts = base.clone();
+                for value in provided {
+                    parts
+                        .headers
+                        .append("x-engine-signing-token", value.parse().unwrap());
+                }
+                let allowed = super::PoolAuth::verify(&parts, configured).is_ok();
+                assert_eq!(
+                    allowed,
+                    subset == 0 && token_ok,
+                    "headers={subset:#x}, case={case}"
+                );
+                accepted += usize::from(allowed);
+            }
+        }
+        assert_eq!(accepted, 1);
+    }
+
     use super::verify_environment_token;
     #[test]
     fn environment_signing_requires_a_configured_matching_token() {

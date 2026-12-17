@@ -7,7 +7,6 @@ edition = "2024"
 async-trait = "0.1"
 hex = { workspace = true }
 alloy = { workspace = true, features = ["serde"] }
-bincode = { workspace = true, features = ["serde"] }
 thirdweb-core = { version = "0.1.0", path = "../thirdweb-core" }
 hmac = { workspace = true }
 reqwest = { workspace = true }
@@ -22,9 +21,7 @@ engine-aa-types = { version = "0.1.0", path = "../aa-types" }
 engine-eip7702-core = { version = "0.1.0", path = "../eip7702-core" }
 engine-core = { version = "0.1.0", path = "../core" }
 engine-aa-core = { version = "0.1.0", path = "../aa-core" }
-rand = { workspace = true }
 uuid = { workspace = true }
-chrono = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 futures = { workspace = true }
 moka = { workspace = true }
@@ -32,15 +29,17 @@ prometheus = { workspace = true }
 lazy_static = { workspace = true }
 engine-solana-core = { version = "0.1.0", path = "../solana-core" }
 solana-hash = { workspace = true }
-solana-keypair = { workspace = true }
 solana-message = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-signature = { workspace = true }
-solana-signer = { workspace = true }
 solana-transaction = { workspace = true }
 solana-rpc-client = { workspace = true }
 solana-rpc-client-api = { workspace = true }
-solana-transaction-status = { workspace = true }
+solana-transaction-status-client-types = { workspace = true }
 solana-commitment-config = { workspace = true }
 spl-memo-interface = { workspace = true }
 base64 = { workspace = true }
+
+[dev-dependencies]
+solana-keypair = { workspace = true }
+solana-signer = { workspace = true }

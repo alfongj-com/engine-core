@@ -5,6 +5,7 @@ pub mod defs;
 pub mod error;
 pub mod execution_options;
 pub mod finality;
+pub mod pools;
 pub mod recovery;
 pub mod rpc_clients;
 pub mod signer;

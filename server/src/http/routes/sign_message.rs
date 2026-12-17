@@ -10,7 +10,6 @@ use engine_core::{
     credentials::SigningCredential,
     signer::{AccountSigner, SigningOptions},
 };
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::http::{
@@ -53,7 +52,7 @@ pub struct SignMessageRequest {
 }
 
 /// Data returned from successful signing
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignResultData {
     /// The resulting signature

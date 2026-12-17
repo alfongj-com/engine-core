@@ -6,20 +6,15 @@ use serde::{Deserialize, Serialize};
 use crate::{DurableExecution, Queue, error::TwmqError};
 
 /// Defines how job idempotency is handled
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub enum IdempotencyMode {
     /// Jobs stay in the deduplication set until pruned (existing behavior)
     /// This prevents duplicate jobs from being added even after completion
+    #[default]
     Permanent,
     /// Jobs are removed from the deduplication set immediately upon completion
     /// This only prevents duplicates of pending/delayed/active jobs
     Active,
-}
-
-impl Default for IdempotencyMode {
-    fn default() -> Self {
-        Self::Permanent
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -33,7 +28,7 @@ pub struct QueueOptions {
 
     /// If true, always poll for jobs even if there are no available permits
     /// This is important, because polling is how delayed and timed out jobs are handled
-    /// If you have a horiztonally scaled deployment, this can be set to the default of false
+    /// If you have a horizontally scaled deployment, this can be set to the default of false
     /// But if there's only one node, you can set this to true to avoid the local concurrency from blocking queue housekeeping
     pub always_poll: bool,
 
@@ -55,6 +50,44 @@ impl Default for QueueOptions {
     }
 }
 
+const LUA_MAX_INTEGER: u64 = (1_u64 << 53) - 1;
+
+impl QueueOptions {
+    /// A seconds value that fits exactly in a Redis Lua number. Even at this
+    /// limit, converting to an absolute millisecond expiry fits in Redis i64.
+    pub const MAX_LEASE_SECONDS: u64 = LUA_MAX_INTEGER;
+
+    pub(crate) fn check_lease(&self) -> redis::RedisResult<()> {
+        if !(1..=Self::MAX_LEASE_SECONDS).contains(&self.lease_duration.as_secs()) {
+            return Err(redis::RedisError::from((
+                redis::ErrorKind::InvalidClientConfig,
+                "lease_duration_seconds must be at least 1 and fit in a Redis expiry",
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check before starting a worker or accepting requests for its queue.
+    pub fn validate_worker(&self) -> Result<(), TwmqError> {
+        self.check_lease()?;
+        if self.local_concurrency == 0 || self.local_concurrency as u64 > LUA_MAX_INTEGER {
+            return Err(TwmqError::Runtime {
+                message: "Worker concurrency must be positive and fit exactly in Redis Lua".into(),
+            });
+        }
+        if self.polling_interval.is_zero()
+            || std::time::Instant::now()
+                .checked_add(self.polling_interval)
+                .is_none()
+        {
+            return Err(TwmqError::Runtime {
+                message: "polling_interval_ms must advance the worker clock".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
 // Typestate markers for tracking builder state
 pub struct NoRedis;
 pub struct HasRedis;
@@ -66,7 +99,7 @@ pub struct HasHandler;
 enum RedisSource {
     Url(String),
     Client(Client),
-    ConnectionManager(ConnectionManager, Client),
+    ConnectionManager(ConnectionManager),
 }
 
 // Builder with typestate pattern
@@ -124,15 +157,19 @@ impl<H: DurableExecution, N, Hn> QueueBuilder<H, NoRedis, N, Hn> {
         }
     }
 
-    /// Set an existing manager and its source client (same server, database and auth).
-    /// The client creates isolated connections for lease-protected transactions.
+    /// Use an existing multiplexed manager. The source client parameter is
+    /// retained for compatibility. A completion needs no private sockets.
     pub fn redis_connection_manager(
         self,
         manager: ConnectionManager,
-        source_client: Client,
+        _source_client: Client,
     ) -> QueueBuilder<H, HasRedis, N, Hn> {
+        self.redis_manager(manager)
+    }
+
+    pub fn redis_manager(self, manager: ConnectionManager) -> QueueBuilder<H, HasRedis, N, Hn> {
         QueueBuilder {
-            redis_source: Some(RedisSource::ConnectionManager(manager, source_client)),
+            redis_source: Some(RedisSource::ConnectionManager(manager)),
             name: self.name,
             options: self.options,
             handler: self.handler,
@@ -192,13 +229,10 @@ impl<H: DurableExecution> QueueBuilder<H, HasRedis, HasName, HasHandler> {
         let name = self.name.unwrap();
         let handler = self.handler.unwrap();
 
-        let (redis, client) = match redis_source {
-            RedisSource::Url(url) => {
-                let client = Client::open(url)?;
-                (client.get_connection_manager().await?, client)
-            }
-            RedisSource::Client(client) => (client.get_connection_manager().await?, client),
-            RedisSource::ConnectionManager(manager, client) => (manager, client),
+        let redis = match redis_source {
+            RedisSource::Url(url) => Client::open(url)?.get_connection_manager().await?,
+            RedisSource::Client(client) => client.get_connection_manager().await?,
+            RedisSource::ConnectionManager(manager) => manager,
         };
 
         let keys = crate::QueueKeys::new(&name);
@@ -206,8 +240,8 @@ impl<H: DurableExecution> QueueBuilder<H, HasRedis, HasName, HasHandler> {
             redis,
             #[cfg(test)]
             poll_count: std::sync::atomic::AtomicUsize::new(0),
-            transaction_connections: crate::transaction::TransactionConnections::new(client),
             keys,
+            generation: None,
             name,
             options: self.options.unwrap_or_default(),
             handler: Arc::new(handler),

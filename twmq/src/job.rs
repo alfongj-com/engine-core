@@ -198,6 +198,46 @@ pub struct Job<T: Clone> {
     pub finished_at: Option<u64>,
 }
 
+// Cancellation snapshots outlive the ID's next use. Expiries are diagnostic.
+pub(super) type PopReply<Row, Id> = (Vec<Row>, Vec<crate::cancellation::Row>, Vec<Id>);
+
+impl<T: Clone + DeserializeOwned> Job<T> {
+    /// Diagnostic lookup. Keep the historical defaults for absent metadata.
+    pub(super) async fn read(
+        conn: &redis::aio::ConnectionManager,
+        data_key: &str,
+        meta_key: &str,
+        id: &str,
+    ) -> Result<Option<Self>, TwmqError> {
+        type Fields = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let (json, (attempts, created, processed, finished)): (Option<String>, Fields) =
+            redis::pipe()
+                .hget(data_key, id)
+                .cmd("HMGET")
+                .arg(meta_key)
+                .arg("attempts")
+                .arg("created_at")
+                .arg("processed_at")
+                .arg("finished_at")
+                .query_async(&mut conn.clone())
+                .await?;
+        let Some(json) = json else { return Ok(None) };
+        Ok(Some(Self {
+            id: id.to_owned(),
+            data: serde_json::from_str(&json)?,
+            attempts: attempts.and_then(|s| s.parse().ok()).unwrap_or_default(),
+            created_at: created.and_then(|s| s.parse().ok()).unwrap_or_default(),
+            processed_at: processed.and_then(|s| s.parse().ok()),
+            finished_at: finished.and_then(|s| s.parse().ok()),
+        }))
+    }
+}
+
 impl<T: Clone> Job<T> {
     pub fn to_option_data(&self) -> Job<Option<T>> {
         Job {

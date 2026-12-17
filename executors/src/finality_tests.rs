@@ -92,13 +92,20 @@ impl ChainService for Service {
     }
 }
 struct State {
+    count: usize,
+    receipts: std::collections::BTreeMap<String, Value>,
+    hold_finalized_count: Option<Arc<tokio::sync::Notify>>,
     receipt: Option<Value>,
     userop: Option<Value>,
+    userop_lookups: Vec<Value>,
+    match_userop_hash: bool,
     head: u64,
+    heads: std::collections::VecDeque<u64>,
     block_hash: B256,
     block_overrides: std::collections::BTreeMap<u64, B256>,
     unsupported: bool,
     calls: Vec<String>,
+    scripted: Option<observations::Replies>,
 }
 struct Fixture {
     state: Arc<Mutex<State>>,
@@ -129,13 +136,20 @@ impl Fixture {
             policy: engine_core::finality::FinalityPolicy::Finalized,
         };
         let state = Arc::new(Mutex::new(State {
+            count: 1,
+            receipts: Default::default(),
+            hold_finalized_count: None,
             receipt: Some(receipt(true)),
             userop: None,
+            userop_lookups: vec![],
+            match_userop_hash: false,
             head: 9,
+            heads: Default::default(),
             block_hash: B256::repeat_byte(10),
             block_overrides: Default::default(),
             unsupported: false,
             calls: vec![],
+            scripted: None,
         }));
         let remote = state.clone();
         let task = tokio::spawn(async move {
@@ -166,25 +180,62 @@ impl Fixture {
                     bytes.extend_from_slice(&buffer[..n]);
                 }
                 let request: Value = serde_json::from_slice(&bytes[start..start + len]).unwrap();
+                if request["method"] == "eth_getTransactionCount"
+                    && request["params"][1] == "finalized"
+                {
+                    let block = remote.lock().unwrap().hold_finalized_count.clone();
+                    if let Some(block) = block {
+                        block.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                }
                 let mut response = {
                     let mut state = remote.lock().unwrap();
                     let method = request["method"].as_str().unwrap();
                     state.calls.push(method.to_owned());
                     match method {
+                        "eth_getTransactionReceipt" if !state.receipts.is_empty() => {
+                            let hash = request["params"][0].as_str().unwrap();
+                            json!({"result":state.receipts.get(hash)})
+                        }
                         "eth_getTransactionReceipt" => json!({"result":state.receipt}),
-                        "eth_getUserOperationReceipt" => json!({"result":state.userop}),
+                        "eth_getUserOperationReceipt" => {
+                            let hash = &request["params"][0];
+                            state.userop_lookups.push(hash.clone());
+                            let found = state
+                                .userop
+                                .as_ref()
+                                .filter(|op| !state.match_userop_hash || op["userOpHash"] == *hash);
+                            json!({"result":found})
+                        }
                         "tw_getTransactionHash" => {
                             json!({"result":{"status":"success","transactionHash":B256::repeat_byte(1)}})
                         }
-                        "eth_getTransactionCount" => json!({"result":"0x1"}),
+                        // A scheduling hint. Depth observations script a separate
+                        // latest block and all numbered reads as settlement evidence.
+                        "eth_blockNumber" if state.scripted.is_some() => json!({"result":"0xd"}),
+                        "eth_getTransactionCount" => {
+                            json!({"result":format!("{:#x}", state.count)})
+                        }
                         "eth_getBalance" => json!({"result":"0xde0b6b3a7640000"}),
                         "eth_getBlockByNumber" => {
                             let tag = request["params"][0].as_str().unwrap();
-                            if tag == "finalized" && state.unsupported {
+                            if let Some(replies) = &mut state.scripted {
+                                let (expected, header) =
+                                    replies.pop_front().expect("unexpected finality read");
+                                assert_eq!(tag, expected);
+                                let value = header.map(|(number, hash)| {
+                                    let mut block: Block = Block::default();
+                                    block.header.number = number;
+                                    block.header.hash = hash;
+                                    block
+                                });
+                                json!({"result": value})
+                            } else if tag == "finalized" && state.unsupported {
                                 json!({"error":{"code":-32602,"message":"finalized unsupported"}})
                             } else {
                                 let n = if tag == "finalized" || tag == "latest" {
-                                    state.head
+                                    state.heads.pop_front().unwrap_or(state.head)
                                 } else {
                                     u64::from_str_radix(tag.trim_start_matches("0x"), 16).unwrap()
                                 };
@@ -291,10 +342,13 @@ fn assert_nack<T, E>(result: Result<T, JobError<E>>) {
     );
 }
 
-#[tokio::test]
-#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
-async fn eoa_provisional_revert_or_orphan_retains_nonce_and_sending_capacity_until_finality() {
-    let f = Fixture::new().await;
+#[path = "finality_observations.rs"]
+mod observations;
+
+#[path = "receipt_poll_tests.rs"]
+mod receipt_poll;
+
+async fn submitted_eoa(f: &Fixture) -> (EoaExecutorWorker<TestChain>, EoaTransactionRequest) {
     let store = EoaExecutorStore::new(
         f.redis.clone(),
         Some(f.namespace.clone()),
@@ -315,6 +369,7 @@ async fn eoa_provisional_revert_or_orphan_retains_nonce_and_sending_capacity_unt
         },
         max_inflight: 50,
         broadcast_concurrency: 32,
+        preparation_concurrency: 32,
         max_recycled_nonces: 50,
         webhook_queue: f.webhooks.clone(),
         signer: Arc::new(EoaSigner::new(
@@ -365,6 +420,16 @@ async fn eoa_provisional_revert_or_orphan_retains_nonce_and_sending_capacity_unt
         .query_async(&mut f.redis.clone())
         .await
         .unwrap();
+    (worker, request)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn eoa_provisional_revert_or_orphan_retains_nonce_and_sending_capacity_until_finality() {
+    let f = Fixture::new().await;
+    let (worker, _) = submitted_eoa(&f).await;
+    let data_key = worker.store.transaction_data_key_name("intent");
+    let attempt_key = worker.store.transaction_attempts_list_name("intent");
     f.state.lock().unwrap().receipt = Some(receipt(false));
     for phase in 0..4 {
         if phase == 1 {
@@ -605,17 +670,84 @@ async fn erc4337_requires_identity_canonical_event_and_finality_for_both_outcome
     assert_nack(handler.process(&queued).await); // contradicts canonical EntryPoint event
     {
         let mut s = f.state.lock().unwrap();
-        s.userop = Some(operation);
+        s.userop = Some(operation.clone());
         s.receipt.as_mut().unwrap()["logs"] = json!([]);
     }
     assert_nack(handler.process(&queued).await); // missing event cannot claim even final inclusion
-    f.state.lock().unwrap().receipt = Some(outer);
+    // Conflicts within a candidate, across candidates, or between providers
+    // all leave the confirmation pending. None is evidence of a revert.
+    for (pointer, value) in [
+        ("/removed", json!(true)),
+        ("/blockHash", json!(B256::repeat_byte(99))),
+        ("/blockNumber", json!("0xb")),
+        ("/transactionHash", json!(B256::repeat_byte(99))),
+        ("/transactionIndex", json!("0x1")),
+        ("/topics/2", json!(B256::repeat_byte(5))),
+        ("/topics/3", json!(B256::repeat_byte(3))),
+        ("/data", json!("0x")),
+    ] {
+        let mut changed = log.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        for logs in [
+            json!([changed]),
+            json!([log, changed]),
+            json!([changed, log]),
+        ] {
+            let mut chain = outer.clone();
+            chain["logs"] = logs;
+            f.state.lock().unwrap().receipt = Some(chain);
+            assert_nack(handler.process(&queued).await);
+        }
+    }
+    f.state.lock().unwrap().receipt = Some(outer.clone());
+    for (pointer, value) in [
+        ("/receipt/status", json!("0x0")),
+        ("/receipt/transactionIndex", json!("0x2")),
+        ("/receipt/blockNumber", json!("0xc")),
+        ("/paymaster", json!(Address::repeat_byte(3))),
+        ("/actualGasCost", json!("0x65")),
+        ("/actualGasUsed", json!("0xb")),
+    ] {
+        let mut changed = operation.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        f.state.lock().unwrap().userop = Some(changed);
+        assert_nack(handler.process(&queued).await);
+    }
+    {
+        let mut s = f.state.lock().unwrap();
+        s.userop = Some(operation.clone());
+        s.receipt.as_mut().unwrap()["logs"] = json!([log, log]);
+    }
+    assert_nack(handler.process(&queued).await);
+    // An unrelated operation in the same transaction does not make the
+    // requested operation ambiguous.
+    let mut unrelated = log.clone();
+    unrelated["topics"][1] = json!(B256::repeat_byte(7));
+    f.state.lock().unwrap().receipt.as_mut().unwrap()["logs"] = json!([unrelated, log]);
     assert!(matches!(
         handler.process(&queued).await,
         Err(JobError::Fail(
             UserOpConfirmationError::TransactionFailed { .. }
         ))
     ));
+
+    // Positive success path with a nonzero paymaster.
+    let mut success_data =
+        hex::decode(log["data"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+    success_data[63] = 1;
+    let paymaster = Address::repeat_byte(3);
+    let mut success_log = log.clone();
+    success_log["data"] = json!(format!("0x{}", hex::encode(success_data)));
+    success_log["topics"][3] = json!(paymaster.into_word());
+    {
+        let mut s = f.state.lock().unwrap();
+        let receipt = s.userop.as_mut().unwrap();
+        receipt["success"] = json!(true);
+        receipt["paymaster"] = json!(paymaster);
+        receipt["receipt"]["logs"] = json!([success_log]);
+        s.receipt.as_mut().unwrap()["logs"] = json!([success_log]);
+    }
+    assert!(handler.process(&queued).await.is_ok());
     f.cleanup().await;
 }
 
@@ -821,6 +953,7 @@ async fn active_poll_detects_checkpoint_rollback_without_new_receipt() {
                 },
                 max_inflight: 50,
                 broadcast_concurrency: 32,
+                preparation_concurrency: 32,
                 max_recycled_nonces: 50,
                 webhook_queue: f.webhooks.clone(),
                 signer: Arc::new(EoaSigner::new(
@@ -1130,12 +1263,136 @@ async fn userop_confirmation_rejects_projection_substitution_before_rpc() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+fn page_block(number: u64, hash: u8) -> finality::ReceiptBlock {
+    let mut tx: TransactionReceipt =
+        serde_json::from_value(receipt(number.is_multiple_of(2))).unwrap();
+    tx.block_number = Some(number);
+    tx.block_hash = Some(B256::repeat_byte(hash));
+    finality::ReceiptBlock::from_receipt(tx.transaction_hash, &tx)
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn concurrent_blocks_share_one_head_and_isolate_unqualified_or_orphaned_receipts() {
+    use engine_core::finality::FinalityPolicy;
+    let mut f = Fixture::new().await;
+    let mut blocks: Vec<_> = (1..=10).map(|n| page_block(n, n as u8)).collect();
+    blocks.extend([page_block(13, 13), page_block(7, 99)]);
+    for depth in [0, 2] {
+        f.chain.policy = if depth == 0 {
+            FinalityPolicy::Finalized
+        } else {
+            FinalityPolicy::Depth {
+                confirmations: depth,
+            }
+        };
+        {
+            let mut state = f.state.lock().unwrap();
+            state.calls.clear();
+            state.heads = [12 + depth, 13 + depth].into();
+        }
+        let results = assess_page(&f.chain, None, &blocks).await.unwrap();
+        for (index, result) in results[..10].iter().enumerate() {
+            let Ok(FinalityAssessment::Finalized(proof)) = result else {
+                panic!("qualified block deferred: {result:?}");
+            };
+            assert_eq!(proof.block_number, index as u64 + 1);
+            assert_eq!(proof.checkpoint_number, 12);
+            assert_eq!(proof.checkpoint_hash, B256::repeat_byte(12));
+        }
+        assert!(matches!(
+            results[10],
+            Ok(FinalityAssessment::Pending { canonical: true })
+        ));
+        assert!(matches!(results[11], Ok(FinalityAssessment::Orphaned)));
+        let state = f.state.lock().unwrap();
+        assert_eq!(
+            state.heads.len(),
+            1,
+            "one shared head even beyond the RPC concurrency limit"
+        );
+        // 12 initial reads and 10 rechecks, plus head and boundary recheck.
+        // Depth also reads the boundary and rechecks the unqualified tip.
+        assert_eq!(state.calls.len(), if depth == 0 { 24 } else { 26 });
+    }
+    f.cleanup().await;
+}
+
+async fn racing_page(f: &Fixture, journal: &Arc<recovery::RecoveryJournal>, depth: u64) {
+    let previous = check_continuity(&f.chain).await.unwrap();
+    assert!(previous.is_none());
+    let winner = FinalityEvidence {
+        block_number: 10,
+        block_hash: B256::repeat_byte(10),
+        checkpoint_number: 12,
+        checkpoint_hash: B256::repeat_byte(12),
+        policy: f.chain.policy,
+    };
+    // A competing worker advances after this page observed the empty journal.
+    assert!(
+        journal
+            .commit_checkpoint(31337, None, winner.clone())
+            .await
+            .unwrap()
+    );
+    f.state.lock().unwrap().heads = [11 + depth, 12 + depth].into();
+    let blocks = [page_block(9, 9), page_block(10, 10)];
+    let results = assess_page(&f.chain, previous, &blocks).await.unwrap();
+    assert!(
+        results.iter().all(
+            |r| matches!(r, Ok(FinalityAssessment::Finalized(e)) if e.checkpoint_number == 12)
+        )
+    );
+    assert!(f.state.lock().unwrap().heads.is_empty());
+    assert_eq!(
+        journal.load_checkpoint(31337).await.unwrap(),
+        Some(winner.clone())
+    );
+
+    // On a second race the candidate disappears during the fresh canonical
+    // read. Returning the stale page, even with the newer boundary, is unsafe.
+    let mut trace = observations::Replies::new();
+    let mut add = |tag, n: u64| trace.push_back((tag, Some((n, B256::repeat_byte(n as u8)))));
+    add("0xa", 10);
+    add(if depth == 0 { "finalized" } else { "latest" }, 11 + depth);
+    if depth > 0 {
+        add("0xb", 11);
+    }
+    add("0xa", 10);
+    add("0xb", 11);
+    if depth > 0 {
+        add("0xd", 13);
+    }
+    add("0xc", 12);
+    trace.push_back(("0xa", Some((10, B256::repeat_byte(99)))));
+    f.state.lock().unwrap().scripted = Some(trace);
+    let results = assess_page(&f.chain, None, &blocks[1..]).await.unwrap();
+    assert!(matches!(results[0], Ok(FinalityAssessment::Orphaned)));
+    assert!(f.state.lock().unwrap().scripted.take().unwrap().is_empty());
+    assert_eq!(journal.load_checkpoint(31337).await.unwrap(), Some(winner));
+    f.state
+        .lock()
+        .unwrap()
+        .block_overrides
+        .insert(12, B256::repeat_byte(99));
+    assert!(check_continuity(&f.chain).await.is_err());
+}
+
 #[tokio::test]
 #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
 async fn depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_still_halt() {
     const CHILD: &str = "ENGINE_TEST_DEPTH_BOUNDARY_CHILD";
     let Ok(scenario) = std::env::var(CHILD) else {
-        for scenario in ["depth-success", "depth-revert", "finalized", "legacy-depth"] {
+        for scenario in [
+            "depth-success",
+            "depth-revert",
+            "finalized",
+            "legacy-depth",
+            "race-depth",
+            "race-finalized",
+        ] {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "finality::tests::depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_still_halt", "--ignored", "--nocapture"])
                 .env(CHILD, scenario)
@@ -1162,7 +1419,7 @@ async fn depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_
         .unwrap();
     let journal = RecoveryJournal::open(&path, &url, namespace).await.unwrap();
     recovery::install(journal.clone()).unwrap();
-    let depth = scenario != "finalized";
+    let depth = !matches!(scenario.as_str(), "finalized" | "race-finalized");
     f.chain.policy = if depth {
         FinalityPolicy::Depth { confirmations: 2 }
     } else {
@@ -1171,7 +1428,9 @@ async fn depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_
     f.state.lock().unwrap().head = 12;
     let candidate: TransactionReceipt =
         serde_json::from_value(receipt(scenario != "depth-revert")).unwrap();
-    if scenario == "legacy-depth" {
+    if scenario.starts_with("race-") {
+        racing_page(&f, &journal, if depth { 2 } else { 0 }).await;
+    } else if scenario == "legacy-depth" {
         // Existing deployment records used the unqualified latest tip. They
         // cannot silently be reinterpreted/downgraded to the new boundary.
         let old = FinalityEvidence {
@@ -1274,3 +1533,6 @@ async fn depth_continuity_anchors_qualified_history_and_finalized_tip_conflicts_
     f.cleanup().await;
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[path = "external_bundler/history_tests.rs"]
+mod userop_history;

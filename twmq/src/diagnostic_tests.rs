@@ -80,7 +80,7 @@ async fn pop(queue: &Arc<Queue<Handler>>) -> BorrowedJob<u64> {
     queue.pop_batch_jobs(1).await.unwrap().pop().unwrap()
 }
 fn nack(cycle: usize) -> JobResult<u64, DiagnosticError> {
-    let error = if cycle % 2 == 0 {
+    let error = if cycle.is_multiple_of(2) {
         DiagnosticError::WorkRemaining { cycle }
     } else {
         DiagnosticError::Remote {
@@ -271,7 +271,7 @@ async fn diagnostics_oversize_nack_fail_and_queue_error_preserve_transitions() {
                 .await
                 .unwrap();
             assert!(
-                conn.zscore::<_, _, Option<u64>>(queue.delayed_zset_name(), site)
+                conn.zscore::<_, _, Option<f64>>(queue.delayed_zset_name(), site)
                     .await
                     .unwrap()
                     .is_some()

@@ -2,8 +2,6 @@
 //! in the independent journal so deleting Redis cannot reset their budget.
 use super::*;
 
-pub const MAX_SOLANA_RECOVERY_BROADCASTS: u32 = 20;
-const RECOVERY_BROADCAST_INTERVAL_MS: u64 = 2_000;
 pub(super) const TABLE_SQL: &str = "
     CREATE TABLE solana_recovery(
         id TEXT PRIMARY KEY REFERENCES admissions(id),
@@ -21,13 +19,6 @@ pub struct RetainedSolanaAttempt {
     pub state: AdmissionState,
     pub recovery_broadcasts: u32,
     pub last_recovery_broadcast_at: u64,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum SolanaRecoveryBroadcast {
-    Granted { broadcasts: u32, at_ms: u64 },
-    Wait { retry_after_ms: u64 },
-    Exhausted,
 }
 
 pub(super) fn counts(conn: &Connection, schema: i64) -> Result<(u64, u64)> {
@@ -99,7 +90,8 @@ fn retained(conn: &Connection, id: &str, expected_payload: &Value) -> Result<Opt
     let Some(row) = rows.next()? else {
         if admission.replay_key.is_some()
             || mode.is_some()
-            || admission.state != AdmissionState::Admitted
+            || (admission.state != AdmissionState::Admitted
+                && preparation_failure::retained_failure(conn, &admission)?.is_none())
         {
             return Err(RecoveryError::Storage);
         }
@@ -173,6 +165,27 @@ fn retained(conn: &Connection, id: &str, expected_payload: &Value) -> Result<Opt
 }
 
 impl RecoveryJournal {
+    /// Read-only inspection of one retained wire for an operator-requested
+    /// receipt check. A missing Redis projection must not activate recovery
+    /// mode, authorize a broadcast or replenish any budget here.
+    pub async fn solana_attempt_for_observation(
+        self: &Arc<Self>,
+        id: &str,
+        expected_payload: &Value,
+    ) -> Result<Option<RetainedSolanaAttempt>> {
+        identity("solana", id)?;
+        let (id, payload) = (id.to_owned(), expected_payload.clone());
+        self.run_owned(move |journal| async move {
+            let _guard = journal.serial_guard("solana_observation").await;
+            journal.healthy_locked().await?;
+            let result = journal
+                .db(move |conn| Ok(retained(conn, &id, &payload)?.map(|r| r.public)))
+                .await;
+            journal.storage_result(result).await
+        })
+        .await
+    }
+
     /// Validate retained intent and activate permanent recovery mode before
     /// rebuilding Redis. The normal send path cannot bypass its durable budget.
     pub async fn prepare_solana_restore(
@@ -237,7 +250,11 @@ impl RecoveryJournal {
                     let stored = retained(&tx, &id, &payload)?.ok_or(
                         RecoveryError::RecoveryRequired("missing retained Solana attempt"),
                     )?;
-                    if !stored.recovery_mode || stored.public.state != AdmissionState::Admitted {
+                    // retained() verified the single exact bound attempt.
+                    if !stored.recovery_mode
+                        || stored.public.state.phase(true).decide(Action::RecoverySend)
+                            != Decision::Reuse
+                    {
                         return Err(RecoveryError::RecoveryRequired(
                             "Solana recovery broadcast is not allowed",
                         ));
@@ -276,19 +293,15 @@ fn claim(
     stored: &RetainedSolanaAttempt,
     now: u64,
 ) -> Result<SolanaRecoveryBroadcast> {
-    if stored.recovery_broadcasts >= MAX_SOLANA_RECOVERY_BROADCASTS {
-        return Ok(SolanaRecoveryBroadcast::Exhausted);
-    }
-    let elapsed = now.saturating_sub(stored.last_recovery_broadcast_at);
-    if stored.last_recovery_broadcast_at != 0 && elapsed < RECOVERY_BROADCAST_INTERVAL_MS {
-        return Ok(SolanaRecoveryBroadcast::Wait {
-            retry_after_ms: RECOVERY_BROADCAST_INTERVAL_MS - elapsed,
-        });
-    }
-    if now == 0 || now > i64::MAX as u64 {
-        return Err(RecoveryError::Storage);
-    }
-    let broadcasts = stored.recovery_broadcasts + 1;
+    let permission = policy::recovery_credit(
+        stored.recovery_broadcasts,
+        stored.last_recovery_broadcast_at,
+        now,
+    )
+    .ok_or(RecoveryError::Storage)?;
+    let SolanaRecoveryBroadcast::Granted { broadcasts, .. } = permission else {
+        return Ok(permission);
+    };
     let now_sql: i64 = now.try_into().map_err(|_| RecoveryError::Storage)?;
     let previous_sql: i64 = stored
         .last_recovery_broadcast_at
@@ -301,10 +314,7 @@ fn claim(
     if changed != 1 {
         return Err(RecoveryError::Storage);
     }
-    Ok(SolanaRecoveryBroadcast::Granted {
-        broadcasts,
-        at_ms: now,
-    })
+    Ok(permission)
 }
 
 #[cfg(test)]

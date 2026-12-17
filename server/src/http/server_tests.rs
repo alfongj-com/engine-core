@@ -340,3 +340,141 @@ async fn mutation_gate_distinguishes_retryable_states_from_permanent_halts() {
         assert_eq!(body["retryable"].as_bool().unwrap_or(false), retryable);
     }
 }
+
+#[tokio::test]
+async fn only_registered_pooled_submissions_share_the_reservation_fence_and_keep_pressure_limits() {
+    let handler = || {
+        any(|request: Request| async move {
+            assert!(is_mutation(&request));
+            if fenced_at_reservation(&request) {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            }
+        })
+    };
+    let routes = Router::new().nest(
+        "/v1",
+        Router::new()
+            .route("/pools/{pool}/evm", handler())
+            .route("/pools/{pool}/solana", handler())
+            .route("/pools/{pool}/evm/sign", handler())
+            .route("/sign/message", handler()),
+    );
+    for (method, path, expected) in [
+        (Method::POST, "/v1/pools/send/evm", StatusCode::ACCEPTED),
+        (
+            Method::POST,
+            "/v1/pools/send/solana?x=1",
+            StatusCode::ACCEPTED,
+        ),
+        (Method::PUT, "/v1/pools/send/evm", StatusCode::OK),
+        (Method::POST, "/v1/pools/send/evm/sign", StatusCode::OK),
+        (Method::POST, "/v1/sign/message", StatusCode::OK),
+    ] {
+        let req = || {
+            Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            routes.clone().oneshot(req()).await.unwrap().status(),
+            expected
+        );
+        let gate = Arc::new(AtomicUsize::new(0));
+        let disabled = protect(routes.clone(), Arc::new(Semaphore::new(0)), gate.clone());
+        assert_eq!(
+            disabled.oneshot(req()).await.unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(gate.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn serving_task_is_joined_once_on_signal_or_unexpected_exit() {
+    for abort in [false, true] {
+        let mut server = EngineServer {
+            app: Router::new(),
+            handle: None,
+            shutdown_tx: None,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        server.start(listener).unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        assert_eq!(
+            server.start(other).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), server.wait_for_exit())
+                .await
+                .is_err()
+        );
+        if abort {
+            server.handle.as_ref().unwrap().abort();
+            assert!(
+                tokio::time::timeout(Duration::from_secs(2), server.wait_for_exit())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        tokio::time::timeout(Duration::from_secs(2), server.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(server.handle.is_none());
+        assert!(server.shutdown_tx.is_none());
+    }
+}
+
+#[tokio::test]
+async fn only_the_registered_status_page_post_uses_the_page_limit() {
+    let handler = || any(|| async { StatusCode::OK });
+    let routes = Router::new().nest(
+        "/v1",
+        Router::new()
+            .route("/pools/{pool}/statuses", handler())
+            .route("/pools/{pool}/statuses/send", handler())
+            .route("/pools/{pool}/evm", handler())
+            .route("/pools/{pool}/solana", handler())
+            .route(
+                "/pools/{pool}/transactions/{id}/reconcile-solana",
+                handler(),
+            ),
+    );
+    let gate = Arc::new(AtomicUsize::new(0));
+    let busy = protect(routes, Arc::new(Semaphore::new(0)), gate.clone());
+    for (method, path, allowed) in [
+        (Method::POST, "/v1/pools/pay/statuses?q=1", true),
+        (Method::PUT, "/v1/pools/pay/statuses", false),
+        (Method::POST, "/v1/pools/pay/statuses/send", false),
+        (Method::POST, "/v1/pools/statuses/evm", false),
+        (Method::POST, "/v1/pools/pay/solana", false),
+        (
+            Method::POST,
+            "/v1/pools/pay/transactions/statuses/reconcile-solana",
+            false,
+        ),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        let expected = if allowed {
+            StatusCode::OK
+        } else {
+            StatusCode::TOO_MANY_REQUESTS
+        };
+        assert_eq!(
+            busy.clone().oneshot(req).await.unwrap().status(),
+            expected,
+            "{path}"
+        );
+    }
+    assert_eq!(gate.load(Ordering::SeqCst), 1);
+}

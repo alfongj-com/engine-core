@@ -43,7 +43,7 @@ async fn assert_unfailed(fixture: &Fixture, id: &str) {
 
 async fn run_workflow(fixture: &Fixture) -> crate::eoa::worker::EoaExecutorWorkerResult {
     match fixture.worker.execute_main_workflow().await {
-        Ok(result) => result,
+        Ok((result, _)) => result,
         Err(twmq::job::JobError::Nack { error, .. }) => {
             panic!("Worker workflow unexpectedly nacked: {error}");
         }
@@ -166,7 +166,7 @@ async fn mixed_refusals_publish_only_eligible_failures_and_keep_global_halts_fat
     }
     assert_eq!(
         failure_notifications(&fixture).await,
-        [eligible.transaction_id.clone()]
+        std::slice::from_ref(&eligible.transaction_id)
     );
     assert!(
         fixture
@@ -239,23 +239,16 @@ async fn mixed_refusals_publish_only_eligible_failures_and_keep_global_halts_fat
     assert!(
         fixture
             .worker
-            .clean_prepration_results(vec![(&unknown, Err(failure()))], true)
+            .clean_preparation_results(vec![(&unknown, Err(failure()))], true)
             .await
             .is_err(),
         "preparation cleanup must propagate global authority errors"
     );
     assert_eq!(
         failure_notifications(&fixture).await,
-        [eligible.transaction_id.clone()]
+        std::slice::from_ref(&eligible.transaction_id)
     );
     fixture.cleanup().await;
-}
-
-fn receipt(hash: &str) -> Value {
-    json!({"transactionHash":hash,"transactionIndex":"0x0","blockNumber":"0xa",
-        "blockHash":alloy::primitives::B256::repeat_byte(9),"from":Address::ZERO,"to":Address::ZERO,
-        "cumulativeGasUsed":"0x5208","gasUsed":"0x5208","effectiveGasPrice":"0x1",
-        "contractAddress":null,"logs":[],"logsBloom":format!("0x{}","00".repeat(256)),"status":"0x1","type":"0x0"})
 }
 
 #[tokio::test]
@@ -328,6 +321,7 @@ async fn stale_refused_attempt_does_not_starve_unsigned_cull_rebroadcast_or_conf
                 nonce_resets: vec![],
                 last_finality_poll_at: 0,
                 finality_scan_offset: 0,
+                fast_finality_poll: false,
             })
             .await
             .unwrap();
@@ -359,21 +353,22 @@ async fn stale_refused_attempt_does_not_starve_unsigned_cull_rebroadcast_or_conf
         );
         assert_eq!(result.submitted_transactions, 1);
         assert_eq!(result.borrowed_transactions, 0);
-        let seen = fixture.state.lock().unwrap();
-        assert_eq!(
-            seen.wires,
-            [(
-                1,
-                format!(
-                    "0x{}",
-                    hex::encode(
-                        TxEnvelope::from(fixture.prepared[1].signed_transaction.clone())
-                            .encoded_2718()
+        {
+            let seen = fixture.state.lock().unwrap();
+            assert_eq!(
+                seen.wires,
+                [(
+                    1,
+                    format!(
+                        "0x{}",
+                        hex::encode(
+                            TxEnvelope::from(fixture.prepared[1].signed_transaction.clone())
+                                .encoded_2718()
+                        )
                     )
-                )
-            )]
-        );
-        drop(seen);
+                )]
+            );
+        }
         assert_unfailed(&fixture, "intent-01").await;
         assert_eq!(failure_notifications(&fixture).await, ["intent-02"]);
         let status: String = conn
@@ -460,7 +455,7 @@ async fn exact_terminal_pending_cleanup_preserves_outcome_and_allows_next_send()
         fixture.worker.store.update_health_data(&EoaHealth {
             balance:U256::from(1_000_000), balance_threshold:U256::ZERO,
             balance_fetched_at:now, last_confirmation_at:now, last_nonce_movement_at:now,
-            nonce_resets:vec![], last_finality_poll_at:0, finality_scan_offset:0,
+            nonce_resets:vec![], last_finality_poll_at:0, finality_scan_offset: 0, fast_finality_poll: false,
         }).await.unwrap();
         fixture.state.lock().unwrap().latest_nonce = 1;
         fixture.release_all();

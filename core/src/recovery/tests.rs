@@ -56,10 +56,10 @@ pub(super) async fn admit(
     .await
     .unwrap()
 }
-fn key(nonce: u64) -> String {
+pub(super) fn key(nonce: u64) -> String {
     format!("evm:31337:0x1111111111111111111111111111111111111111:{nonce}")
 }
-fn terminal(outcome: &str, checkpoint: u64) -> Value {
+pub(super) fn terminal(outcome: &str, checkpoint: u64) -> Value {
     json!({"chainId":31337,"transactionHash":alloy::primitives::B256::repeat_byte(1),"outcome":outcome,"finality":{"blockNumber":10,"blockHash":"0xdef","checkpointNumber":checkpoint,"checkpointHash":format!("hash-{checkpoint}"),"policy":{"mode":"finalized"}}})
 }
 
@@ -461,6 +461,7 @@ async fn checkpoint_cas_prevents_stale_validation_and_conflicting_chain_progress
     let f = Fixture::fresh();
     f.initialize().await;
     let j = f.open().await;
+    admit(&j, "eoa", "a", request("a")).await;
     admit(&j, "eoa", "terminal-race", request("terminal-race")).await;
     j.before_broadcast(
         "eoa",
@@ -505,7 +506,6 @@ async fn checkpoint_cas_prevents_stale_validation_and_conflicting_chain_progress
         j.admission_state("eoa", "terminal-race").await.unwrap(),
         Some(AdmissionState::Admitted)
     );
-    admit(&j, "eoa", "a", request("a")).await;
     assert!(
         j.before_broadcast("eoa", "a", &key(0), json!({"wire":"forbidden"}))
             .await
@@ -515,6 +515,87 @@ async fn checkpoint_cas_prevents_stale_validation_and_conflicting_chain_progress
     let j = f.open().await;
     assert!(j.check_chain_healthy(31337).await.is_err());
     drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn malformed_or_stale_checkpoint_cannot_displace_a_durable_winner() {
+    use crate::finality::{FinalityEvidence, FinalityPolicy};
+    use alloy::primitives::B256;
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let first = FinalityEvidence {
+        block_number: 8,
+        block_hash: B256::repeat_byte(8),
+        checkpoint_number: 10,
+        checkpoint_hash: B256::repeat_byte(10),
+        policy: FinalityPolicy::Finalized,
+    };
+    for bad in [
+        FinalityEvidence {
+            block_number: 11,
+            ..first.clone()
+        },
+        FinalityEvidence {
+            block_number: 10,
+            ..first.clone()
+        },
+        FinalityEvidence {
+            policy: FinalityPolicy::Depth { confirmations: 0 },
+            ..first.clone()
+        },
+    ] {
+        assert!(matches!(
+            j.commit_checkpoint(1, None, bad).await,
+            Err(RecoveryError::Invalid(_))
+        ));
+        assert_eq!(j.load_checkpoint(1).await.unwrap(), None);
+    }
+    assert!(j.commit_checkpoint(1, None, first.clone()).await.unwrap());
+    let race = |height: u8| {
+        let journal = j.clone();
+        let expected = first.clone();
+        tokio::spawn(async move {
+            let proposed = FinalityEvidence {
+                checkpoint_number: height.into(),
+                checkpoint_hash: B256::repeat_byte(height),
+                ..expected.clone()
+            };
+            let won = journal
+                .commit_checkpoint(1, Some(expected), proposed.clone())
+                .await
+                .unwrap();
+            (won, proposed)
+        })
+    };
+    let (a, b) = tokio::join!(race(11), race(12));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_ne!(a.0, b.0);
+    let won = if a.0 { a.1 } else { b.1 };
+    let foreign = FinalityEvidence {
+        policy: FinalityPolicy::Depth { confirmations: 1 },
+        ..won.clone()
+    };
+    // Obsolete observation, even with a bad policy, must not halt the winner.
+    assert!(
+        !j.commit_checkpoint(1, Some(first.clone()), foreign.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !j.commit_checkpoint(1, Some(won.clone()), first)
+            .await
+            .unwrap()
+    );
+    assert_eq!(j.load_checkpoint(1).await.unwrap(), Some(won.clone()));
+    assert!(j.commit_checkpoint(1, Some(won), foreign).await.is_err());
+    drop(j);
+    let reopened = f.open().await;
+    assert!(reopened.check_chain_healthy(1).await.is_err());
+    reopened.check_chain_healthy(2).await.unwrap();
+    drop(reopened);
     f.cleanup(&[]).await;
 }
 
@@ -703,6 +784,94 @@ async fn sigkill_before_send_and_after_response_loss_preserves_exact_attempt_and
         drop(journal);
         f.cleanup(&[&new]).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn replacement_must_fit_offline_repair_byte_limit() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    admit(&j, "eoa", "bytes", request("bytes")).await;
+    // Use multibyte text to catch SQLite character counts in place of bytes.
+    let data = "é".repeat(510_000);
+    for n in 0..32 {
+        j.before_broadcast("eoa", "bytes", &key(0), json!({"n":n, "wire":data}))
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        j.before_broadcast("eoa", "bytes", &key(0), json!({"n":32, "wire":data}))
+            .await,
+        Err(RecoveryError::Conflict)
+    ));
+    assert_eq!(j.rebuild_page(None).await.unwrap()[0].attempts.len(), 32);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn bounded_eoa_history_retains_every_wire_and_one_noop_across_restart() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    admit(&j, "eoa", "bounded", request("bounded")).await;
+    for index in 0..MAX_REBUILD_ATTEMPTS {
+        j.before_broadcast("eoa", "bounded", &key(0), json!({"wire":index}))
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        j.before_broadcast("eoa", "bounded", &key(0), json!({"wire":"overflow"}))
+            .await,
+        Err(RecoveryError::Conflict)
+    ));
+    j.before_broadcast("eoa", "bounded", &key(0), json!({"wire":0}))
+        .await
+        .unwrap();
+    let noop = "__engine_noop:31337:0x1111111111111111111111111111111111111111:1";
+    admit(
+        &j,
+        "eoa_noop",
+        noop,
+        json!({"chainId":31337,"sender":"0x1111111111111111111111111111111111111111","nonce":1}),
+    )
+    .await;
+    assert!(
+        j.latest_noop_attempt(noop, &key(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    j.before_broadcast("eoa_noop", noop, &key(1), json!({"wire":"original"}))
+        .await
+        .unwrap();
+    drop(j);
+    let j = f.open().await;
+    assert_eq!(
+        j.latest_eoa_attempt("bounded", &key(0)).await.unwrap(),
+        Some(json!({"wire":MAX_REBUILD_ATTEMPTS-1}))
+    );
+    assert_eq!(
+        j.latest_noop_attempt(noop, &key(1)).await.unwrap(),
+        Some(json!({"wire":"original"}))
+    );
+    assert!(j.latest_noop_attempt(noop, &key(0)).await.is_err());
+    assert!(matches!(
+        j.before_broadcast("eoa_noop", noop, &key(1), json!({"wire":"fresh"}))
+            .await,
+        Err(RecoveryError::Conflict)
+    ));
+    j.before_broadcast("eoa_noop", noop, &key(1), json!({"wire":"original"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        RecoveryJournal::status(&f.path).unwrap().attempts as usize,
+        MAX_REBUILD_ATTEMPTS + 1
+    );
+    drop(j);
+    f.cleanup(&[]).await;
 }
 
 #[tokio::test]
@@ -1062,17 +1231,12 @@ async fn solana_terminal_signature_and_chain_are_bound_to_recorded_attempt() {
     f.cleanup(&[]).await;
 }
 
-#[tokio::test]
-#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
-async fn userop_terminal_hash_is_derived_from_signed_attempt_and_custom_entrypoint() {
+pub(super) fn userop_fixture(id: &str) -> (Value, String, Value, Value) {
     use alloy::{
-        primitives::{Address, B256, Bytes, U256},
+        primitives::{Address, Bytes, U256},
         rpc::types::UserOperation,
     };
     use engine_aa_types::VersionedUserOp;
-    let f = Fixture::fresh();
-    f.initialize().await;
-    let j = f.open().await;
     let sender = Address::repeat_byte(1);
     let entrypoint = Address::repeat_byte(2);
     let nonce = U256::from(7);
@@ -1092,20 +1256,29 @@ async fn userop_terminal_hash_is_derived_from_signed_attempt_and_custom_entrypoi
     let hash = operation
         .hash_with_custom_entrypoint(31337, entrypoint)
         .unwrap();
-    admit(
-        &j,
-        "erc4337",
-        "aa",
-        json!({"transactionId":"aa","pregeneratedNonce":nonce}),
-    )
-    .await;
+    let payload = json!({"transactionId":id,"chainId":31337,"pregeneratedNonce":nonce});
     let replay = format!("erc4337:31337:{entrypoint:#x}:{sender:#x}:{nonce}");
-    j.before_broadcast("erc4337", "aa", &replay, json!({"chainId":31337,"entrypoint":entrypoint,"sender":sender,"nonce":nonce,"userOperation":operation})).await.unwrap();
+    let attempt = json!({"chainId":31337,"entrypoint":entrypoint,"sender":sender,"nonce":nonce,"userOperation":operation});
     let mut proof = terminal("success", 20);
     proof["entrypoint"] = json!(entrypoint);
     proof["sender"] = json!(sender);
     proof["nonce"] = json!(nonce);
     proof["userOperationHash"] = json!(hash);
+    (payload, replay, attempt, proof)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn userop_terminal_hash_is_derived_from_signed_attempt_and_custom_entrypoint() {
+    use alloy::primitives::{Address, B256, U256};
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let (payload, replay, attempt, proof) = userop_fixture("aa");
+    admit(&j, "erc4337", "aa", payload).await;
+    j.before_broadcast("erc4337", "aa", &replay, attempt)
+        .await
+        .unwrap();
     for (field, value) in [
         ("userOperationHash", json!(B256::repeat_byte(99))),
         ("sender", json!(Address::repeat_byte(99))),
@@ -1132,7 +1305,7 @@ async fn userop_terminal_hash_is_derived_from_signed_attempt_and_custom_entrypoi
         &j,
         "eip7702",
         "uid",
-        json!({"transactionId":"uid","nonce":"7"}),
+        json!({"transactionId":"uid","chainId":31337,"nonce":"7"}),
     )
     .await;
     j.before_broadcast(

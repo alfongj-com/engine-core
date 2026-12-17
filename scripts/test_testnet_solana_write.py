@@ -7,6 +7,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from urllib.error import HTTPError
 from pathlib import Path
 from unittest.mock import patch
 import testnet_solana_write as solana_harness
@@ -169,8 +170,11 @@ class GuardTests(unittest.TestCase):
             for path, headers in [("/", {"Origin": "https://hostile.example"}),
                                   ("/", {"Host": "hostile.example"}),
                                   ("/bad", {}), ("/", {"Sec-Fetch-Site": "same-origin"})]:
-                with self.subTest(path=path, headers=headers), self.assertRaises(Exception):
-                    request(f"http://127.0.0.1:{self.run.proxy_port}{path}", body, headers)
+                with self.subTest(path=path, headers=headers):
+                    with self.assertRaises(HTTPError) as error:
+                        request(f"http://127.0.0.1:{self.run.proxy_port}{path}", body, headers)
+                    with error.exception:
+                        self.assertEqual(error.exception.code, 403)
             calls.assert_not_called()
 
     def test_engine_genesis_check_is_budgeted_before_forwarding(self):

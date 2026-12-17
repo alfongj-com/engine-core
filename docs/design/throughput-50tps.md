@@ -6,9 +6,11 @@ revision. **Target:** 50 admitted, broadcast and eventually finalized
 transactions/second **per chain**, measured separately. A submission acknowledgment
 is not terminal throughput.
 
-PR #2 changes journal durability and Solana polling. Its [October 12 measurements](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/pr2-2026-10-12/README.md)
-are the current comparison; September capacity figures do not transfer to schema 2.
-This document does not establish that the target has been reached.
+The [October 12 measurements](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/pr2-2026-10-12/README.md)
+followed changes to journal durability and Solana polling. See the
+[current benchmarks](../performance.md) and [EVM receipt schedule](../operations.md#evm-receipt-checks)
+before sizing a deployment. The fixed five-second budget and cost estimates
+below describe the earlier implementation.
 
 ## Decision
 
@@ -46,7 +48,8 @@ consensus or batch publication delays. Ethereum gas examples use the standard
 | Every page fetched all retained records; every cleanup hydrated the whole eligible range. | Redis returns bounded rank pages; cleanup reads only finalized nonce groups and at most 4096 group records. Pathological replacement fanout exceeding that budget fails closed with evidence retained. |
 | Old retained receipts could rewind optimistic nonce below consumed chain count. | Cleanup always includes the consumed-count floor; real Redis regression reproduces 313 consumed / 250 retained. [Finite model](../../formal/nonce-allocator.md) |
 | A larger inflight window could keep the send cycle busy with one huge batch. | Each new allocation cycle consumes at most 256 nonce reservations; ordered preparation/send concurrency is 32. Ten preparation refill passes may process up to 2,560 rejected pending jobs. Borrowed recovery still visits all retained borrowed attempts (up to the configured 4,096 window), and recycled recovery reads its retained set. No universal 256-work or elapsed-time bound follows. The earlier 50 TPS evidence used 128; the later capacity campaign tests 256, with no isolated improvement demonstrated by that change. |
-| Even a useful bounded send cycle with unsigned backlog waited behind a 200ms delay rounded to one second by TWMQ. | Successful nondelegated cycles with acknowledged send or recovery progress and remaining unsigned work now rejoin the queue tail immediately. Delegated accounts retain 2s; unknown delegation, no-progress, unknown-only and finality-only cycles retain the rounded 1s delay. Errors retain their existing handling. The [matched six-minute run](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/review-2026-09-26/README.md) raises last-minute attempted TPS from 45.085 to 50.075; public-chain capacity is still unqualified. |
+| Even useful send cycles with unsigned backlog waited for the next integer second. | The [continuation policy](../../formal/eoa.md#progress-driven-scheduling-follow-up) yields at the queue tail. A nondelegated wallet with a full window, unsigned and submitted work and no pending recovery polls after 300 ms. Other nondelegated cycles with send or recovery progress and unsigned work can continue immediately. The [older six-minute test](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/review-2026-09-26/README.md) predates the shorter full-window poll. |
+| Appending an unrelated pending ID could abort a prepared batch under contention. | A single [Redis claim](../../formal/eoa.md#eoaclaim) checks the owner, selected IDs and nonce source at commit. |
 | Repeated identical journal attempts/checkpoints incurred avoidable durable work. | Exact attempt and same policy/checkpoint-head no-ops remain behind health/owner/CAS checks. Terminal receipt anchors still belong to each intent. Disk durability and serialization remain required. |
 
 Block evidence is shared only within one worker cycle and exact block number/hash;
@@ -102,8 +105,8 @@ monitor disk, Redis memory, oldest unresolved age, rejection rate and checkpoint
 lag. Confirmation work still shares the EOA worker cycle: RPC RTT can delay its
 next send batch even with bounded concurrency. Unknown borrowed attempts may
 retry indefinitely with one receipt read and one broadcast per unresolved attempt.
-Unknown-only cycles keep the rounded one-second delay; mixed cycles making useful
-send/recovery progress with unsigned backlog can immediately rejoin the queue.
+Unknown-only cycles keep the one-second deadline. Mixed cycles making useful
+send or recovery progress with unsigned backlog can immediately rejoin the queue.
 Shared provider throttling and lifetime EOA retry budgets are not implemented.
 
 ## Qualification and next work

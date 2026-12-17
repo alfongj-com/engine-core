@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000" role="img" aria-labelledby="title desc">
+  <title id="title">Local throughput by signer count, in settled transfers per second</title>
+  <desc id="desc">This chart covers the 177 scheduled trials. One shard is one funded signing address. The upper bar is a batch median. The lower bar measures the last minute of a passing five-minute test. A dash means that none of the repeated offers passed at that setting.</desc>
+  <rect width="1000" height="1000" rx="16" fill="#f1f6f7"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif">
+    <text x="30" y="47" font-size="31" fill="#112f3d" font-weight="700">Settled transactions per second</text>
+    <text x="968" y="45" font-size="15" fill="#445e6c" font-weight="600" text-anchor="end">LOCAL VALIDATORS   /   APPLE M4</text>
+    <text x="30" y="78" font-size="18" fill="#445e6c">One shard is one funded address. All four charts use the same 0–600 TPS scale.</text>
+    <rect x="31" y="102" width="17" height="12" rx="2" fill="#215da4"/>
+    <text x="58" y="114" font-size="17" fill="#215da4" font-weight="600">Batch · 12,800 transfers, median of three runs</text>
+    <rect x="510" y="102" width="17" height="12" rx="2" fill="#00715e"/>
+    <text x="537" y="114" font-size="17" fill="#00715e" font-weight="600">5 min · last minute at highest passing offer</text>
+  <g id="fixed" transform="translate(26 140)">
+    <rect width="466" height="302" rx="12" fill="#fff" stroke="#c9dadd"/>
+    <text x="20" y="36" font-size="22" fill="#112f3d" font-weight="700">EVM · Default</text>
+    <text x="20" y="62" font-size="16" fill="#445e6c">50 pending transactions per sender</text>
+    <text x="20" y="99" font-size="15" fill="#445e6c" font-weight="600">Shards</text>
+    <text x="88" y="99" font-size="14" fill="#445e6c" text-anchor="middle">0</text>
+    <text x="196" y="99" font-size="14" fill="#445e6c" text-anchor="middle">300</text>
+    <text x="304" y="99" font-size="14" fill="#445e6c" text-anchor="middle">600</text>
+    <text x="380" y="99" font-size="16" fill="#215da4" font-weight="600" text-anchor="end">Batch</text>
+    <text x="446" y="99" font-size="16" fill="#00715e" font-weight="600" text-anchor="end">5 min</text>
+    <path d="M88 109v174 M196 109v174 M304 109v174" stroke="#d7e4e8"/>
+    <g id="fixed-1">
+      <text x="20" y="133" font-size="18" fill="#112f3d">1</text>
+      <rect x="88" y="116" width="17.693" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="133" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">49.1</text>
+      <rect x="88" y="129" width="16.460" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="133" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">45.7</text>
+    </g>
+    <g id="fixed-5">
+      <text x="20" y="179" font-size="18" fill="#112f3d">5</text>
+      <rect x="88" y="162" width="77.651" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="179" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">215.7</text>
+      <rect x="88" y="175" width="0.000" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="179" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">—</text>
+    </g>
+    <g id="fixed-10">
+      <text x="20" y="225" font-size="18" fill="#112f3d">10</text>
+      <rect x="88" y="208" width="135.420" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="225" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">376.2</text>
+      <rect x="88" y="221" width="0.000" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="225" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">—</text>
+    </g>
+    <g id="fixed-256">
+      <text x="20" y="271" font-size="18" fill="#112f3d">256</text>
+      <rect x="88" y="254" width="136.199" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="271" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">378.3</text>
+      <rect x="88" y="267" width="72.328" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="271" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">200.9</text>
+    </g>
+  </g>
+  <g id="wide" transform="translate(508 140)">
+    <rect width="466" height="302" rx="12" fill="#fff" stroke="#c9dadd"/>
+    <text x="20" y="36" font-size="22" fill="#112f3d" font-weight="700">EVM · Wider window</text>
+    <text x="20" y="62" font-size="16" fill="#445e6c">1,024 pending transactions per sender</text>
+    <text x="20" y="99" font-size="15" fill="#445e6c" font-weight="600">Shards</text>
+    <text x="88" y="99" font-size="14" fill="#445e6c" text-anchor="middle">0</text>
+    <text x="196" y="99" font-size="14" fill="#445e6c" text-anchor="middle">300</text>
+    <text x="304" y="99" font-size="14" fill="#445e6c" text-anchor="middle">600</text>
+    <text x="380" y="99" font-size="16" fill="#215da4" font-weight="600" text-anchor="end">Batch</text>
+    <text x="446" y="99" font-size="16" fill="#00715e" font-weight="600" text-anchor="end">5 min</text>
+    <path d="M88 109v174 M196 109v174 M304 109v174" stroke="#d7e4e8"/>
+    <g id="wide-1">
+      <text x="20" y="133" font-size="18" fill="#112f3d">1</text>
+      <rect x="88" y="116" width="140.065" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="133" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">389.1</text>
+      <rect x="88" y="129" width="0.000" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="133" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">—</text>
+    </g>
+    <g id="wide-5">
+      <text x="20" y="179" font-size="18" fill="#112f3d">5</text>
+      <rect x="88" y="162" width="186.028" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="179" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">516.7</text>
+      <rect x="88" y="175" width="90.882" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="179" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">252.4</text>
+    </g>
+    <g id="wide-10">
+      <text x="20" y="225" font-size="18" fill="#112f3d">10</text>
+      <rect x="88" y="208" width="178.892" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="225" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">496.9</text>
+      <rect x="88" y="221" width="62.884" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="225" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">174.7</text>
+    </g>
+    <g id="wide-256">
+      <text x="20" y="271" font-size="18" fill="#112f3d">256</text>
+      <rect x="88" y="254" width="97.587" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="271" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">271.1</text>
+      <rect x="88" y="267" width="54.089" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="271" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">150.2</text>
+    </g>
+  </g>
+  <g id="standard" transform="translate(26 458)">
+    <rect width="466" height="302" rx="12" fill="#fff" stroke="#c9dadd"/>
+    <text x="20" y="36" font-size="22" fill="#112f3d" font-weight="700">Solana · Default</text>
+    <text x="20" y="62" font-size="16" fill="#445e6c">100 workers · 1 s polling · 5 ms collection</text>
+    <text x="20" y="99" font-size="15" fill="#445e6c" font-weight="600">Shards</text>
+    <text x="88" y="99" font-size="14" fill="#445e6c" text-anchor="middle">0</text>
+    <text x="196" y="99" font-size="14" fill="#445e6c" text-anchor="middle">300</text>
+    <text x="304" y="99" font-size="14" fill="#445e6c" text-anchor="middle">600</text>
+    <text x="380" y="99" font-size="16" fill="#215da4" font-weight="600" text-anchor="end">Batch</text>
+    <text x="446" y="99" font-size="16" fill="#00715e" font-weight="600" text-anchor="end">5 min</text>
+    <path d="M88 109v174 M196 109v174 M304 109v174" stroke="#d7e4e8"/>
+    <g id="standard-1">
+      <text x="20" y="133" font-size="18" fill="#112f3d">1</text>
+      <rect x="88" y="116" width="85.416" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="133" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">237.3</text>
+      <rect x="88" y="129" width="62.960" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="133" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">174.9</text>
+    </g>
+    <g id="standard-5">
+      <text x="20" y="179" font-size="18" fill="#112f3d">5</text>
+      <rect x="88" y="162" width="87.996" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="179" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">244.4</text>
+      <rect x="88" y="175" width="62.963" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="179" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">174.9</text>
+    </g>
+    <g id="standard-10">
+      <text x="20" y="225" font-size="18" fill="#112f3d">10</text>
+      <rect x="88" y="208" width="85.490" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="225" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">237.5</text>
+      <rect x="88" y="221" width="62.950" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="225" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">174.9</text>
+    </g>
+    <g id="standard-256">
+      <text x="20" y="271" font-size="18" fill="#112f3d">256</text>
+      <rect x="88" y="254" width="85.761" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="271" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">238.2</text>
+      <rect x="88" y="267" width="0.000" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="271" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">—</text>
+    </g>
+  </g>
+  <g id="solbatch" transform="translate(508 458)">
+    <rect width="466" height="302" rx="12" fill="#fff" stroke="#c9dadd"/>
+    <text x="20" y="36" font-size="22" fill="#112f3d" font-weight="700">Solana · Tuned</text>
+    <text x="20" y="62" font-size="16" fill="#445e6c">256 workers · 5 s polling · 25 ms collection</text>
+    <text x="20" y="99" font-size="15" fill="#445e6c" font-weight="600">Shards</text>
+    <text x="88" y="99" font-size="14" fill="#445e6c" text-anchor="middle">0</text>
+    <text x="196" y="99" font-size="14" fill="#445e6c" text-anchor="middle">300</text>
+    <text x="304" y="99" font-size="14" fill="#445e6c" text-anchor="middle">600</text>
+    <text x="380" y="99" font-size="16" fill="#215da4" font-weight="600" text-anchor="end">Batch</text>
+    <text x="446" y="99" font-size="16" fill="#00715e" font-weight="600" text-anchor="end">5 min</text>
+    <path d="M88 109v174 M196 109v174 M304 109v174" stroke="#d7e4e8"/>
+    <g id="solbatch-1">
+      <text x="20" y="133" font-size="18" fill="#112f3d">1</text>
+      <rect x="88" y="116" width="119.207" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="133" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">331.1</text>
+      <rect x="88" y="129" width="117.055" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="133" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">325.2</text>
+    </g>
+    <g id="solbatch-5">
+      <text x="20" y="179" font-size="18" fill="#112f3d">5</text>
+      <rect x="88" y="162" width="119.765" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="179" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">332.7</text>
+      <rect x="88" y="175" width="0.000" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="179" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">—</text>
+    </g>
+    <g id="solbatch-10">
+      <text x="20" y="225" font-size="18" fill="#112f3d">10</text>
+      <rect x="88" y="208" width="95.657" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="225" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">265.7</text>
+      <rect x="88" y="221" width="0.000" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="225" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">—</text>
+    </g>
+    <g id="solbatch-256">
+      <text x="20" y="271" font-size="18" fill="#112f3d">256</text>
+      <rect x="88" y="254" width="118.041" height="9" rx="2" fill="#215da4"/>
+      <text x="380" y="271" text-anchor="end" font-size="18" font-weight="600" fill="#215da4">327.9</text>
+      <rect x="88" y="267" width="99.029" height="9" rx="2" fill="#00715e"/>
+      <text x="446" y="271" text-anchor="end" font-size="18" font-weight="600" fill="#00715e">275.1</text>
+    </g>
+  </g>
+    <rect x="26" y="781" width="466" height="132" rx="10" fill="#e3edef"/>
+    <text x="46" y="813" font-size="18" fill="#112f3d" font-weight="700">EVM</text>
+    <text x="46" y="840" font-size="17" fill="#112f3d">Ten senders delivered 7.65× the batch rate of</text>
+    <text x="46" y="864" font-size="17" fill="#112f3d">one at the default limit. A wider window raised</text>
+    <text x="46" y="888" font-size="17" fill="#112f3d">one sender from 49.1 to 389.1 TPS.</text>
+    <rect x="508" y="781" width="466" height="132" rx="10" fill="#e3edef"/>
+    <text x="528" y="813" font-size="18" fill="#112f3d" font-weight="700">Solana</text>
+    <text x="528" y="840" font-size="17" fill="#112f3d">A single tuned payer reached 331.1 TPS. Across</text>
+    <text x="528" y="864" font-size="17" fill="#112f3d">all four pool sizes with a shared recipient,</text>
+    <text x="528" y="888" font-size="17" fill="#112f3d">tuned rates ranged from 265.7 to 332.7 TPS.</text>
+    <text x="30" y="950" font-size="16" fill="#445e6c">Anvil with 1 s blocks and depth 2 · Agave at finalized commitment · One shared recipient · 64 client slots</text>
+    <text x="30" y="975" font-size="16" fill="#445e6c">A dash means no five-minute pass in the 177 scheduled trials. The report covers 53 more trials.</text>
+  </g>
+</svg>

@@ -1,4 +1,5 @@
 use engine_core::chain::RpcEndpointConfig;
+use engine_executors::solana_executor::StatusBatchWindow;
 use std::{collections::BTreeMap, env};
 
 use config::{Config, File};
@@ -44,6 +45,13 @@ pub struct SolanaConfig {
         deserialize_with = "deserialize_status_batching_enabled"
     )]
     pub status_batching_enabled: bool,
+    /// How long to collect status queries for a partial batch (1–25 ms).
+    #[serde(
+        default,
+        rename = "status_batch_window_ms",
+        deserialize_with = "deserialize_status_window"
+    )]
+    pub status_batch_window: StatusBatchWindow,
     pub devnet: SolanRpcConfigData,
     pub mainnet: SolanRpcConfigData,
     #[serde(default = "default_local_rpc_config")]
@@ -87,12 +95,34 @@ pub struct SolanRpcConfigData {
     pub ws_url: String,
 }
 
-impl std::fmt::Debug for SolanRpcConfigData {
+/// Endpoint URLs can contain credentials in the authority, path or query.
+/// Keep debugging the containing EngineConfig safe by default.
+macro_rules! private_config {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl std::fmt::Debug for $ty {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.debug_struct(stringify!($ty)).finish_non_exhaustive()
+                }
+            }
+        )+
+    };
+}
+
+private_config!(
+    RedisConfig,
+    ThirdwebConfig,
+    ThirdwebUrls,
+    SolanRpcConfigData
+);
+
+impl std::fmt::Debug for ServerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SolanRpcConfigData")
-            .field("http_url", &"[redacted]")
-            .field("ws_url", &"[redacted]")
-            .finish()
+        f.debug_struct("ServerConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("log_format", &self.log_format)
+            .finish_non_exhaustive()
     }
 }
 
@@ -111,12 +141,19 @@ pub struct QueueConfig {
     pub eoa_max_inflight: u64,
     /// Per signer/chain broadcast tasks, independent of build/sign concurrency.
     #[serde(
-        default = "default_eoa_broadcast_concurrency",
+        default = "default_eoa_concurrency",
         deserialize_with = "deserialize_eoa_broadcast_concurrency"
     )]
     pub eoa_broadcast_concurrency: usize,
+    /// Concurrent validation, gas lookups and signing per EVM worker.
+    #[serde(
+        default = "default_eoa_concurrency",
+        deserialize_with = "deserialize_eoa_preparation_concurrency"
+    )]
+    pub eoa_preparation_concurrency: usize,
     pub solana_executor_workers: usize,
-    /// Whole seconds; TWMQ already rounds the prior 200ms delay to one second.
+    /// Base polling interval. A confirmed status with a count may delay
+    /// the next check up to 16 seconds before queue and transport delays.
     #[serde(
         default = "default_solana_confirmation_poll_interval_seconds",
         deserialize_with = "deserialize_solana_confirmation_poll_interval_seconds"
@@ -125,6 +162,8 @@ pub struct QueueConfig {
 
     pub execution_namespace: Option<String>,
 
+    /// Legacy field for source compatibility. Each queue has its own worker count.
+    #[serde(default)]
     pub local_concurrency: usize,
     pub polling_interval_ms: u64,
     pub lease_duration_seconds: u64,
@@ -162,78 +201,119 @@ fn default_solana_confirmation_poll_interval_seconds() -> u64 {
     1
 }
 
-fn deserialize_solana_confirmation_poll_interval_seconds<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<u64, D::Error> {
+/// Parse either YAML integers or the corresponding environment variable.
+/// An untagged number rejects booleans and fractions before conversion.
+fn config_integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Number {
         Integer(u64),
         Text(String),
     }
-    let value = match Number::deserialize(deserializer)? {
-        Number::Integer(value) => value,
-        Number::Text(value) => value.parse().map_err(serde::de::Error::custom)?,
-    };
-    if !(1..=5).contains(&value) {
-        return Err(serde::de::Error::custom(
-            "solana_confirmation_poll_interval_seconds must be between 1 and 5",
-        ));
+    match Number::deserialize(deserializer)? {
+        Number::Integer(n) => Ok(n),
+        Number::Text(s) => s.parse().map_err(serde::de::Error::custom),
+    }
+}
+
+fn deserialize_status_window<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<StatusBatchWindow, D::Error> {
+    StatusBatchWindow::from_millis(config_integer(d)?)
+        .ok_or_else(|| serde::de::Error::custom("status_batch_window_ms must be between 1 and 25"))
+}
+
+fn queue_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+    min: u64,
+    max: u64,
+    name: &str,
+) -> Result<u64, D::Error> {
+    let value = config_integer(deserializer)?;
+    if !(min..=max).contains(&value) {
+        return Err(serde::de::Error::custom(format!(
+            "{name} must be between {min} and {max}"
+        )));
     }
     Ok(value)
 }
 
-fn default_eoa_broadcast_concurrency() -> usize {
+fn deserialize_solana_confirmation_poll_interval_seconds<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<u64, D::Error> {
+    queue_number(d, 1, 5, "solana_confirmation_poll_interval_seconds")
+}
+
+fn default_eoa_concurrency() -> usize {
     32
 }
 
-fn deserialize_eoa_broadcast_concurrency<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
+fn deserialize_eoa_preparation_concurrency<'de, D: serde::Deserializer<'de>>(
+    d: D,
 ) -> Result<usize, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Number {
-        Integer(usize),
-        Text(String),
-    }
-    let value = match Number::deserialize(deserializer)? {
-        Number::Integer(value) => value,
-        Number::Text(value) => value.parse().map_err(serde::de::Error::custom)?,
-    };
-    if !(1..=128).contains(&value) {
-        return Err(serde::de::Error::custom(
-            "eoa_broadcast_concurrency must be between 1 and 128",
-        ));
-    }
-    Ok(value)
+    queue_number(d, 1, 128, "eoa_preparation_concurrency").map(|n| n as usize)
+}
+
+fn deserialize_eoa_broadcast_concurrency<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<usize, D::Error> {
+    queue_number(d, 1, 128, "eoa_broadcast_concurrency").map(|n| n as usize)
 }
 
 fn default_eoa_max_inflight() -> u64 {
     50
 }
 
-fn deserialize_eoa_max_inflight<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<u64, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Number {
-        Integer(u64),
-        Text(String),
-    }
-    let value = match Number::deserialize(deserializer)? {
-        Number::Integer(value) => value,
-        Number::Text(value) => value.parse().map_err(serde::de::Error::custom)?,
-    };
-    if !(1..=4096).contains(&value) {
-        return Err(serde::de::Error::custom(
-            "eoa_max_inflight must be between 1 and 4096",
-        ));
-    }
-    Ok(value)
+fn deserialize_eoa_max_inflight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    queue_number(d, 1, 4096, "eoa_max_inflight")
 }
 
-#[derive(Debug, Clone, Deserialize)]
+impl QueueConfig {
+    pub(crate) fn worker_options(&self, local_concurrency: usize) -> twmq::queue::QueueOptions {
+        use std::time::Duration;
+        twmq::queue::QueueOptions {
+            local_concurrency,
+            polling_interval: Duration::from_millis(self.polling_interval_ms),
+            lease_duration: Duration::from_secs(self.lease_duration_seconds),
+            max_failed: 1_000,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn validate_retention(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (1..=twmq::queue::QueueOptions::MAX_LEASE_SECONDS)
+                .contains(&self.completed_transaction_ttl_seconds),
+            "queue.completed_transaction_ttl_seconds must be positive and fit in a Redis expiry"
+        );
+        Ok(())
+    }
+
+    /// Reject non-working queues before opening the journal or serving HTTP.
+    /// Maintenance commands do not start workers and can still run offline.
+    pub fn validate_workers(&self) -> anyhow::Result<()> {
+        self.validate_retention()?;
+        for (name, workers) in [
+            ("webhook_workers", self.webhook_workers),
+            (
+                "external_bundler_send_workers",
+                self.external_bundler_send_workers,
+            ),
+            ("userop_confirm_workers", self.userop_confirm_workers),
+            ("eoa_executor_workers", self.eoa_executor_workers),
+            ("solana_executor_workers", self.solana_executor_workers),
+        ] {
+            self.worker_options(workers)
+                .validate_worker()
+                .map_err(|error| {
+                    anyhow::anyhow!("Invalid worker settings for queue.{name}. {error}")
+                })?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Deserialize)]
 pub struct RedisConfig {
     pub url: String,
 }
@@ -253,7 +333,7 @@ impl Default for RecoveryConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
     pub host: String,
@@ -262,14 +342,14 @@ pub struct ServerConfig {
     pub diagnostic_access_password: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ThirdwebConfig {
     pub secret: String,
     pub client_id: String,
     pub urls: ThirdwebUrls,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ThirdwebUrls {
     pub rpc: String,
     pub bundler: String,
@@ -296,39 +376,49 @@ impl Default for ServerConfig {
     }
 }
 
-/// EngineConfig is cached, it only loads once
+/// Kept for library callers which expect an infallible configuration loader.
 pub fn get_config() -> EngineConfig {
-    let base_path = env::current_dir().expect("Failed to determine the current directory");
-    let configuration_directory = base_path.join("configuration");
+    try_get_config().expect("Failed to load Engine configuration")
+}
 
-    // Detect the running environment
-    let environment: Environment = env::var("APP_ENVIRONMENT")
-        .unwrap_or_else(|_| "local".into())
-        .try_into()
-        .expect("Failed to parse APP_ENVIRONMENT");
-
-    let environment_filename = format!("server_{}.yaml", environment.as_str());
-
-    // Load configuration from files
+pub fn try_get_config() -> anyhow::Result<EngineConfig> {
+    let directory = env::current_dir()?.join("configuration");
+    let environment: Environment = match env::var("APP_ENVIRONMENT") {
+        Ok(value) => value.try_into().map_err(|_| {
+            anyhow::anyhow!("APP_ENVIRONMENT must be local, development or production")
+        })?,
+        Err(env::VarError::NotPresent) => Environment::Local,
+        Err(_) => anyhow::bail!("Invalid APP_ENVIRONMENT"),
+    };
+    let overlay = format!("server_{}.yaml", environment.as_str());
+    // Parser errors can include raw environment values or lines of YAML
+    // containing credentials. Identify the source or setting without them.
     let config = Config::builder()
-        .add_source(File::from(configuration_directory.join("server_base.yaml")))
-        .add_source(File::from(
-            configuration_directory.join(environment_filename),
-        ))
+        .add_source(File::from(directory.join("server_base.yaml")))
+        .add_source(File::from(directory.join(&overlay)))
         .add_source(config::Environment::with_prefix("app").separator("__"))
         .build()
-        .unwrap_or_else(|e| {
-            eprintln!("Configuration error: {e}");
-            panic!("Failed to build configuration");
-        });
-
-    // Deserialize the configuration
-    config.try_deserialize::<EngineConfig>()
-        .unwrap_or_else(|e| {
-            eprintln!("Configuration error: {e}");
-            eprintln!("Make sure all required fields are set correctly in your configuration files or environment variables.");
-            panic!("Failed to deserialize configuration");
-        })
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Check configuration/server_base.yaml, configuration/{overlay} and APP__ overrides"
+            )
+        })?;
+    config.try_deserialize::<EngineConfig>().map_err(|error| {
+        use config::ConfigError;
+        match error {
+            ConfigError::Type { key: Some(key), .. } | ConfigError::At { key: Some(key), .. }
+                if key.len() <= 96
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.')) =>
+            {
+                anyhow::anyhow!("Invalid Engine configuration at {key}. Check type and range")
+            }
+            _ => anyhow::anyhow!(
+                "Invalid Engine configuration. Check the required fields and APP__ overrides"
+            ),
+        }
+    })
 }
 
 /// The possible runtime environment for our application.
@@ -410,6 +500,35 @@ mod throughput_config_tests {
     }
 
     #[test]
+    fn solana_history_window_is_bounded_for_yaml_and_environment() {
+        const KEY: &str = "solana.status_batch_window_ms";
+        let default = configured(None).unwrap().solana.status_batch_window;
+        assert_eq!(default, StatusBatchWindow::default());
+        assert_eq!(default.duration(), std::time::Duration::from_millis(5));
+        for n in 1..=25u64 {
+            for value in [config::Value::from(n), config::Value::from(n.to_string())] {
+                let actual = configured(Some((KEY, value)))
+                    .unwrap()
+                    .solana
+                    .status_batch_window;
+                assert_eq!(actual.duration(), std::time::Duration::from_millis(n));
+            }
+        }
+        for value in [
+            config::Value::from(true),
+            config::Value::from(1.5f64),
+            config::Value::from(0u64),
+            config::Value::from(26u64),
+            config::Value::from("18446744073709551616"),
+            config::Value::from("25ms"),
+            config::Value::from("-1"),
+            config::Value::from(""),
+        ] {
+            assert!(configured(Some((KEY, value))).is_err());
+        }
+    }
+
+    #[test]
     fn inflight_window_accepts_environment_values_but_rejects_unsafe_bounds() {
         assert_eq!(configured(None).unwrap().queue.eoa_max_inflight, 50);
         for value in [config::Value::from(1024u64), config::Value::from("1024")] {
@@ -429,7 +548,11 @@ mod throughput_config_tests {
     }
 
     #[test]
-    fn broadcast_concurrency_preserves_default_and_validates_production_config() {
+    fn independent_eoa_concurrency_limits_include_defaults_and_validate_production_config() {
+        assert_eq!(
+            configured(None).unwrap().queue.eoa_preparation_concurrency,
+            32
+        );
         assert_eq!(
             configured(None).unwrap().queue.eoa_broadcast_concurrency,
             32
@@ -439,8 +562,17 @@ mod throughput_config_tests {
                 config::Value::from(expected),
                 config::Value::from(expected.to_string()),
             ] {
+                let prepared =
+                    configured(Some(("queue.eoa_preparation_concurrency", value.clone()))).unwrap();
+                assert_eq!(
+                    prepared.queue.eoa_preparation_concurrency,
+                    expected as usize
+                );
+                assert_eq!(prepared.queue.eoa_broadcast_concurrency, 32);
+                assert_eq!(prepared.queue.eoa_max_inflight, 50);
                 let config = configured(Some(("queue.eoa_broadcast_concurrency", value))).unwrap();
                 assert_eq!(config.queue.eoa_broadcast_concurrency, expected as usize);
+                assert_eq!(config.queue.eoa_preparation_concurrency, 32);
                 // This override must not enlarge the separate nonce window.
                 assert_eq!(config.queue.eoa_max_inflight, 50);
             }
@@ -457,6 +589,9 @@ mod throughput_config_tests {
             config::Value::from("1e2"),
             config::Value::from(""),
         ] {
+            assert!(
+                configured(Some(("queue.eoa_preparation_concurrency", value.clone()))).is_err()
+            );
             assert!(configured(Some(("queue.eoa_broadcast_concurrency", value))).is_err());
         }
     }
@@ -494,5 +629,18 @@ mod throughput_config_tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn configuration_debug_does_not_reveal_credentials_or_private_endpoints() {
+        let mut config = configured(None).unwrap();
+        const SECRET: &str = "value-must-stay-private";
+        config.redis.url = SECRET.into();
+        config.server.diagnostic_access_password = Some(SECRET.into());
+        config.thirdweb.secret = SECRET.into();
+        config.thirdweb.urls.rpc = SECRET.into();
+        config.solana.devnet.http_url = SECRET.into();
+        assert!(!format!("{config:?}").contains(SECRET));
+        assert!(!format!("{:#?}", config.thirdweb.urls).contains(SECRET));
     }
 }

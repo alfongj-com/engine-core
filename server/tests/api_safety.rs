@@ -1,6 +1,6 @@
 #![recursion_limit = "256"]
 
-//! Actual HTTP routes with a disposable Redis process and no blockchain workers.
+//! Loopback HTTP, isolated Redis and queue lifecycle tests. No live chain access.
 //! Run: REDIS_SERVER_BIN=/path/to/redis-server cargo test -p thirdweb-engine --test api_safety -- --ignored
 
 use std::{
@@ -17,7 +17,7 @@ use engine_core::{
 };
 use engine_executors::{
     eoa::authorization_cache::EoaAuthorizationCache,
-    external_bundler::send::ExternalBundlerSendJobData,
+    external_bundler::send::{ExternalBundlerSendError, ExternalBundlerSendJobData},
     solana_executor::rpc_cache::{SolanaRpcCache, SolanaRpcUrls},
 };
 use serde_json::json;
@@ -28,7 +28,7 @@ use thirdweb_engine::{
 };
 use twmq::{
     DurableExecution,
-    job::{BorrowedJob, JobError, JobStatus},
+    job::{BorrowedJob, JobError, JobStatus, RequeuePosition},
     redis::AsyncCommands,
 };
 
@@ -84,18 +84,15 @@ async fn state_with_rpc(
     state_with_rpc_and_fallback_url(client, evm_rpc, "invalid").await
 }
 
-async fn state_with_rpc_and_fallback_url(
-    client: twmq::redis::Client,
-    evm_rpc: thirdweb_engine::EvmRpcConfig,
-    fallback_rpc_host: &str,
-) -> EngineServerState {
-    let config = QueueConfig {
+fn queue_config() -> QueueConfig {
+    QueueConfig {
         webhook_workers: 1,
         external_bundler_send_workers: 1,
         userop_confirm_workers: 1,
         eoa_executor_workers: 1,
         eoa_max_inflight: 50,
         eoa_broadcast_concurrency: 32,
+        eoa_preparation_concurrency: 32,
         solana_executor_workers: 1,
         solana_confirmation_poll_interval_seconds: 1,
         execution_namespace: Some("api_safety".into()),
@@ -104,7 +101,45 @@ async fn state_with_rpc_and_fallback_url(
         lease_duration_seconds: 30,
         monitoring: MonitoringConfig::default(),
         completed_transaction_ttl_seconds: 3600,
-    };
+    }
+}
+
+async fn state_with_rpc_and_fallback_url(
+    client: twmq::redis::Client,
+    evm_rpc: thirdweb_engine::EvmRpcConfig,
+    fallback_rpc_host: &str,
+) -> EngineServerState {
+    state_with_solana_endpoint(client, evm_rpc, fallback_rpc_host, "http://127.0.0.1:1").await
+}
+
+#[path = "receipt_probe/mod.rs"]
+mod receipt_probe;
+
+async fn state_with_solana_endpoint(
+    client: twmq::redis::Client,
+    evm_rpc: thirdweb_engine::EvmRpcConfig,
+    fallback_rpc_host: &str,
+    solana_url: &str,
+) -> EngineServerState {
+    state_with_config(
+        client,
+        evm_rpc,
+        fallback_rpc_host,
+        solana_url,
+        queue_config(),
+    )
+    .await
+}
+
+mod pool_retries;
+
+async fn state_with_config(
+    client: twmq::redis::Client,
+    evm_rpc: thirdweb_engine::EvmRpcConfig,
+    fallback_rpc_host: &str,
+    solana_url: &str,
+    config: QueueConfig,
+) -> EngineServerState {
     // Port 1 has no test RPC service. An accidental network dependency must fail.
     let rpc_url = "http://127.0.0.1:1";
     let chains = Arc::new(
@@ -133,11 +168,12 @@ async fn state_with_rpc_and_fallback_url(
     let kms_client_cache: KmsClientCache = moka::future::Cache::new(10);
     let authorization_cache = EoaAuthorizationCache::new(moka::future::Cache::new(10));
     let solana_rpc = SolanRpcConfigData {
-        http_url: rpc_url.into(),
+        http_url: solana_url.into(),
         ws_url: "ws://127.0.0.1:1".into(),
     };
     let solana_config = SolanaConfig {
         status_batching_enabled: true,
+        status_batch_window: Default::default(),
         local: solana_rpc.clone(),
         devnet: solana_rpc.clone(),
         mainnet: solana_rpc,
@@ -163,10 +199,7 @@ async fn state_with_rpc_and_fallback_url(
         authorization_cache,
         webhook_queue: queue_manager.webhook_queue.clone(),
         external_bundler_send_queue: queue_manager.external_bundler_send_queue.clone(),
-        userop_confirm_queue: queue_manager.userop_confirm_queue.clone(),
         eoa_executor_queue: queue_manager.eoa_executor_queue.clone(),
-        eip7702_send_queue: queue_manager.eip7702_send_queue.clone(),
-        eip7702_confirm_queue: queue_manager.eip7702_confirm_queue.clone(),
         solana_executor_queue: queue_manager.solana_executor_queue.clone(),
         transaction_registry: queue_manager.transaction_registry.clone(),
     });
@@ -413,8 +446,14 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
         "test-lease".into(),
     );
     assert!(
-        matches!(queue.handler.process(&legacy).await, Err(JobError::Fail(_))),
-        "legacy jobs without replay identity must stop before reaching the unavailable RPC"
+        matches!(queue.handler.process(&legacy).await,
+            Err(JobError::Nack {
+                error: ExternalBundlerSendError::InternalError { ref message },
+                delay: Some(delay),
+                position: RequeuePosition::Last,
+            }) if message.contains("Missing persisted UserOperation nonce")
+                  && delay == Duration::from_secs(3600)),
+        "missing replay identity must park the job before RPC without implying an on-chain failure"
     );
     for path in [
         "/v1/admin/queue/external_bundler_send/empty-idempotency-set",
@@ -485,18 +524,30 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
     );
     // No journal is installed in this authorization fixture. The HTTP path
     // must retain tracking; clean up the generic queue fixture explicitly.
-    queue.cancel_job("protected-job").await.unwrap();
-    registry.remove_transaction("protected-job").await.unwrap();
-    assert!(
-        http.post(format!(
-            "{base_url}/v1/admin/queue/external_bundler_send/empty-idempotency-set"
-        ))
+    let reset_url =
+        format!("{base_url}/v1/admin/queue/external_bundler_send/empty-idempotency-set");
+    let busy = http
+        .post(&reset_url)
         .header("x-diagnostic-access-password", "test-admin-password")
         .send()
         .await
-        .unwrap()
-        .status()
-        .is_success()
+        .unwrap();
+    assert_eq!(busy.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        conn.sismember::<_, _, bool>(&dedupe, "protected-job")
+            .await
+            .unwrap()
+    );
+    queue.cancel_job("protected-job").await.unwrap();
+    registry.remove_transaction("protected-job").await.unwrap();
+    assert!(
+        http.post(&reset_url)
+            .header("x-diagnostic-access-password", "test-admin-password")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
     );
     assert!(
         !conn
@@ -1254,4 +1305,32 @@ async fn eoa_single_transaction_rejects_invalid_chain_config_before_admission() 
         eoa_keys.is_empty(),
         "rejected EOA request must not persist EOA store state: {eoa_keys:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "starts its own disposable loopback redis-server"]
+async fn disabled_bundle_queues_remain_inspectable_and_do_not_consume_jobs() {
+    let (_redis, client) = start_redis().await;
+    let manager = state(client.clone()).await.queue_manager;
+    let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+    for key in [
+        manager.eip7702_send_queue.pending_list_name(),
+        manager.eip7702_confirm_queue.pending_list_name(),
+    ] {
+        let _: usize = conn
+            .rpush(key, "legacy-manual-reconciliation")
+            .await
+            .unwrap();
+    }
+    let workers = manager.start_workers(&queue_config());
+    assert_eq!(workers.worker_count(), 5);
+    let stats = manager.get_stats().await.unwrap();
+    assert_eq!(stats.eip7702_send.pending, 1);
+    assert_eq!(stats.eip7702_confirm.pending, 1);
+    assert_eq!(stats.solana_executor.pending, 0);
+    assert_eq!(stats.eoa_executor.pending, 0);
+    workers.shutdown().await.unwrap();
+    let stats = manager.get_stats().await.unwrap();
+    assert_eq!(stats.eip7702_send.pending, 1);
+    assert_eq!(stats.eip7702_confirm.pending, 1);
 }

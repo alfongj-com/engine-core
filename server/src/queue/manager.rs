@@ -58,55 +58,29 @@ impl QueueManager {
         authorization_cache: EoaAuthorizationCache,
         kms_client_cache: KmsClientCache,
     ) -> Result<Self, EngineError> {
-        if queue_config.completed_transaction_ttl_seconds == 0 {
-            return Err(EngineError::ValidationError {
-                message: "completed_transaction_ttl_seconds must be positive".into(),
-            });
-        }
-        // Create transaction registry
+        queue_config
+            .validate_retention()
+            .map_err(|error| EngineError::ValidationError {
+                message: error.to_string(),
+            })?;
+        // Share multiplexed sockets across related nonblocking commands.
+        // Isolate the high-volume EOA and Solana paths from each other
+        // and from webhooks. Queue commits have no connection-local state.
+        let (control, eoa, solana) = tokio::try_join!(
+            redis_client.get_connection_manager(),
+            redis_client.get_connection_manager(),
+            redis_client.get_connection_manager(),
+        )?;
         let transaction_registry = Arc::new(TransactionRegistry::new(
-            redis_client.get_connection_manager().await?,
+            control.clone(),
             queue_config.execution_namespace.clone(),
         ));
 
         // Create deployment cache and lock
-        let deployment_cache = RedisDeploymentCache::new(redis_client.clone())
-            .await?
+        let deployment_cache = RedisDeploymentCache::from_manager(control.clone())
             .with_namespace(queue_config.execution_namespace.clone());
-        let deployment_lock = RedisDeploymentLock::new(redis_client.clone())
-            .await?
+        let deployment_lock = RedisDeploymentLock::from_manager(control.clone())
             .with_namespace(queue_config.execution_namespace.clone());
-
-        // Create queue options
-        let base_queue_opts = QueueOptions {
-            local_concurrency: queue_config.local_concurrency,
-            polling_interval: Duration::from_millis(queue_config.polling_interval_ms),
-            lease_duration: Duration::from_secs(queue_config.lease_duration_seconds),
-            idempotency_mode: twmq::IdempotencyMode::Permanent,
-            always_poll: false,
-            max_success: 1000,
-            max_failed: 1000,
-        };
-
-        let mut external_bundler_send_queue_opts = base_queue_opts.clone();
-        external_bundler_send_queue_opts.local_concurrency =
-            queue_config.external_bundler_send_workers;
-
-        let mut userop_confirm_queue_opts = base_queue_opts.clone();
-        userop_confirm_queue_opts.local_concurrency = queue_config.userop_confirm_workers;
-
-        let mut eip7702_send_queue_opts = base_queue_opts.clone();
-        eip7702_send_queue_opts.local_concurrency = queue_config.external_bundler_send_workers; // Reuse same config for now
-
-        let mut eip7702_confirm_queue_opts = base_queue_opts.clone();
-        eip7702_confirm_queue_opts.local_concurrency = queue_config.userop_confirm_workers; // Reuse same config for now
-
-        let mut webhook_queue_opts = base_queue_opts.clone();
-        webhook_queue_opts.local_concurrency = queue_config.webhook_workers;
-
-        let mut eoa_executor_queue_opts = base_queue_opts.clone();
-        eoa_executor_queue_opts.idempotency_mode = twmq::IdempotencyMode::Active;
-        eoa_executor_queue_opts.local_concurrency = queue_config.eoa_executor_workers;
 
         // Create webhook queue
         let webhook_policy =
@@ -149,9 +123,9 @@ impl QueueManager {
 
         let webhook_queue = Queue::builder()
             .name(webhook_queue_name)
-            .options(webhook_queue_opts)
+            .options(queue_config.worker_options(queue_config.webhook_workers))
             .handler(webhook_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -166,9 +140,9 @@ impl QueueManager {
 
         let userop_confirm_queue = Queue::builder()
             .name(userop_confirm_queue_name)
-            .options(userop_confirm_queue_opts)
+            .options(queue_config.worker_options(queue_config.userop_confirm_workers))
             .handler(confirm_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -182,9 +156,9 @@ impl QueueManager {
 
         let eip7702_confirm_queue = Queue::builder()
             .name(eip7702_confirm_queue_name)
-            .options(eip7702_confirm_queue_opts)
+            .options(queue_config.worker_options(queue_config.userop_confirm_workers))
             .handler(eip7702_confirm_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -206,9 +180,9 @@ impl QueueManager {
 
         let external_bundler_send_queue = Queue::builder()
             .name(external_bundler_send_queue_name)
-            .options(external_bundler_send_queue_opts)
+            .options(queue_config.worker_options(queue_config.external_bundler_send_workers))
             .handler(send_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -235,9 +209,9 @@ impl QueueManager {
 
         let eip7702_send_queue = Queue::builder()
             .name(eip7702_send_queue_name)
-            .options(eip7702_send_queue_opts)
+            .options(queue_config.worker_options(queue_config.external_bundler_send_workers))
             .handler(eip7702_send_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(control.clone())
             .build()
             .await?
             .arc();
@@ -254,15 +228,16 @@ impl QueueManager {
         );
 
         let eoa_executor_handler = EoaExecutorJobHandler {
-            redis_client: redis_client.clone(),
+            redis_client,
             chain_service: chain_service.clone(),
             eoa_signer: eoa_signer.clone(),
             webhook_queue: webhook_queue.clone(),
             namespace: queue_config.execution_namespace.clone(),
-            redis: redis_client.get_connection_manager().await?,
+            redis: eoa.clone(),
             authorization_cache,
             max_inflight: queue_config.eoa_max_inflight,
             broadcast_concurrency: queue_config.eoa_broadcast_concurrency,
+            preparation_concurrency: queue_config.eoa_preparation_concurrency,
             max_recycled_nonces: 50,
             eoa_metrics,
             kms_client_cache,
@@ -271,9 +246,12 @@ impl QueueManager {
 
         let eoa_executor_queue = Queue::builder()
             .name(eoa_executor_queue_name)
-            .options(eoa_executor_queue_opts)
+            .options(QueueOptions {
+                idempotency_mode: twmq::IdempotencyMode::Active,
+                ..queue_config.worker_options(queue_config.eoa_executor_workers)
+            })
             .handler(eoa_executor_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(eoa)
             .build()
             .await?
             .arc();
@@ -281,23 +259,23 @@ impl QueueManager {
         // Create Solana executor queue
         let solana_executor_queue_name =
             get_queue_name_for_namespace(&queue_config.execution_namespace, "solana_executor");
-        let mut solana_executor_queue_opts = base_queue_opts.clone();
-        solana_executor_queue_opts.local_concurrency = queue_config.solana_executor_workers;
 
         let solana_rpc_urls = engine_executors::solana_executor::rpc_cache::SolanaRpcUrls {
             devnet: solana_config.devnet.http_url.clone(),
             mainnet: solana_config.mainnet.http_url.clone(),
             local: solana_config.local.http_url.clone(),
         };
-        let solana_rpc_cache = Arc::new(SolanaRpcCache::new_with_status_batching(
+        let solana_rpc_cache = Arc::new(SolanaRpcCache::new_with_status_window(
             solana_rpc_urls,
-            solana_config.status_batching_enabled,
+            solana_config
+                .status_batching_enabled
+                .then_some(solana_config.status_batch_window),
         ));
-        let solana_storage = SolanaTransactionStorage::new(
-            redis_client.get_connection_manager().await?,
-            queue_config.execution_namespace.clone(),
-        )
-        .with_completed_transaction_ttl_seconds(queue_config.completed_transaction_ttl_seconds);
+        let solana_storage =
+            SolanaTransactionStorage::new(solana.clone(), queue_config.execution_namespace.clone())
+                .with_completed_transaction_ttl_seconds(
+                    queue_config.completed_transaction_ttl_seconds,
+                );
         let solana_executor_handler = SolanaExecutorJobHandler {
             confirmation_poll_interval: std::time::Duration::from_secs(
                 queue_config.solana_confirmation_poll_interval_seconds,
@@ -311,9 +289,9 @@ impl QueueManager {
 
         let solana_executor_queue = Queue::builder()
             .name(solana_executor_queue_name)
-            .options(solana_executor_queue_opts)
+            .options(queue_config.worker_options(queue_config.solana_executor_workers))
             .handler(solana_executor_handler)
-            .redis_client(redis_client.clone())
+            .redis_manager(solana)
             .build()
             .await?
             .arc();
@@ -330,132 +308,48 @@ impl QueueManager {
         })
     }
 
-    /// Start all workers
-    pub fn start_workers(&self, queue_config: &QueueConfig) -> ShutdownHandle {
-        tracing::info!("Starting queue workers...");
-
-        // Start webhook workers
-        tracing::info!("Starting webhook worker");
-        let webhook_worker = self.webhook_queue.work();
-
-        // Start ERC-4337 send workers
-        tracing::info!("Starting external bundler send worker");
-        let external_bundler_send_worker = self.external_bundler_send_queue.work();
-
-        // Start ERC-4337 confirmation workers
-        tracing::info!("Starting external bundler confirmation worker");
-        let userop_confirm_worker = self.userop_confirm_queue.work();
-
-        // Start EOA executor workers
-        tracing::info!("Starting EOA executor worker");
-        let eoa_executor_worker = self.eoa_executor_queue.work();
-
-        // Start EIP-7702 send workers
-        tracing::info!("Starting EIP-7702 send worker");
-        let eip7702_send_worker = self.eip7702_send_queue.work();
-
-        // Start EIP-7702 confirmation workers
-        tracing::info!("Starting EIP-7702 confirmation worker");
-        let eip7702_confirm_worker = self.eip7702_confirm_queue.work();
-
-        // Start Solana executor workers
-        tracing::info!("Starting Solana executor worker");
-        let solana_executor_worker = self.solana_executor_queue.work();
-
-        tracing::info!(
-            "Started {} webhook workers, {} send workers, {} confirm workers, {} eoa workers, {} EIP-7702 send workers, {} EIP-7702 confirm workers, {} solana workers",
-            queue_config.webhook_workers,
-            queue_config.external_bundler_send_workers,
-            queue_config.userop_confirm_workers,
-            queue_config.eoa_executor_workers,
-            queue_config.external_bundler_send_workers, // Reusing same config for now
-            queue_config.userop_confirm_workers,        // Reusing same config for now
-            queue_config.solana_executor_workers,
-        );
-
-        ShutdownHandle::with_worker(webhook_worker)
-            .and_worker(external_bundler_send_worker)
-            .and_worker(userop_confirm_worker)
-            .and_worker(eoa_executor_worker)
-            .and_worker(eip7702_send_worker)
-            .and_worker(eip7702_confirm_worker)
-            .and_worker(solana_executor_worker)
+    /// Bind only queues whose handlers reconcile signed attempts before
+    /// sending. Webhooks and external bundler operations retain normal TTLs.
+    pub fn bind_execution_leases(
+        &mut self,
+        session: twmq::generation::LeaseGeneration,
+    ) -> anyhow::Result<()> {
+        let evm = Arc::get_mut(&mut self.eoa_executor_queue)
+            .ok_or_else(|| anyhow::anyhow!("EOA worker queue already shared"))?;
+        let solana = Arc::get_mut(&mut self.solana_executor_queue)
+            .ok_or_else(|| anyhow::anyhow!("Solana worker queue already shared"))?;
+        evm.set_lease_generation(session.clone());
+        solana.set_lease_generation(session);
+        Ok(())
     }
 
-    /// Get queue statistics for monitoring
+    /// Keep the legacy bundled EIP-7702 handles for diagnostics. Those jobs
+    /// require operator reconciliation. Polling them can only requeue them.
+    pub fn start_workers(&self, queue_config: &QueueConfig) -> ShutdownHandle {
+        tracing::info!(
+            webhook = queue_config.webhook_workers,
+            bundler = queue_config.external_bundler_send_workers,
+            userop = queue_config.userop_confirm_workers,
+            eoa = queue_config.eoa_executor_workers,
+            solana = queue_config.solana_executor_workers,
+            "Starting queue workers. Bundled EIP-7702 queues are offline"
+        );
+        ShutdownHandle::with_worker(self.webhook_queue.work())
+            .and_worker(self.external_bundler_send_queue.work())
+            .and_worker(self.userop_confirm_queue.work())
+            .and_worker(self.eoa_executor_queue.work())
+            .and_worker(self.solana_executor_queue.work())
+    }
+
     pub async fn get_stats(&self) -> Result<QueueStats, Box<dyn std::error::Error + Send + Sync>> {
-        use twmq::job::JobStatus;
-
-        let webhook_stats = QueueStatistics {
-            pending: self.webhook_queue.count(JobStatus::Pending).await?,
-            active: self.webhook_queue.count(JobStatus::Active).await?,
-            delayed: self.webhook_queue.count(JobStatus::Delayed).await?,
-            success: self.webhook_queue.count(JobStatus::Success).await?,
-            failed: self.webhook_queue.count(JobStatus::Failed).await?,
-        };
-
-        let send_stats = QueueStatistics {
-            pending: self
-                .external_bundler_send_queue
-                .count(JobStatus::Pending)
-                .await?,
-            active: self
-                .external_bundler_send_queue
-                .count(JobStatus::Active)
-                .await?,
-            delayed: self
-                .external_bundler_send_queue
-                .count(JobStatus::Delayed)
-                .await?,
-            success: self
-                .external_bundler_send_queue
-                .count(JobStatus::Success)
-                .await?,
-            failed: self
-                .external_bundler_send_queue
-                .count(JobStatus::Failed)
-                .await?,
-        };
-
-        let confirm_stats = QueueStatistics {
-            pending: self.userop_confirm_queue.count(JobStatus::Pending).await?,
-            active: self.userop_confirm_queue.count(JobStatus::Active).await?,
-            delayed: self.userop_confirm_queue.count(JobStatus::Delayed).await?,
-            success: self.userop_confirm_queue.count(JobStatus::Success).await?,
-            failed: self.userop_confirm_queue.count(JobStatus::Failed).await?,
-        };
-
-        let eoa_executor_stats = QueueStatistics {
-            pending: self.eoa_executor_queue.count(JobStatus::Pending).await?,
-            active: self.eoa_executor_queue.count(JobStatus::Active).await?,
-            delayed: self.eoa_executor_queue.count(JobStatus::Delayed).await?,
-            success: self.eoa_executor_queue.count(JobStatus::Success).await?,
-            failed: self.eoa_executor_queue.count(JobStatus::Failed).await?,
-        };
-
-        let eip7702_send_stats = QueueStatistics {
-            pending: self.eip7702_send_queue.count(JobStatus::Pending).await?,
-            active: self.eip7702_send_queue.count(JobStatus::Active).await?,
-            delayed: self.eip7702_send_queue.count(JobStatus::Delayed).await?,
-            success: self.eip7702_send_queue.count(JobStatus::Success).await?,
-            failed: self.eip7702_send_queue.count(JobStatus::Failed).await?,
-        };
-
-        let eip7702_confirm_stats = QueueStatistics {
-            pending: self.eip7702_confirm_queue.count(JobStatus::Pending).await?,
-            active: self.eip7702_confirm_queue.count(JobStatus::Active).await?,
-            delayed: self.eip7702_confirm_queue.count(JobStatus::Delayed).await?,
-            success: self.eip7702_confirm_queue.count(JobStatus::Success).await?,
-            failed: self.eip7702_confirm_queue.count(JobStatus::Failed).await?,
-        };
-
         Ok(QueueStats {
-            webhook: webhook_stats,
-            external_bundler_send: send_stats,
-            userop_confirm: confirm_stats,
-            eoa_executor: eoa_executor_stats,
-            eip7702_send: eip7702_send_stats,
-            eip7702_confirm: eip7702_confirm_stats,
+            webhook: QueueStatistics::read(&self.webhook_queue).await?,
+            external_bundler_send: QueueStatistics::read(&self.external_bundler_send_queue).await?,
+            userop_confirm: QueueStatistics::read(&self.userop_confirm_queue).await?,
+            eoa_executor: QueueStatistics::read(&self.eoa_executor_queue).await?,
+            solana_executor: QueueStatistics::read(&self.solana_executor_queue).await?,
+            eip7702_send: QueueStatistics::read(&self.eip7702_send_queue).await?,
+            eip7702_confirm: QueueStatistics::read(&self.eip7702_confirm_queue).await?,
         })
     }
 }
@@ -466,6 +360,7 @@ pub struct QueueStats {
     pub external_bundler_send: QueueStatistics,
     pub userop_confirm: QueueStatistics,
     pub eoa_executor: QueueStatistics,
+    pub solana_executor: QueueStatistics,
     pub eip7702_send: QueueStatistics,
     pub eip7702_confirm: QueueStatistics,
 }
@@ -477,4 +372,26 @@ pub struct QueueStatistics {
     pub delayed: usize,
     pub success: usize,
     pub failed: usize,
+}
+
+impl QueueStatistics {
+    async fn read<H: twmq::DurableExecution>(
+        queue: &Queue<H>,
+    ) -> Result<Self, twmq::error::TwmqError> {
+        use twmq::job::JobStatus;
+        let (pending, active, delayed, success, failed) = tokio::try_join!(
+            queue.count(JobStatus::Pending),
+            queue.count(JobStatus::Active),
+            queue.count(JobStatus::Delayed),
+            queue.count(JobStatus::Success),
+            queue.count(JobStatus::Failed)
+        )?;
+        Ok(Self {
+            pending,
+            active,
+            delayed,
+            success,
+            failed,
+        })
+    }
 }

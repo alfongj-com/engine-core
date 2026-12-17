@@ -5,7 +5,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::{Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -74,6 +74,13 @@ impl EngineServer {
             .allow_credentials(false);
 
         let v1_router = OpenApiRouter::new()
+            .routes(routes!(crate::http::routes::pools::list_pools))
+            .routes(routes!(crate::http::routes::pools::pool_activity))
+            .routes(routes!(crate::http::routes::pools::submit_evm))
+            .routes(routes!(crate::http::routes::pools::submit_solana))
+            .routes(routes!(crate::http::routes::pools::pool_status))
+            .routes(routes!(crate::http::routes::pools::pool_statuses))
+            .routes(routes!(crate::http::routes::pools::reconcile_solana))
             .routes(routes!(crate::http::routes::contract_write::write_contract,))
             .routes(routes!(
                 crate::http::routes::contract_encode::encode_contract
@@ -140,13 +147,21 @@ impl EngineServer {
     }
 
     pub fn start(&mut self, listener: tokio::net::TcpListener) -> Result<(), std::io::Error> {
+        if self.handle.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "HTTP server already started",
+            ));
+        }
         // Create a shutdown channel
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let app = self.app.clone();
 
         // Start the HTTP server in a background task
         let handle = tokio::spawn(async move {
-            tracing::info!("HTTP server starting on {}", listener.local_addr().unwrap());
+            if let Ok(address) = listener.local_addr() {
+                tracing::info!(%address, "HTTP server starting");
+            }
 
             axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
@@ -167,29 +182,23 @@ impl EngineServer {
         Ok(())
     }
 
-    pub async fn shutdown(&mut self) -> Result<(), std::io::Error> {
+    /// Wait for the actual serving task. Cancelling this wait leaves its
+    /// handle available for shutdown, including outstanding HTTP requests.
+    pub async fn wait_for_exit(&mut self) -> std::io::Result<()> {
+        let Some(handle) = &mut self.handle else {
+            return Ok(());
+        };
+        let result = handle.await;
+        self.handle = None;
+        result.map_err(std::io::Error::other)?
+    }
+
+    pub async fn shutdown(&mut self) -> std::io::Result<()> {
         if let Some(tx) = self.shutdown_tx.take() {
-            if tx.send(true).is_err() {
-                tracing::error!("Failed to send shutdown signal to HTTP server");
-            }
+            // The task can already be gone after an unexpected exit.
+            let _ = tx.send(true);
         }
-
-        if let Some(handle) = self.handle.take() {
-            match handle.await {
-                Ok(result) => {
-                    if let Err(e) = result {
-                        tracing::error!("HTTP server error during shutdown: {}", e);
-                        return Err(e);
-                    }
-                }
-                Err(e) => {
-                    tracing::error!("Failed to join HTTP server task: {}", e);
-                    return Err(std::io::Error::other(format!("Task join error: {e}")));
-                }
-            }
-        }
-
-        Ok(())
+        self.wait_for_exit().await
     }
 }
 
@@ -202,14 +211,19 @@ fn is_mutation(request: &Request) -> bool {
     ) {
         return false;
     }
-    // These POST routes only read contract state or encode calldata. Keep the
-    // exception exact: signing, admission and administrative mutations still
-    // share the same pressure limit and independent recovery fence.
+    // The read-only status page checks continuity after its snapshot and
+    // takes a separate permit. Match the registered route, never a prefix.
+    let page = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str)
+        == Some("/v1/pools/{pool}/statuses");
     !(request.method() == Method::POST
-        && matches!(
-            request.uri().path(),
-            "/v1/read/contract" | "/v1/encode/contract"
-        ))
+        && (page
+            || matches!(
+                request.uri().path(),
+                "/v1/read/contract" | "/v1/encode/contract"
+            )))
 }
 
 async fn mutation_limit(
@@ -221,17 +235,10 @@ async fn mutation_limit(
         return next.run(request).await;
     }
     let Ok(permit) = slots.try_acquire_owned() else {
-        let mut response =
-            super::error::ApiEngineError(engine_core::error::EngineError::Overloaded {
-                message: "Too many concurrent mutation requests; retry the same idempotency key"
-                    .into(),
-            })
-            .into_response();
-        response.headers_mut().insert(
-            axum::http::header::RETRY_AFTER,
-            axum::http::HeaderValue::from_static("1"),
-        );
-        return response;
+        return super::error::ApiEngineError(engine_core::error::EngineError::Overloaded {
+            message: "Too many concurrent mutation requests; retry the same idempotency key".into(),
+        })
+        .into_response();
     };
     let response = next.run(request).await;
     response.map(|body| {
@@ -244,11 +251,27 @@ async fn mutation_limit(
     })
 }
 
+/// Both pool submissions are pure validation and reads until reserve_admission,
+/// which requires an installed journal, a fresh continuity check and a durable
+/// decision before any projection. No direct signing, webhook, admin or custom
+/// RPC path is eligible. Match the registered route, never a client prefix.
+fn fenced_at_reservation(request: &Request) -> bool {
+    request.method() == Method::POST
+        && matches!(
+            request
+                .extensions()
+                .get::<MatchedPath>()
+                .map(MatchedPath::as_str),
+            Some("/v1/pools/{pool}/evm" | "/v1/pools/{pool}/solana")
+        )
+}
+
 async fn recovery_gate(request: Request, next: Next) -> Response {
-    if is_mutation(&request) {
-        if let Err(error) = engine_core::recovery::ensure_healthy().await {
-            return recovery_gate_failure(error);
-        }
+    if is_mutation(&request)
+        && !fenced_at_reservation(&request)
+        && let Err(error) = engine_core::recovery::ensure_healthy().await
+    {
+        return recovery_gate_failure(error);
     }
     next.run(request).await
 }

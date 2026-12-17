@@ -20,8 +20,12 @@ Until upstream releases compatible fixes, pin these small compatibility forks:
 
 The Alloy fixes require no local cryptographic arithmetic, advisory exceptions
 or version disguises.
-Solana uses the same modular host-side types directly; the broad SDK's unused
-on-chain secp256k1 recovery no longer enters the dependency graph.
+Solana uses modular host-side types. The worker takes transaction status
+types directly from the RPC client's type crate. This keeps the validator
+account decoder, unrelated SPL proof generators and the interactive progress
+display out of the engine. KMS receives an explicit credential provider and
+region, so the build also omits interactive SSO and external credential
+process support. The SDK still uses Tokio and its default HTTPS transport.
 
 Full commit pins protect source identity, not hosting availability. Production
 builds must retain their verified dependency sources in a mirror or vendor
@@ -42,17 +46,27 @@ Validate published wire vectors, low-S recovery, hash boundaries, full functiona
 suites and cross-binary crash/replay before changing these pins.
 
 Replace both forks once maintained upstream releases pass those checks and
-`cargo audit` reports no vulnerabilities/unsoundness. Unmaintained
-bincode (two versions), derivative, paste and pin-utils still produce warnings;
-this decision does not certify those packages or every optional Alloy feature.
+`cargo audit` reports no vulnerabilities or unsoundness. The lockfile uses
+`ecdsa` 0.17.1 and `pin-project-lite` 0.2.19 to replace withdrawn releases.
+The dependency audit still flags bincode (two versions), chrono, derivative,
+paste and pin-utils as unmaintained. The [executor clock](../../executors/src/clock.rs)
+uses the standard library. Chrono remains in the lockfile through optional
+dependencies. Check compiled dependencies with
+`cargo tree --locked -p thirdweb-engine -e normal` on your target.
 
-## Temporary Solana audit exception
+## Solana signing and replay
 
-The Rust correctness workflow accepts
-[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620) only when
-the lockfile contains a single `curve25519-dalek` version at 4.1.3 and the
-compiler is the pinned stable Rust 1.98.1. The affected AVX-512 backend for
-that crate version is built on nightly Rust. The audit continues to gate CI
-on every other vulnerability. Remove the exception once Solana can resolve
-`curve25519-dalek` 5.1.0 or later.
-[AAO-268](https://linear.app/a-a-o/issue/AAO-268/upgrade-solanas-curve25519-dependency-and-remove-the-engine-core-audit)
+The signer uses `solana-keypair` 4.0.1 and `solana-signature` 3.6.0.
+Their [Ed25519 implementation](https://docs.rs/crate/solana-ed25519/0.2.4)
+omits the affected AVX-512 backend. The lockfile no longer contains
+`curve25519-dalek`. The CI audit runs without the former
+[RUSTSEC-2026-0620 exception](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
+
+The RPC client and transaction representation remain on the 3.x line.
+Engine signs the serialized message and verifies required signatures.
+[Wire tests](../../solana-core/src/transaction_wire_tests.rs) pin a digest
+of 576 length-delimited signed transactions produced with the previous
+SDK. They cover one or two signers, compact lengths, legacy messages,
+v0 messages and v0 address lookup tables. Check both upgrade and rollback
+from a journal containing signed attempts before deployment.
+[Notes for Rust callers](../operations.md#rust-integration-compatibility)

@@ -296,14 +296,11 @@ pub fn calculate_duration_seconds_from_twmq(
     start_timestamp_seconds: u64,
     end_timestamp_ms: u64,
 ) -> f64 {
-    let start_timestamp_ms = start_timestamp_seconds * 1000;
+    let start_timestamp_ms = start_timestamp_seconds.saturating_mul(1_000);
     calculate_duration_seconds(start_timestamp_ms, end_timestamp_ms)
 }
 
-/// Get current timestamp in milliseconds
-pub fn current_timestamp_ms() -> u64 {
-    chrono::Utc::now().timestamp_millis().max(0) as u64
-}
+pub use crate::clock::current_timestamp_ms;
 
 #[cfg(test)]
 mod tests {
@@ -343,6 +340,12 @@ mod tests {
 
     #[test]
     fn test_calculate_duration_seconds_from_twmq() {
+        // A future or invalid start time cannot be a positive duration.
+        assert_eq!(
+            calculate_duration_seconds_from_twmq(u64::MAX, u64::MAX),
+            0.0
+        );
+
         // Test TWMQ timestamp (seconds) to milliseconds conversion
         let start_seconds = 1640995200; // Unix timestamp in seconds
         let end_ms = 1640995203500; // Unix timestamp in milliseconds (3.5 seconds later)

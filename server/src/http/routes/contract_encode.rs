@@ -7,7 +7,6 @@ use axum::{
     response::{IntoResponse, Json},
 };
 use engine_core::error::EngineError;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thirdweb_core::auth::ThirdwebAuth;
 
@@ -22,7 +21,7 @@ use crate::http::{
 // ===== REQUEST/RESPONSE TYPES =====
 
 /// Options for encoding contract function calls
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodeOptions {
     /// The blockchain network ID to encode for
@@ -32,7 +31,7 @@ pub struct EncodeOptions {
 }
 
 /// Request to encode contract function calls
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodeRequest {
     /// Configuration options for encoding
@@ -45,7 +44,7 @@ pub struct EncodeRequest {
 }
 
 /// Successful result from a contract encode operation
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodeResultSuccessItem {
     /// The contract address that would be called

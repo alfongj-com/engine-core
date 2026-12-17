@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
 
 const QUEUE_TYPE_COUNT: usize = 2;
-const PHASE_COUNT: usize = 11;
+const PHASE_COUNT: usize = 7;
 const OUTCOME_COUNT: usize = 6;
 const HISTOGRAM_SLOT_COUNT: usize = QUEUE_TYPE_COUNT * PHASE_COUNT * OUTCOME_COUNT;
 
@@ -33,11 +33,7 @@ pub(crate) enum Phase {
     RedisPrune = 3,
     Handler = 4,
     Complete = 5,
-    Connection = 6,
-    Watch = 7,
-    OwnerRead = 8,
-    Exec = 9,
-    Unwatch = 10,
+    Exec = 6,
 }
 impl Phase {
     fn label(self) -> &'static str {
@@ -48,11 +44,7 @@ impl Phase {
             Self::RedisPrune => "redis_prune",
             Self::Handler => "handler",
             Self::Complete => "complete",
-            Self::Connection => "connection",
-            Self::Watch => "watch",
-            Self::OwnerRead => "owner_read",
             Self::Exec => "exec",
-            Self::Unwatch => "unwatch",
         }
     }
 }

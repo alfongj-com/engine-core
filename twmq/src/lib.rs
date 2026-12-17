@@ -1,13 +1,19 @@
-use crate::metrics::{self as timings, Phase, QueueType, Timer};
+use crate::metrics::{self as timings, Phase, QueueType};
+mod cancellation;
+mod deadline;
 mod diagnostics;
+mod enqueue;
 pub mod error;
+pub mod generation;
 pub mod hooks;
 pub mod job;
 pub mod metrics;
 pub mod multilane;
 pub mod queue;
+mod requeue;
 pub mod shutdown;
 mod transaction;
+mod worker;
 
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
@@ -17,8 +23,8 @@ use error::TwmqError;
 use hooks::TransactionContext;
 pub use job::BorrowedJob;
 use job::{
-    DelayOptions, Job, JobError, JobErrorRecord, JobErrorType, JobOptions, JobResult, JobStatus,
-    PushableJob, RequeuePosition,
+    Job, JobError, JobErrorRecord, JobErrorType, JobOptions, JobResult, JobStatus, PushableJob,
+    RequeuePosition,
 };
 pub use multilane::{MultilanePushableJob, MultilaneQueue};
 use queue::QueueOptions;
@@ -26,110 +32,69 @@ use redis::Pipeline;
 use redis::{AsyncCommands, RedisResult, aio::ConnectionManager};
 use serde::{Serialize, de::DeserializeOwned};
 use shutdown::WorkerHandle;
-use tokio::sync::Semaphore;
-use tokio::time::sleep;
 
 pub use queue::IdempotencyMode;
 pub use redis;
 use tracing::Instrument;
 
-static PUSH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
-        r#"
-        local job_id = ARGV[1]
-        local job_data = ARGV[2]
-        local now = ARGV[3]
-        local delay = ARGV[4]
-        local reentry_position = ARGV[5]  -- "first" or "last"
-
-        local queue_id = KEYS[1]
-        local delayed_zset_name = KEYS[2]
-        local pending_list_name = KEYS[3]
-
-        local job_data_hash_name = KEYS[4]
-        local job_meta_hash_name = KEYS[5]
-
-        local dedupe_set_name = KEYS[6]
-
-        -- Check if job already exists in any queue
-        if redis.call('SISMEMBER', dedupe_set_name, job_id) == 1 then
-            -- Job with this ID already exists, skip
-            return { 0, job_id }
+// This transition is validated together with all hook operations before
+// the first write. A drain may need to reschedule instead of finishing.
+const COMPLETE_DRAIN: &str = r#"
+    local types = {'zset','string','hash','hash','set','list','list','hash'}
+    for i, expected in ipairs(types) do
+        local actual = redis.call('TYPE', KEYS[i]).ok
+        if actual ~= 'none' and actual ~= expected then
+            return redis.error_reply('invalid drain key type')
         end
-
-        -- Store job data
-        redis.call('HSET', job_data_hash_name, job_id, job_data)
-
-        -- Add to deduplication set
-        redis.call('SADD', dedupe_set_name, job_id)
-
-        -- Store job metadata and add to appropriate queue based on delay
-        local delay_num = tonumber(delay)
-        if delay_num > 0 then
-            local process_at = now + delay_num
-            redis.call('HSET', job_meta_hash_name, 'created_at', now, 'attempts', 0, 'reentry_position', reentry_position)
-            redis.call('ZADD', delayed_zset_name, process_at, job_id)
-        else
-            redis.call('HSET', job_meta_hash_name, 'created_at', now, 'attempts', 0)
-            -- Non-delayed job always goes to end of pending
-            redis.call('RPUSH', pending_list_name, job_id)
-        end
-
-        return { 1, job_id }
-        "#,
-    )
-});
+    end
+    local id = ARGV[1]
+    if redis.call('SISMEMBER', KEYS[5], id) ~= 1 or redis.call('HEXISTS', KEYS[3], id) ~= 1 then
+        return redis.error_reply('missing active drain owner')
+    end
+    if ARGV.check_only then return 1 end
+    redis.call('DEL', KEYS[2])
+    redis.call('HDEL', KEYS[3], id)
+    redis.call('HDEL', KEYS[4], 'lease_token')
+    if redis.call('ZCARD', KEYS[1]) > 0 then
+        redis.call('HDEL', KEYS[4], 'finished_at')
+        redis.call('HDEL', KEYS[8], id)
+        redis.call('RPUSH', KEYS[6], id)
+        return 0
+    end
+    redis.call('LPUSH', KEYS[7], id)
+    redis.call('HSET', KEYS[4], 'finished_at', ARGV[2])
+    redis.call('HSET', KEYS[8], id, ARGV[3])
+    redis.call('SREM', KEYS[5], id)
+    return 1
+"#;
 
 static CANCEL_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
+    crate::cancellation::script(
         r#"
-        local job_id = ARGV[1]
-
-        local pending_list = KEYS[1]
-        local delayed_zset = KEYS[2]
-        local active_hash = KEYS[3]
-        local failed_list = KEYS[4]
-        local pending_cancellation_set = KEYS[5]
-        local job_meta_hash = KEYS[6]
-
-        -- Try to remove from pending queue
-        if redis.call('LREM', pending_list, 0, job_id) > 0 then
-            -- Move to failed state with cancellation
-            redis.call('LPUSH', failed_list, job_id)
-            redis.call('HSET', job_meta_hash, 'finished_at', ARGV[2])
-            return "cancelled_immediately"
+        local id, requests, active = ARGV[1], KEYS[5], KEYS[3]
+        if redis.call('HEXISTS', active, id) == 1 then
+            redis.call('SADD', requests, id)
+            return {'cancellation_pending', false}
         end
-
-        -- Try to remove from delayed queue
-        if redis.call('ZREM', delayed_zset, job_id) > 0 then
-            -- Move to failed state with cancellation
-            redis.call('LPUSH', failed_list, job_id)
-            redis.call('HSET', job_meta_hash, 'finished_at', ARGV[2])
-            return "cancelled_immediately"
-        end
-
-        -- Check if job is active
-        if redis.call('HEXISTS', active_hash, job_id) == 1 then
-            -- Add to pending cancellations set
-            redis.call('SADD', pending_cancellation_set, job_id)
-            return "cancellation_pending"
-        end
-
-        return "not_found"
-        "#,
+        local row = cancel_ready(id, KEYS[1], KEYS[2],
+            KEYS[4], KEYS[6], KEYS[7], KEYS[8], ARGV[3], requests, ARGV[2])
+        return {row and 'cancelled_immediately' or 'not_found', row}
+    "#,
     )
 });
 
 static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
-    redis::Script::new(
+    crate::cancellation::script(
         r#"
-        local now = tonumber(ARGV[1])
+        -- Job metadata remains integer seconds. Only the delayed set
+        -- compares the full decimal score, in the same units as older jobs.
+        local now = math.floor(tonumber(ARGV[1]))
         local pop_id = ARGV[2]
         local batch_size = tonumber(ARGV[3])
         local lease_seconds = tonumber(ARGV[4])
 
-        if batch_size > 0 and (not lease_seconds or lease_seconds < 1) then
-            return redis.error_reply('ERR lease_seconds must be at least 1')
+        if batch_size > 0 and (not lease_seconds or lease_seconds < 1 or lease_seconds > 9007199254740991) then
+            return redis.error_reply('ERR lease_seconds must be at least 1 and fit exactly')
         end
 
         local queue_id = KEYS[1]
@@ -139,11 +104,36 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local job_data_hash_name = KEYS[5]
         local pending_cancellation_set = KEYS[6]
         local failed_list_name = KEYS[7]
-        local success_list_name = KEYS[8]
 
         local result_jobs = {}
         local timed_out_jobs = {}
         local cancelled_jobs = {}
+
+        -- Optional exclusive-owner tag stored in the existing lease value.
+        -- Only a strictly earlier startup from this deployment and recovery
+        -- epoch proves its owner has exited. Leave legacy, foreign, malformed
+        -- and persistent keys alone. A delayed pop from an old server can
+        -- never retire a newer owner's lease.
+        local stamp = ARGV[5] or '1'
+        local scope = string.sub(stamp, 1, -17)
+        local function expired(key)
+            if stamp == '1' then
+                return redis.call('EXISTS', key) == 0
+            end
+            local prior = redis.pcall('GET', key)
+            if not prior then return true end
+            if prior == stamp or type(prior) ~= 'string' or #prior ~= #stamp
+                or string.sub(prior, 1, -17) ~= scope or prior >= stamp then
+                return false
+            end
+            local serial = string.sub(prior, -16)
+            if serial == '0000000000000000' or not string.match(serial, '^[a-f0-9]+$')
+                or redis.call('PTTL', key) < 0 then
+                return false
+            end
+            redis.call('DEL', key)
+            return true
+        end
 
         -- Step 1: Clean up expired leases by checking lease keys stored in job meta
         local active_jobs = redis.call('HKEYS', active_hash_name)
@@ -157,10 +147,7 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             if current_lease_token then
                 -- Build the lease key and check if it exists (Redis auto-expires)
                 local lease_key = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':lease:' .. current_lease_token
-                local lease_exists = redis.call('EXISTS', lease_key)
-
-                -- If lease doesn't exist (expired), move job back to pending
-                if lease_exists == 0 then
+                if expired(lease_key) then
                     redis.call('HINCRBY', job_meta_hash_name, 'attempts', 1)
                     redis.call('HDEL', job_meta_hash_name, 'lease_token')
 
@@ -181,50 +168,29 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         end
 
         -- Step 2: Process pending cancellations AFTER lease cleanup
-        local cancel_requests = redis.call('SMEMBERS', pending_cancellation_set)
-
+        -- A swept cancellation invokes a user hook and therefore uses one
+        -- dispatch slot. No further job may be leased after slots run out.
+        local cancel_requests = batch_size > 0 and redis.call('SMEMBERS', pending_cancellation_set) or {}
         for _, job_id in ipairs(cancel_requests) do
-            -- Check if job is still active
-            if redis.call('HEXISTS', active_hash_name, job_id) == 1 then
-                -- Still processing, keep in cancellation set
-            else
-                -- Job finished processing, check outcome.
-                -- Terminal lists retain older entries when an ID is reused.
-                -- Runnable work belongs to the current generation and must
-                -- be cancelled even if an earlier generation succeeded.
-                local is_delayed = redis.call('ZSCORE', delayed_zset_name, job_id) ~= false
-                local is_pending = redis.call('LPOS', pending_list_name, job_id) ~= false
-                if not is_pending and not is_delayed and redis.call('LPOS', success_list_name, job_id) then
-                    -- Job succeeded, just remove from cancellation set
-                else
-                    -- Remove recovered/retried work before this batch borrows jobs.
-                    if is_pending then
-                        redis.call('LREM', pending_list_name, 0, job_id)
-                    end
-                    if is_delayed then
-                        redis.call('ZREM', delayed_zset_name, job_id)
-                    end
-                    redis.call('LREM', failed_list_name, 0, job_id)
-                    redis.call('LPUSH', failed_list_name, job_id)
-                    -- Add cancellation timestamp
-                    local job_meta_hash_name = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':meta'
-                    redis.call('HSET', job_meta_hash_name, 'finished_at', now)
-                    table.insert(cancelled_jobs, job_id)
-                end
-                -- Remove from pending cancellations
-                redis.call('SREM', pending_cancellation_set, job_id)
+            if #cancelled_jobs == batch_size then break end
+            if redis.call('HEXISTS', active_hash_name, job_id) == 0 then
+                local meta = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':meta'
+                local row = cancel_ready(job_id, pending_list_name, delayed_zset_name,
+                    failed_list_name, meta, job_data_hash_name, KEYS[8], ARGV[6], pending_cancellation_set, now)
+                if row then table.insert(cancelled_jobs, row) end
             end
         end
+        batch_size = batch_size - #cancelled_jobs
 
         -- Step 3: Move expired delayed jobs to pending
-        local delayed_jobs = redis.call('ZRANGEBYSCORE', delayed_zset_name, 0, now)
+        local delayed_jobs = redis.call('ZRANGEBYSCORE', delayed_zset_name, 0, ARGV[1])
         for _, job_id in ipairs(delayed_jobs) do
             local job_meta_hash_name = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':meta'
             local reentry_position = redis.call('HGET', job_meta_hash_name, 'reentry_position') or 'last'
 
             -- Remove from delayed
             redis.call('ZREM', delayed_zset_name, job_id)
-            redis.call('HDEL', job_meta_hash_name, 'reentry_position')
+            redis.call('HDEL', job_meta_hash_name, 'reentry_position', 'wake_on_arrival')
 
             -- Add to pending based on position
             if reentry_position == 'first' then
@@ -261,7 +227,7 @@ static POP_BATCH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 
                 -- Create separate lease key with TTL
                 local lease_key = 'twmq:' .. queue_id .. ':job:' .. job_id .. ':lease:' .. lease_token
-                redis.call('SET', lease_key, '1', 'EX', lease_seconds)
+                redis.call('SET', lease_key, stamp, 'EX', ARGV[4])
 
                 -- Store processed_at and lease token in job metadata
                 redis.call('HSET', job_meta_hash_name, 'processed_at', now, 'lease_token', lease_token)
@@ -336,16 +302,14 @@ static PRUNE_TERMINAL_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn delay_to_queue_seconds(delay: Duration) -> u64 {
-    let delay_secs = delay.as_secs();
-
-    if delay.is_zero() {
-        0
-    } else if delay_secs == 0 {
-        1
-    } else {
-        delay_secs
+fn delay_score(now: Duration, delay: Duration) -> Result<String, TwmqError> {
+    let millis = deadline::delay_millis(now, delay);
+    if !deadline::representable(millis) {
+        return Err(TwmqError::Runtime {
+            message: "Delay exceeds the millisecond resolution of Redis scores".into(),
+        });
     }
+    Ok(deadline::score(millis))
 }
 
 // Trait for error types to implement user cancellation
@@ -389,6 +353,21 @@ pub trait DurableExecution: Sized + Send + Sync + 'static {
         &self,
         job: &BorrowedJob<Self::JobData>,
     ) -> impl Future<Output = JobResult<Self::Output, Self::ErrorData>> + Send;
+
+    /// Single-lane Active jobs which drain a sorted set can close the gap
+    /// between their last empty read and retiring their deduplication ID. The
+    /// success hook still runs for that iteration. A nonempty set at commit
+    /// schedules the same job once more, without publishing a terminal result.
+    fn drain_zset(&self, _data: &Self::JobData) -> Option<String> {
+        None
+    }
+
+    /// For an Active queue that drains a sorted set, the producer may
+    /// interrupt an idle delay on new work. Both sides must opt in.
+    /// Backoff and recovery waits stay on their original deadlines.
+    fn interruptible(&self, _error: &Self::ErrorData, _delay: Duration) -> bool {
+        false
+    }
 
     fn on_success(
         &self,
@@ -475,8 +454,8 @@ where
     pub redis: ConnectionManager,
     #[cfg(test)]
     pub(crate) poll_count: std::sync::atomic::AtomicUsize,
-    pub(crate) transaction_connections: transaction::TransactionConnections,
     pub(crate) keys: QueueKeys,
+    pub(crate) generation: Option<generation::LeaseGeneration>,
     pub handler: Arc<H>,
     pub options: QueueOptions,
     // concurrency: usize,
@@ -498,8 +477,8 @@ impl<H: DurableExecution> Queue<H> {
             redis,
             #[cfg(test)]
             poll_count: std::sync::atomic::AtomicUsize::new(0),
-            transaction_connections: transaction::TransactionConnections::new(client),
             keys: QueueKeys::new(name),
+            generation: None,
             name: name.to_string(),
             // concurrency,
             options: options.unwrap_or_default(),
@@ -507,6 +486,11 @@ impl<H: DurableExecution> Queue<H> {
         };
 
         Ok(queue)
+    }
+
+    /// Install before sharing this queue or starting any workers.
+    pub fn set_lease_generation(&mut self, generation: generation::LeaseGeneration) {
+        self.generation = Some(generation);
     }
 
     pub fn arc(self) -> Arc<Self> {
@@ -612,92 +596,21 @@ impl<H: DurableExecution> Queue<H> {
         &self,
         job_options: JobOptions<H::JobData>,
     ) -> Result<Job<H::JobData>, TwmqError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        let job = Job {
-            id: job_options.id.clone(),
-            data: job_options.data,
-            attempts: 0,
-            created_at: now,
-            processed_at: None,
-            finished_at: None,
-        };
-
-        let job_data = serde_json::to_string(&job.data)?;
-
-        let delay = job_options.delay.unwrap_or(DelayOptions {
-            delay: Duration::ZERO,
-            position: RequeuePosition::Last,
-        });
-
-        let delay_secs = delay_to_queue_seconds(delay.delay);
-
+        let meta = self.job_meta_hash_name(&job_options.id);
         let keys = self.keys();
-        let _result: (i32, String) = PUSH_SCRIPT
-            .key(&self.name)
-            .key(&keys.delayed_zset)
-            .key(&keys.pending_list)
-            .key(&keys.job_data_hash)
-            .key(self.job_meta_hash_name(&job.id))
-            .key(&keys.dedupe_set)
-            .arg(&job_options.id)
-            .arg(&job_data)
-            .arg(now)
-            .arg(delay_secs)
-            .arg(delay.position.as_str())
-            .invoke_async(&mut self.redis.clone())
-            .await?;
-
-        // Return job_id whether new or existing
-        Ok(job)
+        enqueue::Prepared::new(job_options)?
+            .push(keys.push_keys(&meta), None, &mut self.redis.clone())
+            .await
     }
 
     pub async fn get_job(&self, job_id: &str) -> Result<Option<Job<H::JobData>>, TwmqError> {
-        let mut conn = self.redis.clone();
-        let keys = self.keys();
-        let meta_key = self.job_meta_hash_name(job_id);
-        let (job_data_t_json, meta_fields): (
-            Option<String>,
-            (
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ),
-        ) = redis::pipe()
-            .hget(&keys.job_data_hash, job_id)
-            .cmd("HMGET")
-            .arg(&meta_key)
-            .arg("attempts")
-            .arg("created_at")
-            .arg("processed_at")
-            .arg("finished_at")
-            .query_async(&mut conn)
-            .await?;
-
-        if let Some(data_json) = job_data_t_json {
-            let data_t: H::JobData = serde_json::from_str(&data_json)?;
-            let (attempts_s, created_at_s, processed_at_s, finished_at_s) = meta_fields;
-
-            let attempts: u32 = attempts_s.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let created_at: u64 = created_at_s.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let processed_at: Option<u64> = processed_at_s.and_then(|s| s.parse().ok());
-            let finished_at: Option<u64> = finished_at_s.and_then(|s| s.parse().ok());
-
-            Ok(Some(Job {
-                id: job_id.to_string(),
-                data: data_t,
-                attempts,
-                created_at,
-                processed_at,
-                finished_at,
-            }))
-        } else {
-            Ok(None)
-        }
+        Job::read(
+            &self.redis,
+            &self.keys().job_data_hash,
+            &self.job_meta_hash_name(job_id),
+            job_id,
+        )
+        .await
     }
 
     pub async fn count(&self, status: JobStatus) -> Result<usize, TwmqError> {
@@ -722,28 +635,29 @@ impl<H: DurableExecution> Queue<H> {
             .as_secs();
         let keys = self.keys();
 
-        let result: String = CANCEL_SCRIPT
+        let (result, row): (String, Option<crate::cancellation::Row>) = CANCEL_SCRIPT
             .key(&keys.pending_list)
             .key(&keys.delayed_zset)
             .key(&keys.active_hash)
             .key(&keys.failed_list)
             .key(&keys.pending_cancellation_set)
             .key(self.job_meta_hash_name(job_id))
+            .key(&keys.job_data_hash)
+            .key(&keys.dedupe_set)
             .arg(job_id)
             .arg(now)
+            .arg(u8::from(
+                self.options.idempotency_mode == crate::IdempotencyMode::Active,
+            ))
             .invoke_async(&mut self.redis.clone())
             .await?;
 
         match result.as_str() {
             "cancelled_immediately" => {
-                // Process the cancellation through hook system
-                if let Err(e) = self.process_cancelled_job(job_id).await {
-                    tracing::error!(
-                        job_id = job_id,
-                        error = ?e,
-                        "Failed to process immediately cancelled job"
-                    );
-                }
+                let snapshot = row.ok_or_else(|| TwmqError::Runtime {
+                    message: "Missing cancellation snapshot".into(),
+                })?;
+                self.process_cancelled_job(snapshot).await;
                 Ok(CancelResult::CancelledImmediately)
             }
             "cancellation_pending" => Ok(CancelResult::CancellationPending),
@@ -755,155 +669,64 @@ impl<H: DurableExecution> Queue<H> {
     }
 
     pub fn work(self: &Arc<Self>) -> WorkerHandle<Queue<H>> {
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        // Local semaphore to limit concurrency per instance
-        let semaphore = Arc::new(Semaphore::new(self.options.local_concurrency));
-        let completed = Arc::new(tokio::sync::Notify::new());
-        let handler = self.handler.clone();
-        let outer_queue_clone = self.clone();
-        // Start worker
-        let join_handle = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(outer_queue_clone.options.polling_interval);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let handler_clone = handler.clone();
-            let always_poll = outer_queue_clone.options.always_poll;
-
-            tracing::info!("Worker started for queue: {}", outer_queue_clone.name());
-            loop {
-                tokio::select! {
-                    biased;
-                    // Check for shutdown signal
-                    _ = &mut shutdown_rx => {
-                        tracing::info!("Shutdown signal received for queue: {}", outer_queue_clone.name());
-                        break;
-                    }
-
-                    // Completed permits refill backlog immediately; the timer still
-                    // discovers external work and performs lease/delay housekeeping.
-                    _ = async {
-                        tokio::select! {
-                            _ = interval.tick() => {},
-                            _ = completed.notified() => {},
-                        }
-                    } => {
-                        let queue_clone = outer_queue_clone.clone();
-                        let queue_name = queue_clone.name();
-
-                        // Check available permits for batch size
-                        let available_permits = semaphore.available_permits();
-                        if available_permits == 0 && !always_poll {
-                            tracing::trace!("No permits available, waiting...");
-                            continue;
-                        }
-
-                        tracing::trace!("Available permits: {}", available_permits);
-                        // Try to get multiple jobs - as many as we have permits
-                        // A Redis reconnect can outlast shutdown. Cancel only
-                        // acquisition: an applied pop with an unseen reply leaves
-                        // leases to expire; no handler or completion is cancelled.
-                        let popped = tokio::select! {
-                            biased;
-                            _ = &mut shutdown_rx => {
-                                tracing::info!("Shutdown interrupted queue polling");
-                                break;
-                            }
-                            result = timings::measure(QueueType::Single, Phase::PopBatch,
-                                queue_clone.pop_batch_jobs(available_permits)) => result,
-                        };
-                        match popped {
-                            Ok(jobs) => {
-                                tracing::trace!("Got {} jobs", jobs.len());
-                                for job in jobs {
-                                    let permit = semaphore.clone().acquire_owned().await.unwrap();
-                                    let queue_clone = queue_clone.clone();
-                                    let job_id = job.id().to_string();
-                                    let handler_clone = handler_clone.clone();
-                                    let completed = completed.clone();
-                                    let dispatch_timer = Timer::start(QueueType::Single, Phase::DispatchWait);
-
-                                    tokio::spawn(
-                                        async move {
-                                        dispatch_timer.finish(timings::Outcome::Success);
-                                        // Process job - note we don't pass a context here
-                                        let timer = Timer::start(QueueType::Single, Phase::Handler);
-                                        let result = handler_clone.process(&job).await;
-                                        timer.finish_job(&result);
-
-                                        // Complete job using unified method with hooks and retry logic
-                                        if let Err(e) = timings::measure(QueueType::Single, Phase::Complete, queue_clone.complete_job(&job, result)).await {
-                                            tracing::error!(
-                                                "Failed to complete job {} handling: {:?}",
-                                                job.id(),
-                                                e
-                                            );
-                                        }
-
-                                        // Release permit when done
-                                        drop(permit);
-                                        completed.notify_one();
-                                    }.instrument(tracing::info_span!("twmq_worker", job_id, queue_name)));
-                                }
-                            }
-                            Err(e) => {
-                                // No jobs found, we hit an error
-                                tracing::error!("Failed to pop batch jobs: {:?}", e);
-                                tokio::select! {
-                                    biased;
-                                    _ = &mut shutdown_rx => break,
-                                    _ = sleep(Duration::from_millis(1000)) => {},
-                                }
-                            }
-                        };
-
-                    }
+        worker::start(
+            self,
+            &self.options,
+            QueueType::Single,
+            |queue, n| async move {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+                queue.acquire_batch(n, now).await
+            },
+            |queue, job, timer| {
+                let span = tracing::info_span!(
+                    "twmq_worker",
+                    job_id = job.id(),
+                    queue_name = queue.name()
+                );
+                async move {
+                    worker::execute(
+                        QueueType::Single,
+                        timer,
+                        queue.handler.as_ref(),
+                        &job,
+                        |result| queue.complete_job(&job, result),
+                    )
+                    .await;
                 }
-            }
-
-            // Graceful shutdown: wait for all active jobs to complete
-            tracing::info!(
-                "Waiting for {} active jobs to complete for queue: {}",
-                outer_queue_clone
-                    .options
-                    .local_concurrency
-                    .saturating_sub(semaphore.available_permits()),
-                outer_queue_clone.name()
-            );
-
-            // Acquire all permits to ensure no jobs are running
-            let _permits: Vec<_> = (0..outer_queue_clone.options.local_concurrency)
-                .map(|_| semaphore.clone().acquire_owned())
-                .collect::<futures::future::JoinAll<_>>()
-                .await
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| TwmqError::Runtime {
-                    message: format!("Failed to acquire permits during shutdown: {e}"),
-                })?;
-
-            tracing::info!(
-                "All jobs completed, worker shutdown complete for queue: {}",
-                outer_queue_clone.name()
-            );
-            Ok(())
-        });
-
-        WorkerHandle {
-            join_handle,
-            shutdown_tx,
-            queue: self.clone(),
-        }
+                .instrument(span)
+            },
+        )
     }
 
-    // Improved batch job popping - gets multiple jobs at once
+    #[cfg(test)]
     async fn pop_batch_jobs(
         self: &Arc<Self>,
         batch_size: usize,
     ) -> RedisResult<Vec<BorrowedJob<H::JobData>>> {
-        if batch_size > 0 && self.options.lease_duration.as_secs() == 0 {
-            return Err(redis::RedisError::from((
-                redis::ErrorKind::InvalidClientConfig,
-                "lease_duration must be at least 1 second",
-            )));
+        let sampled = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        self.pop_batch_at(batch_size, sampled).await
+    }
+
+    #[cfg(test)]
+    async fn pop_batch_at(
+        self: &Arc<Self>,
+        batch_size: usize,
+        sampled: Duration,
+    ) -> RedisResult<Vec<BorrowedJob<H::JobData>>> {
+        Ok(self
+            .acquire_batch(batch_size, sampled)
+            .await?
+            .finish()
+            .await)
+    }
+
+    async fn acquire_batch(
+        self: &Arc<Self>,
+        batch_size: usize,
+        sampled: Duration,
+    ) -> RedisResult<worker::Batch<BorrowedJob<H::JobData>>> {
+        if batch_size > 0 {
+            self.options.check_lease()?;
         }
 
         #[cfg(test)]
@@ -911,17 +734,10 @@ impl<H: DurableExecution> Queue<H> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pop_id = nanoid::nanoid!();
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
+        let now = sampled.as_secs();
         let keys = self.keys();
-        let results_from_lua: (
-            Vec<(String, String, String, String, String, String)>,
-            Vec<String>,
-            Vec<String>,
-        ) = timings::measure(
+        type Row = (String, Vec<u8>, String, String, String, String);
+        let results_from_lua: crate::job::PopReply<Row, String> = timings::measure(
             QueueType::Single,
             Phase::RedisPop,
             POP_BATCH_SCRIPT
@@ -932,11 +748,15 @@ impl<H: DurableExecution> Queue<H> {
                 .key(&keys.job_data_hash)
                 .key(&keys.pending_cancellation_set)
                 .key(&keys.failed_list)
-                .key(&keys.success_list)
-                .arg(now)
+                .key(&keys.dedupe_set)
+                .arg(deadline::score(sampled.as_millis()))
                 .arg(&pop_id)
                 .arg(batch_size)
                 .arg(self.options.lease_duration.as_secs())
+                .arg(self.generation.as_ref().map_or("1", |g| g.stamp.as_str()))
+                .arg(u8::from(
+                    self.options.idempotency_mode == crate::IdempotencyMode::Active,
+                ))
                 .invoke_async(&mut self.redis.clone()),
         )
         .await?;
@@ -945,13 +765,16 @@ impl<H: DurableExecution> Queue<H> {
 
         // Log individual lease timeouts and cancellations
         for job_id in &timed_out_jobs {
-            tracing::warn!(job_id = job_id, "Job lease expired, moved back to pending");
+            tracing::warn!(
+                job_id = job_id,
+                "Expired or retired job lease, moved back to pending"
+            );
         }
-        for job_id in &cancelled_jobs {
-            tracing::info!(job_id = job_id, "Job cancelled by user request");
+        let mut batch = worker::Batch::new(job_results.len());
+        for snapshot in cancelled_jobs {
+            let queue = self.clone();
+            batch.hook(async move { queue.process_cancelled_job(snapshot).await });
         }
-
-        let mut jobs = Vec::with_capacity(job_results.len());
         for (
             job_id_str,
             job_data_t_json,
@@ -961,7 +784,7 @@ impl<H: DurableExecution> Queue<H> {
             lease_token,
         ) in job_results
         {
-            match serde_json::from_str::<H::JobData>(&job_data_t_json) {
+            match serde_json::from_slice::<H::JobData>(&job_data_t_json) {
                 Ok(data_t) => {
                     let attempts: u32 = attempts_str.parse().unwrap_or(1); // Default or handle error
                     let created_at: u64 = created_at_str.parse().unwrap_or(now); // Default or handle error
@@ -980,19 +803,19 @@ impl<H: DurableExecution> Queue<H> {
                     let lease_key = self.lease_key_name(&job.id, &lease_token);
                     let borrowed =
                         BorrowedJob::new(job, lease_token).with_lease_keys(metadata_key, lease_key);
-                    jobs.push(borrowed);
+                    batch.jobs.push(borrowed);
                 }
                 Err(e) => {
                     // Log error: failed to deserialize job data T for job_id_str
                     tracing::error!(
                         job_id = job_id_str,
                         error = ?e,
-                        "Failed to deserialize job data. Spawning task to move job to failed state.",
+                        "Failed to deserialize job data, scheduling failure handling.",
                     );
 
                     let queue_clone = self.clone();
 
-                    tokio::spawn(async move {
+                    batch.hook(async move {
                         let job: Job<Option<H::JobData>> = Job {
                             id: job_id_str,
                             data: None,
@@ -1020,67 +843,19 @@ impl<H: DurableExecution> Queue<H> {
             }
         }
 
-        // Process cancelled jobs through hook system
-        for job_id in cancelled_jobs {
-            let queue_clone = self.clone();
-            tokio::spawn(async move {
-                if let Err(e) = queue_clone.process_cancelled_job(&job_id).await {
-                    tracing::error!(
-                        job_id = job_id,
-                        error = ?e,
-                        "Failed to process cancelled job"
-                    );
-                }
-            });
-        }
-
-        Ok(jobs)
+        Ok(batch)
     }
 
-    /// Process a cancelled job through the hook system with user cancellation error
-    async fn process_cancelled_job(&self, job_id: &str) -> Result<(), TwmqError> {
-        // Get job data for the cancelled job
-        match self.get_job(job_id).await? {
-            Some(job) => {
-                // Create cancellation error using the trait
-                let cancellation_error = H::ErrorData::user_cancelled();
-
-                // Create transaction pipeline for atomicity
-                let mut pipeline = redis::pipe();
-                pipeline.atomic();
-
-                // Create transaction context with mutable access to pipeline
-                let mut tx_context = TransactionContext::borrowed(&mut pipeline, self.name());
-
-                let fail_hook_data = FailHookData {
-                    error: &cancellation_error,
-                };
-
-                // Create a BorrowedJob with a dummy lease token since cancelled jobs don't have active leases
-                let borrowed_job = BorrowedJob::new(job, "cancelled".to_string());
-
-                // Call fail hook for user cancellation
-                self.handler
-                    .on_fail(&borrowed_job, fail_hook_data, &mut tx_context)
-                    .await;
-
-                // Execute the pipeline (just hook commands, job already moved to failed)
-                pipeline.query_async::<()>(&mut self.redis.clone()).await?;
-
-                tracing::info!(
-                    job_id = job_id,
-                    "Successfully processed job cancellation hooks"
-                );
-
-                Ok(())
-            }
-            None => {
-                tracing::warn!(
-                    job_id = job_id,
-                    "Cancelled job not found when trying to process hooks"
-                );
-                Ok(())
-            }
+    async fn process_cancelled_job(&self, row: crate::cancellation::Row) {
+        let id = row.0.clone();
+        if let Err(error) =
+            crate::cancellation::notify(self.handler.as_ref(), self.name(), &self.redis, row).await
+        {
+            tracing::error!(job_id = id, ?error, "Failed to process cancelled job");
+        }
+        // Apply the ordinary failed retention policy even on a bad payload.
+        if let Err(error) = self.post_fail_completion().await {
+            tracing::error!(job_id = id, ?error, "Failed to prune cancelled job");
         }
     }
 
@@ -1098,6 +873,30 @@ impl<H: DurableExecution> Queue<H> {
             .as_secs();
 
         let keys = self.keys();
+
+        if let Some(pending) = self.handler.drain_zset(job.data()) {
+            if self.options.idempotency_mode != IdempotencyMode::Active {
+                return Err(TwmqError::Runtime {
+                    message: "draining jobs require active deduplication".into(),
+                });
+            }
+            pipeline
+                .cmd("EVAL")
+                .arg(COMPLETE_DRAIN)
+                .arg(8)
+                .arg(pending)
+                .arg(lease_key)
+                .arg(&keys.active_hash)
+                .arg(meta_key)
+                .arg(&keys.dedupe_set)
+                .arg(&keys.pending_list)
+                .arg(&keys.success_list)
+                .arg(&keys.job_result_hash)
+                .arg(&job.job.id)
+                .arg(now)
+                .arg(serde_json::to_string(result)?);
+            return Ok(());
+        }
 
         // Delete the lease key to consume it
         pipeline.del(lease_key);
@@ -1168,70 +967,6 @@ impl<H: DurableExecution> Queue<H> {
             "successful",
         )
         .await
-    }
-
-    fn add_nack_operations(
-        &self,
-        job: &BorrowedJob<H::JobData>,
-        lease_key: &str,
-        meta_key: &str,
-        error: &H::ErrorData,
-        delay: Option<Duration>,
-        position: RequeuePosition,
-        pipeline: &mut Pipeline,
-    ) -> Result<(), TwmqError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let keys = self.keys();
-
-        // Delete the lease key to consume it
-        pipeline.del(lease_key);
-
-        // Remove from active and clear lease token
-        pipeline
-            .hdel(&keys.active_hash, &job.job.id)
-            .hdel(meta_key, "lease_token");
-
-        let error_record = JobErrorRecord {
-            attempt: job.job.attempts,
-            error,
-            details: JobErrorType::nack(delay, position),
-            created_at: now,
-        };
-
-        let error_json = crate::diagnostics::encode_record(&error_record)?;
-        crate::diagnostics::append_record(
-            pipeline,
-            &self.job_errors_list_name(&job.job.id),
-            error_json,
-        );
-
-        // Add to proper queue based on delay and position
-        if let Some(delay_duration) = delay {
-            let delay_until = now + delay_to_queue_seconds(delay_duration);
-
-            pipeline
-                .hset(meta_key, "reentry_position", position.as_str())
-                .zadd(&keys.delayed_zset, &job.job.id, delay_until);
-        } else {
-            match position {
-                RequeuePosition::First => {
-                    pipeline.lpush(&keys.pending_list, &job.job.id);
-                }
-                RequeuePosition::Last => {
-                    pipeline.rpush(&keys.pending_list, &job.job.id);
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn post_nack_completion(&self) -> Result<(), TwmqError> {
-        // No pruning needed for nack
-        Ok(())
     }
 
     fn add_fail_operations(
@@ -1309,6 +1044,7 @@ impl<H: DurableExecution> Queue<H> {
                 self.handler
                     .on_success(job, success_hook_data, &mut tx_context)
                     .await;
+                tx_context.check()?;
                 self.add_success_operations(
                     job,
                     &lease_key,
@@ -1330,34 +1066,55 @@ impl<H: DurableExecution> Queue<H> {
                 self.handler
                     .on_nack(job, nack_hook_data, &mut tx_context)
                     .await;
-                self.add_nack_operations(
-                    job,
-                    &lease_key,
-                    &meta_key,
-                    error,
-                    *delay,
-                    *position,
-                    &mut hook_pipeline,
-                )?;
+                tx_context.check()?;
+                let keys = self.keys();
+                return crate::requeue::Retry {
+                    redis: &self.redis,
+                    dedup: &keys.dedupe_set,
+                    lease: &lease_key,
+                    meta: &meta_key,
+                    errors: &self.job_errors_list_name(job.id()),
+                    active: &keys.active_hash,
+                    target: if delay.is_some() {
+                        &keys.delayed_zset
+                    } else {
+                        &keys.pending_list
+                    },
+                    lane: None,
+                    wake_on_arrival: delay
+                        .filter(|d| {
+                            self.options.idempotency_mode == IdempotencyMode::Active
+                                && self.handler.interruptible(error, *d)
+                        })
+                        .and_then(|_| self.handler.drain_zset(job.data())),
+                }
+                .commit(job, error, *delay, *position, hook_pipeline)
+                .await;
             }
             Err(JobError::Fail(error)) => {
                 let fail_hook_data = FailHookData { error };
                 self.handler
                     .on_fail(job, fail_hook_data, &mut tx_context)
                     .await;
+                tx_context.check()?;
                 self.add_fail_operations(job, &lease_key, &meta_key, error, &mut hook_pipeline)?;
             }
         }
 
-        if self
-            .transaction_connections
-            .commit_if_leased(QueueType::Single, &lease_key, hook_pipeline)
-            .await?
-        {
-            match &result {
-                Ok(_) => self.post_success_completion().await?,
-                Err(JobError::Nack { .. }) => self.post_nack_completion().await?,
-                Err(JobError::Fail(_)) => self.post_fail_completion().await?,
+        let owner = crate::transaction::Lease {
+            key: &lease_key,
+            meta: &meta_key,
+            active: &self.keys().active_hash,
+            dedup: &self.keys().dedupe_set,
+            lane: None,
+            id: job.id(),
+            token: &job.lease_token,
+        };
+        if owner.commit(&self.redis, hook_pipeline).await? {
+            if result.is_ok() {
+                self.post_success_completion().await?;
+            } else {
+                self.post_fail_completion().await?;
             }
         }
         Ok(())
@@ -1382,6 +1139,7 @@ impl<H: DurableExecution> Queue<H> {
         self.handler
             .on_queue_error(job, queue_error_hook_data, &mut tx_context)
             .await;
+        tx_context.check()?;
 
         // Add fail operations to pipeline
         let now = SystemTime::now()
@@ -1422,29 +1180,31 @@ impl<H: DurableExecution> Queue<H> {
             hook_pipeline.srem(&keys.dedupe_set, &job.id);
         }
 
-        if self
-            .transaction_connections
-            .commit_if_leased(QueueType::Single, &lease_key, hook_pipeline)
-            .await?
-        {
+        let owner = crate::transaction::Lease {
+            key: &lease_key,
+            meta: &meta_key,
+            active: &self.keys().active_hash,
+            dedup: &self.keys().dedupe_set,
+            lane: None,
+            id: &job.id,
+            token: lease_token,
+        };
+        if owner.commit(&self.redis, hook_pipeline).await? {
             self.post_fail_completion().await?;
         }
         Ok(())
     }
 
+    /// Release this ID only if it is no longer pending, delayed or active.
     pub async fn remove_from_dedupe_set(&self, job_id: &str) -> Result<(), TwmqError> {
-        let keys = self.keys();
-        self.redis
-            .clone()
-            .srem::<&str, &str, ()>(&keys.dedupe_set, job_id)
-            .await?;
-        Ok(())
+        self.keys()
+            .reset_dedup(Some(job_id), &mut self.redis.clone())
+            .await
     }
 
+    /// Clear terminal deduplication entries only on a drained queue.
     pub async fn empty_dedupe_set(&self) -> Result<(), TwmqError> {
-        let keys = self.keys();
-        self.redis.clone().del::<&str, ()>(&keys.dedupe_set).await?;
-        Ok(())
+        self.keys().reset_dedup(None, &mut self.redis.clone()).await
     }
 }
 

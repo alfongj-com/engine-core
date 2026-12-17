@@ -32,15 +32,4 @@ pub struct EoaExecutionOptions {
     #[schemars(with = "AddressDef")]
     #[schema(value_type = AddressDef)]
     pub from: Address,
-    // /// Maximum number of in-flight transactions for this EOA
-    // /// Controls how many transactions can be pending confirmation at once
-    // /// Defaults to 100 if not specified
-    // #[serde(default = "default_max_inflight")]
-    // pub max_inflight: u64,
-
-    // /// Maximum number of recycled nonces to keep
-    // /// When transactions fail, their nonces are recycled for reuse
-    // /// Defaults to 50 if not specified
-    // #[serde(default = "default_max_recycled_nonces")]
-    // pub max_recycled_nonces: u64,
 }

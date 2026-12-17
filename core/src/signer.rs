@@ -243,9 +243,11 @@ impl AccountSigner for EoaSigner {
         credentials: &SigningCredential,
     ) -> Result<String, EngineError> {
         match credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign EVM payloads".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign EVM payloads".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -295,6 +297,9 @@ impl AccountSigner for EoaSigner {
                 })?;
                 Ok(signature.to_string())
             }
+            SigningCredential::EvmPool { .. } => Err(EngineError::ValidationError {
+                message: "Pool signers are restricted to EOA transactions".into(),
+            }),
             SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
                 let signer = credentials.local_signer()?;
                 crate::credentials::validate_signer_address(
@@ -328,9 +333,11 @@ impl AccountSigner for EoaSigner {
         credentials: &SigningCredential,
     ) -> Result<String, EngineError> {
         match &credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign EVM payloads".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign EVM payloads".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -363,6 +370,9 @@ impl AccountSigner for EoaSigner {
                     })?;
                 Ok(signature.to_string())
             }
+            SigningCredential::EvmPool { .. } => Err(EngineError::ValidationError {
+                message: "Pool signers are restricted to EOA transactions".into(),
+            }),
             SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
                 let signer = credentials.local_signer()?;
                 crate::credentials::validate_signer_address(
@@ -389,10 +399,19 @@ impl AccountSigner for EoaSigner {
         transaction: &TypedTransaction,
         credentials: &SigningCredential,
     ) -> Result<String, EngineError> {
+        if let TypedTransaction::Eip7702(tx) = transaction {
+            crate::transaction::validate_direct_authorizations(
+                options.from,
+                &tx.authorization_list,
+                matches!(credentials, SigningCredential::EvmPool { .. }),
+            )?;
+        }
         match credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign EVM payloads".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign EVM payloads".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -425,7 +444,9 @@ impl AccountSigner for EoaSigner {
                     })?;
                 Ok(signature.to_string())
             }
-            SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
+            SigningCredential::EvmPool { .. }
+            | SigningCredential::PrivateKey(_)
+            | SigningCredential::Environment { .. } => {
                 let signer = credentials.local_signer()?;
                 crate::credentials::validate_signer_address(
                     Signer::address(&signer),
@@ -461,9 +482,11 @@ impl AccountSigner for EoaSigner {
             nonce,
         };
         match credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign EVM payloads".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign EVM payloads".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -495,6 +518,9 @@ impl AccountSigner for EoaSigner {
 
                 Ok(authorization.into_signed(signature))
             }
+            SigningCredential::EvmPool { .. } => Err(EngineError::ValidationError {
+                message: "Pool signers are restricted to EOA transactions".into(),
+            }),
             SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
                 let signer = credentials.local_signer()?;
                 crate::credentials::validate_signer_address(
@@ -539,6 +565,20 @@ pub struct SolanaSigner {
     pub iaw_client: IAWClient,
 }
 
+/// Only missing or changed key material can be fixed by restoring the
+/// deployment. A malformed message or co-signature is an input error.
+#[derive(Debug)]
+pub enum SolanaSigningError {
+    Invalid(EngineError),
+    Unavailable(EngineError),
+}
+
+impl From<EngineError> for SolanaSigningError {
+    fn from(error: EngineError) -> Self {
+        Self::Invalid(error)
+    }
+}
+
 impl SolanaSigner {
     /// Create a new Solana signer
     pub fn new(iaw_client: IAWClient) -> Self {
@@ -549,28 +589,33 @@ impl SolanaSigner {
     /// co-signatures; a partially signed transaction must supply every other signer.
     pub async fn sign_transaction(
         &self,
-        mut transaction: solana_transaction::versioned::VersionedTransaction,
+        transaction: solana_transaction::versioned::VersionedTransaction,
         from: solana_pubkey::Pubkey,
         credentials: &SigningCredential,
     ) -> Result<solana_transaction::versioned::VersionedTransaction, EngineError> {
+        self.try_sign(transaction, from, credentials)
+            .map_err(|error| match error {
+                SolanaSigningError::Invalid(e) | SolanaSigningError::Unavailable(e) => e,
+            })
+    }
+
+    pub fn try_sign(
+        &self,
+        mut transaction: solana_transaction::versioned::VersionedTransaction,
+        from: solana_pubkey::Pubkey,
+        credentials: &SigningCredential,
+    ) -> Result<solana_transaction::versioned::VersionedTransaction, SolanaSigningError> {
         use solana_signature::Signature;
         use solana_signer::Signer;
         let invalid = |message: &str| EngineError::ValidationError {
             message: message.into(),
         };
-        transaction
-            .sanitize()
-            .map_err(|_| invalid("Malformed Solana transaction or signature count"))?;
+        engine_solana_core::transaction::validate_fresh_transaction(&transaction)
+            .map_err(|error| invalid(&error.to_string()))?;
         let required = usize::from(transaction.message.header().num_required_signatures);
         let keys = transaction.message.static_account_keys();
         if required == 0 || keys.first() != Some(&from) {
-            return Err(invalid("Solana fee payer must match the requested signer"));
-        }
-        let keypair = credentials.solana_keypair()?;
-        if keypair.pubkey() != from {
-            return Err(invalid(
-                "Configured Solana key does not match the requested signer",
-            ));
+            return Err(invalid("Solana fee payer must match the requested signer").into());
         }
         let message = transaction.message.serialize();
         for (index, signature) in transaction.signatures.iter().enumerate() {
@@ -578,8 +623,20 @@ impl SolanaSigner {
                 continue;
             }
             if !signature.verify(keys[index].as_ref(), &message) {
-                return Err(invalid("Missing or invalid required Solana signature"));
+                return Err(invalid("Missing or invalid required Solana signature").into());
             }
+        }
+        let keypair = credentials
+            .solana_keypair()
+            .map_err(|error| match credentials {
+                SigningCredential::SolanaEnvironment { .. }
+                | SigningCredential::SolanaPool { .. } => SolanaSigningError::Unavailable(error),
+                _ => SolanaSigningError::Invalid(error),
+            })?;
+        if keypair.pubkey() != from {
+            return Err(SolanaSigningError::Unavailable(invalid(
+                "Configured Solana key does not match the requested signer",
+            )));
         }
         if transaction.signatures[0] == Signature::default() {
             transaction.signatures[0] = keypair.sign_message(&message);

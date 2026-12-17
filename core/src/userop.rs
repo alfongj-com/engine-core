@@ -81,9 +81,11 @@ impl UserOpSignerParams {
 impl UserOpSigner {
     pub async fn sign(&self, params: UserOpSignerParams) -> Result<Bytes, EngineError> {
         match &params.credentials {
-            SigningCredential::SolanaEnvironment { .. } => Err(EngineError::ValidationError {
-                message: "Solana credentials cannot sign UserOperations".into(),
-            }),
+            SigningCredential::SolanaEnvironment { .. } | SigningCredential::SolanaPool { .. } => {
+                Err(EngineError::ValidationError {
+                    message: "Solana credentials cannot sign UserOperations".into(),
+                })
+            }
             SigningCredential::Iaw {
                 auth_token,
                 thirdweb_auth,
@@ -124,6 +126,9 @@ impl UserOpSigner {
 
                 Ok(Bytes::copy_from_slice(&signature.as_bytes()))
             }
+            SigningCredential::EvmPool { .. } => Err(EngineError::ValidationError {
+                message: "Pool signers are restricted to EOA transactions".into(),
+            }),
             SigningCredential::PrivateKey(_) | SigningCredential::Environment { .. } => {
                 let digest = params.local_signing_digest()?;
                 let signer = params.credentials.local_signer()?;

@@ -21,12 +21,12 @@ fn proof(outcome: &str, checkpoint: u64) -> Value {
 fn remove_indexes(f: &Fixture) {
     let _owner = owner_lock(&f.path, false).unwrap();
     connection(&f.path, false).unwrap().execute_batch(
-        "DROP INDEX IF EXISTS terminal_evidence_id_sequence; DROP INDEX IF EXISTS attempts_id_sequence;"
+        "DROP INDEX IF EXISTS terminal_evidence_id_sequence; DROP INDEX IF EXISTS attempts_id_sequence; DROP INDEX IF EXISTS live_admission_ids; DROP INDEX IF EXISTS quarantined_admission_ids;"
     ).unwrap();
 }
 fn indexes(f: &Fixture) -> Vec<String> {
     let conn = connection(&f.path, true).unwrap();
-    let mut statement = conn.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name IN ('terminal_evidence_id_sequence','attempts_id_sequence') ORDER BY name").unwrap();
+    let mut statement = conn.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name IN ('terminal_evidence_id_sequence','attempts_id_sequence','live_admission_ids','quarantined_admission_ids') ORDER BY name").unwrap();
     let rows = statement
         .query_map([], |r| r.get(0))
         .unwrap()
@@ -60,8 +60,8 @@ async fn legacy_restart_indexes_preserve_wire_history_first_proof_and_conflict_h
     f.initialize().await;
     assert_eq!(
         indexes(&f).len(),
-        2,
-        "fresh initialization needs both indexes"
+        4,
+        "fresh initialization needs all query indexes"
     );
     let j = f.open().await;
     admit(&j, "eoa", "pending", request("pending")).await;
@@ -90,8 +90,16 @@ async fn legacy_restart_indexes_preserve_wire_history_first_proof_and_conflict_h
     let j = f.open().await; // Production migration, not a direct helper test.
     assert_eq!(snapshot(&f, "after.json"), before);
     assert_eq!(redis.get::<_, String>(&key).await.unwrap(), marker_before);
-    assert_eq!(indexes(&f).len(), 2);
+    assert_eq!(indexes(&f).len(), 4);
     for (sql, index) in [
+        (
+            "SELECT id FROM admissions WHERE state='admitted' AND id>? ORDER BY id LIMIT 16",
+            "live_admission_ids",
+        ),
+        (
+            "SELECT id FROM admissions WHERE state='quarantined' AND id>? ORDER BY id LIMIT 16",
+            "quarantined_admission_ids",
+        ),
         (
             "SELECT replay_key,payload FROM attempts WHERE id=? ORDER BY sequence DESC LIMIT 1",
             "attempts_id_sequence",
@@ -254,7 +262,7 @@ async fn legacy_second_index_failure_rolls_back_first_and_refuses_startup() {
             .unwrap();
     }
     let j = f.open().await;
-    assert_eq!(indexes(&f).len(), 2);
+    assert_eq!(indexes(&f).len(), 4);
     assert_eq!(snapshot(&f, "ddl-retry.json"), before);
     drop(j);
     f.cleanup(&[]).await;
@@ -270,7 +278,7 @@ async fn cancelled_startup_retains_owner_until_blocking_ddl_finishes() {
     // helper below is the same owned startup operation that open() awaits.
     j.db(|conn| {
         conn.execute_batch(
-            "DROP INDEX terminal_evidence_id_sequence; DROP INDEX attempts_id_sequence;",
+            "DROP INDEX terminal_evidence_id_sequence; DROP INDEX attempts_id_sequence; DROP INDEX live_admission_ids; DROP INDEX quarantined_admission_ids;",
         )?;
         Ok(())
     })
@@ -331,10 +339,81 @@ async fn cancelled_startup_retains_owner_until_blocking_ddl_finishes() {
     })
     .await
     .unwrap();
-    assert_eq!(indexes(&f).len(), 2);
+    assert_eq!(indexes(&f).len(), 4);
     drop(owner);
     let j = f.open().await;
     j.ensure_healthy().await.unwrap();
     drop(j);
     f.cleanup(&[]).await;
+}
+
+/// quick_check sees each of these as a physically valid database. No owner
+/// may run, acknowledge, or change epochs once the rows contradict each other.
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn startup_and_offline_recovery_reject_inconsistent_live_authority() {
+    for damage in [
+        "UPDATE admissions SET replay_key=NULL",
+        "DELETE FROM attempts",
+        "UPDATE attempts SET replay_key='different-binding'",
+        "INSERT INTO terminal_evidence(id,evidence) VALUES('s','{}')",
+        "INSERT INTO attempts(id,replay_key,digest,payload)
+         SELECT id,replay_key,'another-digest',payload FROM attempts",
+        "INSERT INTO solana_recovery VALUES('s','missing-digest',0,0)",
+        "PRAGMA foreign_keys=OFF; DELETE FROM admissions",
+    ] {
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        let signature = solana_signature::Signature::from([7u8; 64]).to_string();
+        admit(&j, "solana", "s", request("s")).await;
+        j.before_broadcast(
+            "solana",
+            "s",
+            &format!("solana:devnet:{signature}"),
+            json!({"chainId":"devnet","signature":signature,"attempt":{
+                "signature":signature,"signed_transaction":"retained"}}),
+        )
+        .await
+        .unwrap();
+        drop(j);
+        let healthy = open_result(&f).await.unwrap();
+        drop(healthy);
+        let conn = connection(&f.path, false).unwrap();
+        conn.execute_batch(damage).unwrap();
+        let check: String = conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+        let before = control(&conn).unwrap();
+        let mut redis = redis_connection(&f.url).await.unwrap();
+        let marker: String = redis.get(before.key()).await.unwrap();
+        let fresh = format!("refuse_{}", uuid::Uuid::new_v4().simple());
+        let replacement = Some(fresh.clone());
+        for result in [
+            open_result(&f).await.map(drop),
+            RecoveryJournal::reattach(&f.path, &f.url, before.namespace.clone())
+                .await
+                .map(drop),
+            RecoveryJournal::recover(&f.path, &f.url, replacement.clone())
+                .await
+                .map(drop),
+        ] {
+            assert!(
+                matches!(result,Err(RecoveryError::RecoveryRequired(message))
+                if message.starts_with("inconsistent recovery history")),
+                "{damage}"
+            );
+        }
+        assert!(control(&conn).unwrap() == before);
+        assert_eq!(redis.get::<_, String>(before.key()).await.unwrap(), marker);
+        assert!(
+            !redis
+                .exists::<_, bool>(marker_key(&replacement))
+                .await
+                .unwrap()
+        );
+        drop(conn);
+        f.cleanup(&[&fresh]).await;
+    }
 }

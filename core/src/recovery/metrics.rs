@@ -17,7 +17,24 @@ static DURATIONS: LazyLock<HistogramVec> = LazyLock::new(|| {
     .expect("static journal metric definition")
 });
 
+static GROUPS: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "tw_engine_journal_group_size",
+            "Intents or health probes per journal group, including read-only and rejected operations.",
+        )
+        .buckets(vec![1., 2., 4., 8., 16., 32., 64., 128.]),
+        &["operation"],
+    )
+    .expect("static journal group metric definition")
+});
+
+pub(super) fn group(operation: &'static str, rows: usize) {
+    GROUPS.with_label_values(&[operation]).observe(rows as f64);
+}
+
 pub fn register(registry: &Registry) -> Result<(), prometheus::Error> {
+    registry.register(Box::new(GROUPS.clone()))?;
     registry.register(Box::new(DURATIONS.clone()))
 }
 

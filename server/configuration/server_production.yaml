@@ -21,9 +21,5 @@ queue:
   webhook_workers: 300
   external_bundler_send_workers: 100
   userop_confirm_workers: 100
-  local_concurrency: 100
   polling_interval_ms: 100
   lease_duration_seconds: 600
-  always_poll: false
-  max_success: 1000
-  max_failed: 10000

@@ -50,6 +50,7 @@ impl SigningCredential {
                 .map_err(|_| EngineError::ValidationError {
                     message: "Invalid local EVM signing key".into(),
                 }),
+            Self::EvmPool { pool, address, .. } => crate::pools::configured()?.evm(pool, address),
             Self::Environment { address } => {
                 let signer = environment_signer()?;
                 validate_signer_address(signer.address(), *address)?;
@@ -71,6 +72,9 @@ impl SigningCredential {
 
     pub fn solana_keypair(&self) -> Result<solana_keypair::Keypair, EngineError> {
         use solana_signer::Signer;
+        if let Self::SolanaPool { pool, public_key } = self {
+            return crate::pools::configured()?.solana(pool, public_key);
+        }
         let Self::SolanaEnvironment { public_key } = self else {
             return Err(EngineError::ValidationError {
                 message: "A configured Solana signer is required".into(),
@@ -113,6 +117,19 @@ pub enum SigningCredential {
     /// Note: This should only be used in test environments
     #[serde(skip)]
     PrivateKey(PrivateKeySigner),
+    // Append new variants to preserve older ordinal encodings. Engine uses JSON.
+    /// Pool references are public. They never carry a key, token, index or path.
+    EvmPool {
+        pool: String,
+        address: Address,
+        /// Public execution policy pinned with the pool assignment, even
+        /// before the first network checkpoint has been accepted.
+        finality: crate::finality::FinalityPolicy,
+    },
+    SolanaPool {
+        pool: String,
+        public_key: solana_pubkey::Pubkey,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -258,6 +275,16 @@ pub fn validate_signer_address(actual: Address, requested: Address) -> Result<()
 impl std::fmt::Debug for SigningCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::EvmPool { pool, address, .. } => f
+                .debug_struct("EvmPool")
+                .field("pool", pool)
+                .field("address", address)
+                .finish(),
+            Self::SolanaPool { pool, public_key } => f
+                .debug_struct("SolanaPool")
+                .field("pool", pool)
+                .field("public_key", public_key)
+                .finish(),
             Self::SolanaEnvironment { public_key } => f
                 .debug_struct("SolanaEnvironment")
                 .field("public_key", public_key)
@@ -294,14 +321,16 @@ fn environment_solana_keypair() -> Result<solana_keypair::Keypair, EngineError> 
     };
     let path = std::env::var_os("ENGINE_SOLANA_KEYPAIR_FILE").ok_or_else(invalid)?;
     let file = std::fs::File::open(path).map_err(|_| invalid())?;
-    let mut encoded = Vec::new();
+    let mut encoded = zeroize::Zeroizing::new(Vec::new());
     file.take(4097)
         .read_to_end(&mut encoded)
         .map_err(|_| invalid())?;
     if encoded.len() > 4096 {
         return Err(invalid());
     }
-    let bytes: Vec<u8> = serde_json::from_slice(&encoded).map_err(|_| invalid())?;
+    let bytes = zeroize::Zeroizing::new(
+        serde_json::from_slice::<Vec<u8>>(&encoded).map_err(|_| invalid())?,
+    );
     solana_keypair::Keypair::try_from(bytes.as_slice()).map_err(|_| invalid())
 }
 

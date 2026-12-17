@@ -1,6 +1,6 @@
 # Recovery authority and restartable Redis publication
 
-**Scope: schema3 runtime and finite models. See the [PR handoff](../WORK_IN_PROGRESS.md) for validation results.**
+This covers the schema 3 runtime and its finite models. See [local verification](../LOCAL_TESTING.md) for reproducible fault scenarios.
 
 ## Claim and limits
 
@@ -9,7 +9,7 @@ Two finite models cover different parts of the protocol:
 - [DisasterRecovery](tla/DisasterRecovery.tla) separates admitted identity, exact
   attempts, Redis projection, network delivery and independent chain effects.
 - [DisasterRecoveryProjection](tla/DisasterRecoveryProjection.tla) expands the
-  pending-checkpoint protocol: SQL commit, Redis CAS, independent observation,
+  pending-checkpoint protocol: SQL commit, Redis CAS, readback,
   SQL acknowledgement, caller return, cancellation, restart and schema migration.
 
 Neither is a Rust refinement proof, a composition theorem, a throughput result,
@@ -32,12 +32,24 @@ their original schema until acknowledged.
 A numeric checkpoint gap alone is never evidence of an interrupted transition.
 
 The health gate accepts only the recorded predecessor or target from the same
-Redis process acting as primary. It applies an idempotent CAS, observes the
-result, then compare-deletes the pending record in a second FULL SQLite commit.
-**Only after that acknowledgement may the caller obtain permission.** A lost
-CAS response remains blocked and retryable; it is not evidence that the CAS
-failed. Positive token, process or role contradictions and existing durable
-halts remain fenced.
+Redis process acting as primary. The CAS checks the marker, role and run ID
+in one Lua invocation, including retries where the target already exists.
+A reconnect cannot splice an old process observation onto a new primary.
+The publishing Redis transaction runs the script followed by separate
+`INFO server`, `INFO replication` and `GET` commands. The owner must see the
+correct CAS result and the expected process, primary role and target
+before it compare-deletes the pending record in a second FULL SQLite commit.
+It then reads Redis again in a **separate** transaction. Only a successful
+post-acknowledgement check releases permission.
+
+The model permits additional interleavings between `Publish` and `Observe`.
+The implementation prevents other clients from interleaving these commands
+in a successful EXEC. It does not assume rollback on a Redis command error.
+A missing publication response leaves the exact pending record retryable.
+A lost final read after the SQL acknowledgement has no such exception.
+[Transport tests](../core/src/recovery/projection_transport_tests.rs) drop
+each real EXEC response in turn. Neither case may return a grant. Positive
+token, process or role contradictions and existing durable halts stay fenced.
 
 An Engine restart under the same Redis process may finish publication from either
 recorded token. It does not enqueue
@@ -165,8 +177,8 @@ filled by one chain. Health repairs are owned operations with a separate bounded
 admission semaphore. No Tokio fairness or elapsed-time theorem is claimed.
 
 The review fixes leave the authority transitions unchanged. Unscoped health
-checks use separate bounded capacity, and 4337/7702 workers carry their chain
-scope. Idle scheduling lanes may be reused only after all references are gone;
+checks use separate bounded capacity, and ERC-4337 workers carry their chain
+scope. Bundled EIP-7702 queues are disabled. Idle scheduling lanes may be reused only after all references are gone;
 live overflow work must not acquire a second lane for the same chain. Ownership
 registration fails fast when shutdown has queued its exclusive drain, releasing
 any lane/health permits rather than waiting on an inverted lock order. These

@@ -66,35 +66,59 @@ pub(crate) async fn assess<R: TxReceipt>(
     receipt: &TransactionReceipt<R>,
 ) -> Result<FinalityAssessment, EngineError> {
     // Do not postpone deep-reorg detection until a new receipt reaches finality.
-    let mut previous = check_continuity(chain).await?;
-    let assessment = finality::assess_receipt_finality(chain, hash, receipt).await?;
-    let FinalityAssessment::Finalized(ref evidence) = assessment else {
-        return Ok(assessment);
+    let previous = check_continuity(chain).await?;
+    chain.finality_policy().validate(chain.chain_id())?;
+    let Some(block) = finality::ReceiptBlock::from_receipt(hash, receipt)? else {
+        return Ok(FinalityAssessment::Pending { canonical: false });
     };
-    let Some(journal) = recovery::global() else {
-        return Ok(assessment);
-    };
-    // CAS avoids accepting a checkpoint that raced another worker's observation.
-    // A race is transient; never spin indefinitely or downgrade the proof.
-    for retry in 0..3 {
-        if retry > 0 {
-            previous = check_continuity(chain).await?;
-        }
-        if previous
+    assess_page(chain, previous, &[block])
+        .await?
+        .pop()
+        .ok_or_else(|| unavailable("Missing receipt assessment"))?
+}
+
+/// One compare-and-swap for the shared boundary. An external advance
+/// invalidates the entire read set. Recheck both continuity and the receipts
+/// before trying again, with a finite budget under sustained contention.
+pub(crate) async fn assess_page(
+    chain: &impl Chain,
+    mut previous: Option<FinalityEvidence>,
+    blocks: &[finality::ReceiptBlock],
+) -> Result<Vec<Result<FinalityAssessment, EngineError>>, EngineError> {
+    for attempt in 1..=3 {
+        let mut results = finality::assess_receipt_blocks(chain, blocks).await;
+        let Some(journal) = recovery::global() else {
+            return Ok(results);
+        };
+        let Some(evidence) = results.iter().find_map(|result| match result {
+            Ok(FinalityAssessment::Finalized(evidence)) => Some(evidence),
+            _ => None,
+        }) else {
+            return Ok(results);
+        };
+        let regressed = previous
             .as_ref()
-            .is_some_and(|old| evidence.checkpoint_number < old.checkpoint_number)
+            .is_some_and(|old| evidence.checkpoint_number < old.checkpoint_number);
+        if !regressed
+            && journal
+                .commit_checkpoint(chain.chain_id(), previous, evidence.clone())
+                .await
+                .map_err(crate::recovery::from_journal_error)?
         {
-            return Ok(FinalityAssessment::Pending { canonical: true });
+            return Ok(results);
         }
-        if journal
-            .commit_checkpoint(chain.chain_id(), previous.clone(), evidence.clone())
-            .await
-            .map_err(crate::recovery::from_journal_error)?
-        {
-            return Ok(assessment);
+        if regressed || attempt == 3 {
+            // A lagging provider or lost race never downgrades a stored proof.
+            for result in &mut results {
+                if matches!(result, Ok(FinalityAssessment::Finalized(_))) {
+                    *result = Ok(FinalityAssessment::Pending { canonical: true });
+                }
+            }
+            return Ok(results);
         }
+        previous = check_continuity(chain).await?;
     }
-    Ok(FinalityAssessment::Pending { canonical: true })
+    unreachable!("the last attempt returns without retrying")
 }
 
 /// A receipt hash alone cannot authorize cleanup of a different Redis nonce.

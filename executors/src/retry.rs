@@ -3,7 +3,7 @@ use engine_core::error::{EngineError, RpcErrorKind};
 /// Determines if an error should be retried based on its type and content.
 pub(crate) fn is_build_error_retryable(e: &EngineError) -> bool {
     match e {
-        // Standard RPC errors - don't retry client errors (4xx)
+        // Timeouts and throttling are temporary even within the 4xx range.
         EngineError::RpcError { kind, .. } => !is_client_error(kind),
 
         // Paymaster and Bundler errors - more restrictive retry policy
@@ -19,17 +19,20 @@ pub(crate) fn is_build_error_retryable(e: &EngineError) -> bool {
 /// Check if an RPC error represents a client error (4xx) that shouldn't be retried.
 fn is_client_error(kind: &RpcErrorKind) -> bool {
     match kind {
-        RpcErrorKind::TransportHttpError { status, .. } if *status >= 400 && *status < 500 => true,
+        RpcErrorKind::TransportHttpError { status, .. } => permanent_http_error(*status),
         RpcErrorKind::UnsupportedFeature { .. } => true,
         _ => false,
     }
 }
 
+fn permanent_http_error(status: u16) -> bool {
+    (400..500).contains(&status) && !matches!(status, 408 | 429)
+}
+
 /// Determine if an RPC error from paymaster/bundler should be retried.
 pub(crate) fn is_retryable_rpc_error(kind: &RpcErrorKind) -> bool {
     match kind {
-        // Don't retry client errors (4xx)
-        RpcErrorKind::TransportHttpError { status, .. } if *status >= 400 && *status < 500 => false,
+        RpcErrorKind::TransportHttpError { status, .. } if permanent_http_error(*status) => false,
 
         // Don't retry 500 errors that contain revert data (contract reverts)
         RpcErrorKind::TransportHttpError { status: 500, body } => !contains_revert_data(body),
@@ -64,6 +67,5 @@ fn is_non_retryable_rpc_code(code: i64) -> bool {
         code,
         -32000 // Invalid input / execution error
         | -32001 // Chain does not exist / invalid chain
-        | -32603 // Internal error (often indicates invalid params)
     )
 }

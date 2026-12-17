@@ -1,23 +1,45 @@
 """Offline adversarial checks for the cross-binary EOA identity oracle."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 
+from local_journal import read_journal
 from local_eoa_recovery import capture_intent_hashes, verify_original_receipt
 
 
 class OriginalIntentBindingTests(unittest.TestCase):
     def snapshot(self, rows, ids, pending):
         with tempfile.TemporaryDirectory() as directory:
-            journal = Path(directory) / "journal.sqlite"
-            with sqlite3.connect(journal) as db:
+            journal = Path(directory) / "journal #1?.sqlite"
+            with closing(sqlite3.connect(journal)) as db, db:
                 db.execute("CREATE TABLE attempts(sequence INTEGER PRIMARY KEY,id TEXT,payload TEXT)")
                 db.executemany("INSERT INTO attempts(id,payload) VALUES(?,?)", [
                     (transaction_id, json.dumps({"transactionHash": transaction_hash, "nonce": nonce}))
                     for transaction_id, transaction_hash, nonce in rows])
             return capture_intent_hashes(journal, ids, pending)
+
+    def test_journal_probe_never_creates_a_file_and_closes_after_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot #1%20?.sqlite"
+            with self.assertRaises(sqlite3.OperationalError):
+                with read_journal(path):
+                    self.fail("A missing journal must not open")
+            self.assertEqual(list(path.parent.iterdir()), [])
+            with closing(sqlite3.connect(path)) as setup:
+                setup.execute("CREATE TABLE attempts(id TEXT)")
+            with read_journal(path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM attempts").fetchone(), (0,))
+            with self.assertRaises(sqlite3.ProgrammingError):
+                db.execute("SELECT 1")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                with read_journal(path) as db:
+                    db.execute("INSERT INTO attempts VALUES ('unexpected')")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                db.execute("SELECT 1")
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
     def pending(self, *hashes_and_nonces):
         return [{"hash": transaction_hash, "nonce": hex(nonce)} for transaction_hash, nonce in hashes_and_nonces]

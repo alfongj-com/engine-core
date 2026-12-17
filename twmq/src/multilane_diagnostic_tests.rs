@@ -24,7 +24,7 @@ async fn pop(queue: &Arc<MultilaneQueue<Handler>>) -> BorrowedJob<u64> {
     queue.pop_batch_jobs(1).await.unwrap().pop().unwrap().1
 }
 fn nack(cycle: usize) -> JobResult<u64, DiagnosticError> {
-    let error = if cycle % 2 == 0 {
+    let error = if cycle.is_multiple_of(2) {
         DiagnosticError::WorkRemaining { cycle }
     } else {
         DiagnosticError::Remote {
@@ -100,14 +100,13 @@ async fn diagnostics_bound_mixed_nacks_keep_order_attempts_and_existing_expiry()
             .unwrap(),
         ["tail", "target"]
     );
-    // Preserve existing multilane RPOP semantics; this diagnostic-only patch
-    // does not repair its pre-existing Last/RPUSH priority reversal.
-    let target = pop(&queue).await;
-    assert_eq!(target.id(), "target");
-    queue.complete_job(&target, Ok(1)).await.unwrap();
+    // The diagnostic writes must leave the "last" retry behind older work.
     let tail = pop(&queue).await;
     assert_eq!(tail.id(), "tail");
     queue.complete_job(&tail, Ok(2)).await.unwrap();
+    let target = pop(&queue).await;
+    assert_eq!(target.id(), "target");
+    queue.complete_job(&target, Ok(1)).await.unwrap();
     assert_eq!(
         conn.get::<_, usize>(&queue.handler.counter).await.unwrap(),
         count + 1
@@ -222,7 +221,7 @@ async fn diagnostics_oversize_nack_fail_and_queue_error_preserve_transitions() {
                 .await
                 .unwrap();
             assert!(
-                conn.zscore::<_, _, Option<u64>>(queue.lane_delayed_zset_name("lane"), site)
+                conn.zscore::<_, _, Option<f64>>(queue.lane_delayed_zset_name("lane"), site)
                     .await
                     .unwrap()
                     .is_some()

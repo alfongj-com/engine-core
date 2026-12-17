@@ -43,7 +43,7 @@ import urllib.parse
 import uuid
 
 from local_eoa_recovery import FROM, TO, ROOT, stop
-from local_solana_recovery import port
+from local_solana_recovery import port, validator_ports
 from capacity_faults import KeepAliveHttp, FaultError
 from capacity_resource_guard import (Budget, ResourcePolicy, GuardMonitor, ProviderAvailability,
                                      resource_probe, provider_probe, GIB, MIB)
@@ -664,6 +664,7 @@ class Campaign:
             "http_concurrency": args.http_concurrency, "rpc_proxy_concurrency": args.proxy_concurrency,
             "max_schedule_lag_ms": args.max_schedule_lag_ms,
             "eoa_max_inflight_per_wallet": args.max_inflight, "solana_workers": args.solana_workers,
+            "eoa_preparation_concurrency": args.eoa_preparation_concurrency,
             "eoa_broadcast_concurrency": args.eoa_broadcast_concurrency,
             "solana_confirmation_poll_seconds": args.solana_confirmation_poll_seconds,
             "mixed": args.mixed, "chaos": args.chaos, "log_directory": str(self.logs),
@@ -961,6 +962,7 @@ class Campaign:
             "APP__QUEUE__EXECUTION_NAMESPACE": self.namespace, "APP__QUEUE__LOCAL_CONCURRENCY": "4",
             "APP__QUEUE__POLLING_INTERVAL_MS": "20", "APP__QUEUE__LEASE_DURATION_SECONDS": str(self.args.queue_lease_seconds),
             "APP__QUEUE__EOA_MAX_INFLIGHT": str(self.args.max_inflight),
+            "APP__QUEUE__EOA_PREPARATION_CONCURRENCY": str(self.args.eoa_preparation_concurrency),
             "APP__QUEUE__EOA_BROADCAST_CONCURRENCY": str(self.args.eoa_broadcast_concurrency),
             "APP__QUEUE__EOA_EXECUTOR_WORKERS": str(sum(p["family"] == "evm" for p in self.profiles.values()) or 1),
             "APP__QUEUE__SOLANA_EXECUTOR_WORKERS": str(self.args.solana_workers),
@@ -1042,7 +1044,7 @@ class Campaign:
         self.spawn("solana", [binary / "solana-test-validator", "--quiet", "--reset", "--ledger", self.logs / "solana-ledger",
                               "--limit-ledger-size", SOLANA_LEDGER_SHRED_LIMIT,
                               "--rpc-port", rpc_port, "--faucet-port", faucet, "--gossip-port", gossip,
-                              "--dynamic-port-range", self.args.solana_dynamic_ports, "--bind-address", "127.0.0.1"])
+                              "--dynamic-port-range", self.args.solana_dynamic_ports or validator_ports(), "--bind-address", "127.0.0.1"])
         upstream = f"http://127.0.0.1:{rpc_port}"
         node = Rpc(upstream)
         wait_until(lambda: node.call("getHealth", []) == "ok", 120)
@@ -2066,7 +2068,7 @@ def arguments(argv=None):
     parser.add_argument("--anvil-bin", default=os.environ.get("ANVIL_BIN", "anvil"))
     parser.add_argument("--redis-bin", default=os.environ.get("REDIS_SERVER_BIN", "redis-server"))
     parser.add_argument("--solana-bin-dir", type=Path)
-    parser.add_argument("--solana-dynamic-ports", default="25000-25200")
+    parser.add_argument("--solana-dynamic-ports", help="Override the auto-selected local validator range")
     parser.add_argument("--seconds", type=float, default=300)
     parser.add_argument("--drain-seconds", type=float, default=300)
     parser.add_argument("--warmup-seconds", type=float, default=60)
@@ -2076,7 +2078,9 @@ def arguments(argv=None):
     parser.add_argument("--max-inflight", type=int, default=4096)
     parser.add_argument("--queue-lease-seconds", type=int, default=600,
                         help="Fixed queue lease, 1..3600 seconds; default 600 matches production; use 10 only for explicit short-lease stress")
-    parser.add_argument("--eoa-broadcast-concurrency", type=int, default=32, help="Bounded concurrent EOA RPC sends1..128; preparation stays32")
+    parser.add_argument("--eoa-broadcast-concurrency", type=int, default=32, help="EOA send limit per worker (1–128)")
+    parser.add_argument("--eoa-preparation-concurrency", type=int, default=32,
+                        help="EOA preparation limit per worker (1–128)")
     parser.add_argument("--solana-workers", type=int, default=100)
     parser.add_argument("--solana-confirmation-poll-seconds", type=int, default=1, help="Experimental runtime setting; accepted-send/status polling interval1..5s")
     parser.add_argument("--http-concurrency", type=int, default=64)
@@ -2155,6 +2159,7 @@ def arguments(argv=None):
     if args.solana_park_every and "solana" not in profiles: raise ValueError("Solana sparse rejection requires Solana profile")
     ranges = [(args.seconds, 1, 3600), (args.drain_seconds, 1, 3600), (args.sample_seconds, .1, 60),
               (args.http_timeout, .1, 60), (args.max_inflight, 1, 4096), (args.solana_workers, 1, 1000),
+              (args.eoa_preparation_concurrency, 1, 128),
               (args.queue_lease_seconds, 1, 3600), (args.eoa_broadcast_concurrency, 1, 128), (args.http_concurrency, 1, 1024), (args.proxy_concurrency, 1, 1024), (args.reconcile_concurrency, 1, 128),
               (args.chaos_after, 1, 250000), (args.fault_count, 0, 250000),
               (args.duplicate_count, 0, 250000), (args.max_intents, 1, 500000), (args.max_schedule_lag_ms, 0, 1000),

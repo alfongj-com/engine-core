@@ -1,4 +1,5 @@
 use alloy::{
+    consensus::Transaction,
     primitives::B256,
     providers::{Provider, RootProvider},
     rpc::types::BlockNumberOrTag,
@@ -24,14 +25,12 @@ use crate::{
             error::{EoaExecutorWorkerError, should_update_balance_threshold},
         },
     },
+    metrics::{ExecutorOperation, measure_eoa},
 };
 
-const FINALITY_POLL_INTERVAL_MS: u64 = 5_000;
-// Four times the 50 tx/s target leaves capacity for provisional/absent reads
-// and catch-up. These are read budgets, not a chain throughput guarantee.
-const MAX_RECEIPTS_PER_POLL: usize = 1024;
+use super::dispatch::{self, MAX_RECEIPTS_PER_POLL};
+
 const RECEIPT_RPC_CONCURRENCY: usize = 32;
-const FINALITY_RPC_CONCURRENCY: usize = 8;
 
 const NONCE_STALL_LIMIT_MS: u64 = 60_000; // 1 minute in milliseconds - after this time, attempt gas bump
 
@@ -47,6 +46,7 @@ pub struct ConfirmedTransactionWithRichReceipt {
 /// Missing or failed receipt reads are unknown outcomes. The store may only
 /// requeue a different intent when a known receipt proves same-nonce replacement.
 async fn fetch_confirmed_transaction_receipts(
+    chain_id: u64,
     provider: &RootProvider,
     submitted_txs: Vec<SubmittedTransactionDehydrated>,
 ) -> Vec<ConfirmedTransactionWithRichReceipt> {
@@ -59,7 +59,9 @@ async fn fetch_confirmed_transaction_receipts(
             }
         };
         Some(async move {
-            match provider.get_transaction_receipt(hash).await {
+            match measure_eoa(chain_id, ExecutorOperation::RpcSettlementReceipt, async {
+                provider.get_transaction_receipt(hash).await
+            }).await {
                 Ok(Some(receipt)) if receipt.transaction_hash == hash => Some(ConfirmedTransactionWithRichReceipt {
                     nonce: tx.nonce,
                     transaction_hash: tx.transaction_hash.clone(),
@@ -339,24 +341,29 @@ impl<C: Chain> EoaExecutorWorker<C> {
             None => self.get_eoa_health().await?,
         };
         let now = EoaExecutorStore::now();
-        if now.saturating_sub(health.last_finality_poll_at) < FINALITY_POLL_INTERVAL_MS {
+        if !dispatch::poll_due(now, health.last_finality_poll_at, health.fast_finality_poll) {
             return Ok(CleanupReport::default());
         }
-        // Bound failed/unknown continuity reads by the same polling cadence.
+        // Spend the hint before the continuity and receipt reads. An error, crash or incomplete
+        // page leaves the ordinary interval for the next attempt.
+        health.fast_finality_poll = false;
         health.last_finality_poll_at = now;
         self.store.update_health_data(&health).await?;
         // Check prior settled history even if this wallet currently has no
         // receipt candidates (for example latest nonce fell after a deep reorg).
-        crate::finality::check_continuity(&self.chain)
+        let previous = crate::finality::check_continuity(&self.chain)
             .await
             .map_err(crate::recovery::eoa_error)?;
-        let candidate_count =
-            receipt_candidate_count(&self.chain, self.eoa, transaction_counts.latest)
-                .await
-                .map_err(|inner_error| EoaExecutorWorkerError::RpcError {
-                    message: "Finality candidate nonce unavailable".into(),
-                    inner_error,
-                })?;
+        let candidate_count = measure_eoa(
+            self.chain_id,
+            ExecutorOperation::FinalityCandidates,
+            receipt_candidate_count(&self.chain, self.eoa, transaction_counts.latest),
+        )
+        .await
+        .map_err(|inner_error| EoaExecutorWorkerError::RpcError {
+            message: "Finality candidate nonce unavailable".into(),
+            inner_error,
+        })?;
         let (waiting_txs, next_offset) = self
             .store
             .get_submitted_transaction_page(
@@ -373,63 +380,47 @@ impl<C: Chain> EoaExecutorWorker<C> {
             return Ok(CleanupReport::default());
         }
 
-        // Fetch receipts and categorize transactions
+        let requested = waiting_txs.len();
         let confirmed_txs =
-            fetch_confirmed_transaction_receipts(self.chain.provider(), waiting_txs).await;
+            fetch_confirmed_transaction_receipts(self.chain_id, self.chain.provider(), waiting_txs)
+                .await;
 
         // Process confirmed transactions
         let mut successes = Vec::new();
-        // Block evidence is shared only within this cycle. Distinct blocks are
-        // checked concurrently with a separate bound; no stale/global cache can
-        // suppress continuity checks or cross endpoint/policy boundaries.
-        let mut blocks = std::collections::HashMap::new();
-        for tx in &confirmed_txs {
-            use alloy::consensus::TxReceipt;
-            if tx
-                .receipt
-                .inner
-                .status_or_post_state()
-                .as_eip658()
-                .is_some()
-            {
-                blocks
-                    .entry((tx.receipt.block_number, tx.receipt.block_hash))
-                    .or_insert_with(|| tx.receipt.clone());
-            }
-        }
-        let block_assessments: std::collections::HashMap<_, _> =
-            futures::stream::iter(blocks.into_iter().map(|(key, receipt)| async move {
-                (
-                    key,
-                    crate::finality::assess(&self.chain, receipt.transaction_hash, &receipt).await,
-                )
-            }))
-            .buffer_unordered(FINALITY_RPC_CONCURRENCY)
-            .collect()
-            .await;
+        // Share only within this endpoint, policy and poll. Receipt lookup
+        // already matched each durable transaction hash. Validate execution
+        // status per receipt before grouping by exact block identity.
+        let mut positions = std::collections::HashMap::new();
+        let mut blocks = Vec::new();
+        let mut checked = Vec::with_capacity(confirmed_txs.len());
         for tx in confirmed_txs {
-            use alloy::consensus::TxReceipt;
-            if tx
-                .receipt
-                .inner
-                .status_or_post_state()
-                .as_eip658()
-                .is_none()
-            {
-                continue;
-            }
-            let expected_hash = tx.receipt.transaction_hash;
-            let key = (tx.receipt.block_number, tx.receipt.block_hash);
-            let Some(assessment) = block_assessments.get(&key) else {
+            let Ok(Some(block)) = engine_core::finality::ReceiptBlock::from_receipt(
+                tx.receipt.transaction_hash,
+                &tx.receipt,
+            ) else {
                 continue;
             };
+            let position = *positions.entry(block).or_insert_with(|| {
+                blocks.push(block);
+                blocks.len() - 1
+            });
+            checked.push((tx, position));
+        }
+        let block_assessments = crate::finality::assess_page(&self.chain, previous, &blocks)
+            .await
+            .map_err(crate::recovery::eoa_error)?;
+        // Queue a bounded number of terminal decisions together. Keep the
+        // transaction, its receipt and its policy witness in the same future.
+        let candidates = checked.into_iter().filter_map(|(tx, position)| {
+            let expected_hash = tx.receipt.transaction_hash;
+            let assessment = block_assessments.get(position)?;
             let finality = match assessment {
                 Ok(FinalityAssessment::Finalized(evidence)) => evidence.clone(),
-                Ok(_) => continue, // Inclusion/orphaning never authorizes cleanup or a new nonce.
+                Ok(_) => return None, // Inclusion/orphaning never authorizes cleanup or a new nonce.
                 Err(error) => {
                     tracing::warn!(transaction_id = tx.transaction_id, error = %error,
                         "Finality unavailable; preserving submitted identity");
-                    continue;
+                    return None;
                 }
             };
             let (kind, id) = if tx.transaction_id == crate::eoa::store::NO_OP_TRANSACTION_ID {
@@ -443,30 +434,31 @@ impl<C: Chain> EoaExecutorWorker<C> {
             } else {
                 ("eoa", tx.transaction_id.clone())
             };
-            if let Err(error) = crate::finality::validate_eoa_confirmation(
-                kind,
-                &id,
-                self.chain_id,
-                self.eoa,
-                tx.nonce,
-                expected_hash,
-            )
-            .await
-            {
-                tracing::warn!(transaction_id = tx.transaction_id, error = %error,
-                    "Receipt does not match the durable reservation; retaining submitted evidence");
+            Some(async move {
+                if let Some(journal) = engine_core::recovery::global() {
+                    let replay = format!("evm:{}:{:#x}:{}", self.chain_id, self.eoa, tx.nonce);
+                    let matched = journal
+                        .record_eoa_terminal(kind, &id, &replay, serde_json::json!({
+                            "chainId": self.chain_id, "transactionHash": expected_hash,
+                            "outcome": if tx.receipt.status() { "success" } else { "reverted" },
+                            "finality": finality,
+                        }))
+                        .await
+                        .map_err(crate::recovery::eoa_journal_error)?;
+                    if !matched {
+                        tracing::warn!(transaction_id = tx.transaction_id, "Receipt does not match the durable reservation; retaining submitted evidence");
+                        return Ok::<_, EoaExecutorWorkerError>(None);
+                    }
+                }
+                Ok(Some((tx, finality)))
+            })
+        });
+        let mut settled =
+            futures::stream::iter(candidates).buffered(dispatch::terminal_window(requested));
+        while let Some(result) = settled.next().await {
+            let Some((tx, finality)) = result? else {
                 continue;
-            }
-            crate::finality::record_evm_terminal(
-                kind,
-                &id,
-                self.chain_id,
-                expected_hash,
-                tx.receipt.status(),
-                &finality,
-            )
-            .await
-            .map_err(crate::recovery::eoa_error)?;
+            };
             let receipt_data = match serde_json::to_string(&tx.receipt) {
                 Ok(receipt_json) => receipt_json,
                 Err(e) => {
@@ -514,6 +506,17 @@ impl<C: Chain> EoaExecutorWorker<C> {
         let now = EoaExecutorStore::now();
         health.last_nonce_movement_at = now;
         health.last_confirmation_at = now;
+        health.fast_finality_poll = dispatch::ReceiptPage {
+            requested,
+            settled: successes.len(),
+            succeeded: report.moved_to_success,
+            reverted: report.moved_to_failed,
+            requeued: report.moved_to_pending,
+            cross_nonce: !report.cross_nonce_violations.is_empty(),
+            conflicting_hashes: !report.per_nonce_violations.is_empty(),
+            unresolved: !report.nonces_without_receipts.is_empty(),
+        }
+        .fast_poll();
         if let Err(e) = self.store.update_health_data(&health).await {
             tracing::warn!(
                 error = ?e,
@@ -542,6 +545,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .get_submitted_transactions_for_nonce(expected_nonce)
             .await?;
 
+        // Never let one nonce outgrow the journal or the offline rebuild
+        // group. Exact-wire replay and finality polling continue at the cap.
+        if submitted_transactions.len() >= engine_core::recovery::MAX_REBUILD_ATTEMPTS {
+            return Ok(false);
+        }
         // Identify newest transaction and validate stall age via lightweight HMGET
         // before spending receipt RPCs on transactions that are ineligible for a bump.
         let newest_transaction = if submitted_transactions.len() == 1 {
@@ -579,15 +587,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
             "Found newest transaction for gas bump"
         );
 
-        let time_since_queuing = EoaExecutorStore::now().saturating_sub(created_at);
-        if time_since_queuing < NONCE_STALL_LIMIT_MS {
-            tracing::warn!(
-                transaction_id = ?transaction_id,
-                nonce = expected_nonce,
-                time_since_queuing = time_since_queuing,
-                stall_timeout = NONCE_STALL_LIMIT_MS,
-                "Transaction has not been queued for long enough, skipping gas bump"
-            );
+        let delay = super::dispatch::replacement_delay_ms(submitted_transactions.len());
+        let last_submission = created_at.max(newest_transaction.submitted_at);
+        if EoaExecutorStore::now().saturating_sub(last_submission) < delay
+            || !self.store.claim_replacement(expected_nonce, delay).await?
+        {
             return Ok(false);
         }
 
@@ -705,6 +709,26 @@ impl<C: Chain> EoaExecutorWorker<C> {
             );
             return Ok(false);
         };
+        // KMS can return a different signature for identical fees. Check
+        // prices against the latest durable wire before requesting one.
+        if let Some(journal) = engine_core::recovery::global() {
+            let replay = format!("evm:{}:{:#x}:{expected_nonce}", self.chain_id, self.eoa);
+            let retained = journal
+                .latest_eoa_attempt(transaction_id, &replay)
+                .await
+                .map_err(crate::recovery::eoa_journal_error)?
+                .ok_or_else(|| crate::recovery::eoa_required("Missing prior EVM attempt"))?;
+            let prior = crate::recovery::decode_retained_evm(&retained, expected_nonce)?;
+            crate::recovery::validate_eoa_wire(&user_request, &prior)?;
+            let old = (prior.max_fee_per_gas(), prior.max_priority_fee_per_gas());
+            let new = (
+                bumped_typed_tx.max_fee_per_gas(),
+                bumped_typed_tx.max_priority_fee_per_gas(),
+            );
+            if new.1.is_some() != old.1.is_some() || new.0 < old.0 || new.1 < old.1 || new == old {
+                return Ok(false);
+            }
+        }
         let bumped_tx = match self
             .sign_transaction(bumped_typed_tx, &user_request.signing_credential)
             .await
@@ -721,8 +745,12 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
         };
 
-        // Record the gas bump attempt
-        self.store
+        // The journal is the authority. A refused grant must leave no
+        // Redis evidence. Gap replay repairs a crash after the grant.
+        self.authorize_while_owned(crate::recovery::before_eoa(&user_request, &bumped_tx))
+            .await?;
+        let fresh = self
+            .store
             .add_gas_bump_attempt(
                 &SubmittedTransactionDehydrated {
                     nonce: expected_nonce,
@@ -735,10 +763,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
             )
             .await?;
 
-        // Send the bumped transaction
-        crate::recovery::before_eoa(&user_request, &bumped_tx).await?;
-        let tx_envelope = bumped_tx.into();
-        match self.chain.provider().send_tx_envelope(tx_envelope).await {
+        if !fresh {
+            return Ok(false);
+        }
+        self.store.ensure_eoa_lock_owned().await?;
+        match self.broadcast_signed(bumped_tx).await {
             Ok(_) => {
                 tracing::info!(
                     transaction_id = ?transaction_id,

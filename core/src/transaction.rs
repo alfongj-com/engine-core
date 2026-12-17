@@ -87,42 +87,52 @@ where
     }
 
     let fields = FeeFields::deserialize(deserializer)?;
-    let dynamic_fees =
-        fields.max_fee_per_gas.is_some() || fields.max_priority_fee_per_gas.is_some();
-    if fields.gas_price.is_some() && (dynamic_fees || fields.authorization_list.is_some()) {
-        return Err(D::Error::custom(
-            "gasPrice cannot be combined with EIP-1559 fees or authorizationList",
-        ));
-    }
-    if let (Some(max_fee), Some(priority_fee)) =
-        (fields.max_fee_per_gas, fields.max_priority_fee_per_gas)
-    {
-        if priority_fee > max_fee {
-            return Err(D::Error::custom(
-                "maxPriorityFeePerGas must not exceed maxFeePerGas",
-            ));
+    TransactionTypeData::from_fields(
+        fields.gas_price,
+        fields.max_fee_per_gas,
+        fields.max_priority_fee_per_gas,
+        fields.authorization_list,
+    )
+    .map_err(D::Error::custom)
+}
+
+impl TransactionTypeData {
+    /// Keep the ordinary and pooled routes on the same fee semantics. Only
+    /// the former accepts a caller-provided authorization list.
+    pub fn from_fields(
+        gas_price: Option<u128>,
+        max_fee_per_gas: Option<u128>,
+        max_priority_fee_per_gas: Option<u128>,
+        authorization_list: Option<Vec<SignedAuthorization>>,
+    ) -> Result<Option<Self>, &'static str> {
+        let dynamic = max_fee_per_gas.is_some() || max_priority_fee_per_gas.is_some();
+        if gas_price.is_some() && (dynamic || authorization_list.is_some()) {
+            return Err("gasPrice cannot be combined with EIP-1559 fees or authorizationList");
         }
-    }
-    if let Some(authorizations) = fields.authorization_list {
-        if authorizations.is_empty() {
-            return Err(D::Error::custom("authorizationList must not be empty"));
+        if let (Some(max), Some(priority)) = (max_fee_per_gas, max_priority_fee_per_gas)
+            && priority > max
+        {
+            return Err("maxPriorityFeePerGas must not exceed maxFeePerGas");
         }
-        Ok(Some(TransactionTypeData::Eip7702(Transaction7702Data {
-            authorization_list: Some(authorizations),
-            max_fee_per_gas: fields.max_fee_per_gas,
-            max_priority_fee_per_gas: fields.max_priority_fee_per_gas,
-        })))
-    } else if let Some(gas_price) = fields.gas_price {
-        Ok(Some(TransactionTypeData::Legacy(TransactionLegacyData {
-            gas_price: Some(gas_price),
-        })))
-    } else if dynamic_fees {
-        Ok(Some(TransactionTypeData::Eip1559(Transaction1559Data {
-            max_fee_per_gas: fields.max_fee_per_gas,
-            max_priority_fee_per_gas: fields.max_priority_fee_per_gas,
-        })))
-    } else {
-        Ok(None)
+        if let Some(authorizations) = authorization_list {
+            if authorizations.is_empty() {
+                return Err("authorizationList must not be empty");
+            }
+            Ok(Some(Self::Eip7702(Transaction7702Data {
+                authorization_list: Some(authorizations),
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            })))
+        } else if gas_price.is_some() {
+            Ok(Some(Self::Legacy(TransactionLegacyData { gas_price })))
+        } else if dynamic {
+            Ok(Some(Self::Eip1559(Transaction1559Data {
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            })))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -133,8 +143,58 @@ impl<'de> Deserialize<'de> for TransactionTypeData {
     }
 }
 
-/// EIP-7702 transaction configuration
-/// Allows delegation of EOA to smart contract logic temporarily
+/// A successful delegation consumes a nonce on its recovered authority,
+/// independently of the outer sender nonce. Reject it before admission,
+/// signing and restoration if it can consume a managed nonce. The address
+/// encoded in the authorization is the delegate, not the authority.
+pub fn validate_direct_authorizations(
+    sender: Address,
+    authorizations: &[SignedAuthorization],
+    pooled: bool,
+) -> Result<(), crate::error::EngineError> {
+    use crate::{credentials::SigningCredential, error::EngineError};
+    let invalid = |message: &str| EngineError::ValidationError {
+        message: message.into(),
+    };
+    if pooled {
+        return Err(invalid("Pool signers cannot sign type-4 transactions"));
+    }
+    if authorizations.is_empty() {
+        return Err(invalid("authorizationList must not be empty"));
+    }
+    let fixed = if std::env::var_os("ENGINE_PRIVATE_KEY").is_some() {
+        match SigningCredential::environment()? {
+            SigningCredential::Environment { address } => Some(address),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let pools = crate::pools::configured().ok();
+    for signed in authorizations {
+        // The native secp256k1 backend exposes recovery on Signature.
+        // Require canonical low-s before recovering the EIP-7702 digest.
+        let bad_signature = || invalid("Invalid EIP-7702 authorization signature");
+        let signature = signed.signature().map_err(|_| bad_signature())?;
+        if signature.normalize_s().is_some() {
+            return Err(bad_signature());
+        }
+        let authority = signature
+            .recover_address_from_prehash(&signed.inner().signature_hash())
+            .map_err(|_| bad_signature())?;
+        if authority == sender
+            || Some(authority) == fixed
+            || pools.is_some_and(|set| set.manages_evm(&authority))
+        {
+            return Err(invalid(
+                "EIP-7702 authorization cannot consume a managed sender nonce",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// EIP-7702 transaction configuration for independent third-party authorities.
 #[derive(Serialize, Deserialize, Debug, Clone, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(title = "EIP-7702 Specific Transaction Data")]

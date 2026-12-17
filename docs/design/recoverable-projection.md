@@ -26,7 +26,8 @@ Accepting an arbitrary one-checkpoint lag would weaken rollback detection.
 3. Compare-and-swap the recorded predecessor to the target. An ambiguous response
    leaves the pending record intact. Only the exact predecessor or target from
    that record is admissible; an absent or different token stops execution.
-4. Verify the target, unchanged Redis process and primary role. Commit a
+4. Read back the target, process and primary role after the script in the
+   same Redis transaction. Check all four replies. Commit a
    compare-and-delete of the pending record in SQLite, then check continuity again before returning permission.
 
 Startup or the next health check may finish a pending transition. It does not
@@ -108,8 +109,8 @@ SQLite write and Redis write one transaction.
 ## Shared-chain scheduling
 
 The journal keeps its single writer. Before contending for that lock, an operation
-acquires its chain's one-slot lane. HTTP execution and EOA, Solana, 4337 and 7702 workers supply
-an explicit task-local chain context; detached journal operations retain it.
+acquires its chain's one-slot lane. HTTP execution and EOA, Solana and ERC-4337 workers supply
+an explicit task-local chain context. Detached journal operations retain it.
 There are at most 32 EVM lanes, three Solana lanes and one shared unscoped/overflow
 mutation lane. Idle EVM lanes can be reclaimed once no holder or waiter retains
 them. While overflow work remains, a new chain stays in overflow to avoid assigning

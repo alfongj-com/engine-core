@@ -33,6 +33,30 @@ fn signed_wire(tx: TypedTransaction) -> TxEnvelope {
 }
 
 #[test]
+fn partial_fee_quotes_preserve_explicit_fields_on_the_signed_wire() {
+    for (fee, tip, quote, expected) in [
+        (Some(5), None, (100, 20), (5, 5)),
+        (None, Some(20), (5, 3), (20, 20)),
+        (Some(9), None, (12, 2), (9, 2)),
+        (None, Some(2), (12, 1), (12, 2)),
+        (Some(0), None, (u128::MAX, u128::MAX), (0, 0)),
+        (None, Some(u128::MAX), (0, 0), (u128::MAX, u128::MAX)),
+    ] {
+        let (total, priority) = fee_math::complete_quote(fee, tip, quote.0, quote.1).unwrap();
+        let wire = signed_wire(dynamic(total, priority));
+        assert_eq!(
+            (
+                wire.max_fee_per_gas(),
+                wire.max_priority_fee_per_gas().unwrap()
+            ),
+            expected
+        );
+    }
+    assert_eq!(fee_math::complete_quote(None, None, 1, 2), None);
+    assert_eq!(fee_math::complete_quote(Some(1), Some(2), 4, 1), None);
+}
+
+#[test]
 fn explicit_fee_ceilings_skip_unchanged_replacements() {
     let legacy = TypedTransaction::Legacy(TxLegacy {
         gas_price: 100,
@@ -286,6 +310,7 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
             noop_signing_credential: SigningCredential::PrivateKey(key),
             max_inflight: 1,
             broadcast_concurrency: 32,
+            preparation_concurrency: 32,
             max_recycled_nonces: 1,
             webhook_queue: webhooks,
             signer: Arc::new(EoaSigner::new(
@@ -313,6 +338,7 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
                 nonce_resets: vec![],
                 last_finality_poll_at: 0,
                 finality_scan_offset: 0,
+                fast_finality_poll: false,
             })
             .await
             .unwrap();

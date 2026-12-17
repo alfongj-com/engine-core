@@ -1,10 +1,25 @@
-# Solana polling: measure first, then coalesce reads
+# Solana status batching and finalized blockhash reads
 
-Updated: 2026-10-12. Bounded coalescing is implemented in PR #2. [Matched measurements and qualification limits](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/pr2-2026-10-12/README.md) compare it with instrumentation-only baseline `01d5048`.
+The original status coordinator shipped in PR #2. [Matched measurements and qualification limits](https://github.com/alfongj-com/engine-core/blob/load-tests/docs/baselines/pr2-2026-10-12/README.md) compare it with instrumentation-only baseline `01d5048`.
+
+## Shared blockhash lookup
+
+An instruction build can join a pending `getLatestBlockhash` call for the same
+cached client with exactly `[{"commitment":"finalized"}]`. The result is decoded
+and checked before copying. Readers receive the hash and corresponding last
+valid block height together. A failed lookup fails every joined reader. A
+subsequent request starts a new lookup. Only live readers keep the call alive.
+
+This optimization adds no collection delay. It leaves each transaction's ID
+memo, signing, lease, durable attempt and receipt checks independent. Serialized
+transactions and retained attempts keep their original blockhash. Disabling
+status batching disables shared blockhash lookups as well.
+[Read isolation model and tests](../../formal/shared-reads.md)
+[Status batch model and provider assumptions](../../formal/shared-reads.md#statusfanout)
 
 ## Observed implementation and baseline
 
-Each reconciliation lookup requests one signature with `getSignatureStatuses` and `searchTransactionHistory=true`; the coordinator may combine concurrent lookups into one HTTP request. Provisional status requeues at the configured interval. Only a finalized status proceeds to a separate finalized `getTransaction`; the worker checks the first signature, slot, error consistency and durable attempt ownership before recording terminal evidence. Null/expired history does not permit fresh signing.
+Each reconciliation lookup requests one signature with `getSignatureStatuses` and `searchTransactionHistory=true`; the coordinator may combine concurrent lookups into one HTTP request. A [confirmed status with a count](../../formal/solana.md#scheduling-a-confirmed-transaction) can extend the base poll interval. Only a finalized status proceeds to a separate finalized `getTransaction`; the worker checks the first signature, slot, error consistency and durable attempt ownership before recording terminal evidence. Null/expired history does not permit fresh signing.
 
 The matched local baseline recorded 42,213 status HTTP requests for 2,400 Solana
 intents. Batching reduces actual HTTP calls, but shared-journal contention also
@@ -22,7 +37,7 @@ workload fixed for the baseline comparison.
 
 ## Implemented coordination
 
-[`status_batcher.rs`](../../executors/src/solana_executor/status_batcher.rs) wraps the existing single-attempt HTTP sender in each cached cluster+endpoint client. Only canonical singleton `getSignatureStatuses` calls with exactly `searchTransactionHistory=true` coalesce. Other methods, multi-signature requests, different history policy and unknown options pass through unchanged. The cache key isolates both endpoint and expected cluster, even when two cluster configurations use the same URL.
+[`status_batcher.rs`](../../executors/src/solana_executor/status_batcher.rs) wraps the existing single-attempt HTTP sender in each cached cluster+endpoint client. Only canonical singleton `getSignatureStatuses` calls with exactly `searchTransactionHistory=true` coalesce. Multi-signature requests, different history policy and unknown options pass through unchanged. The cache key isolates both endpoint and expected cluster, even when two cluster configurations use the same URL.
 
 FIFO entries retain duplicates and map position-for-position to response values.
 There is no status cache. The shared envelope must contain an unsigned context
@@ -44,9 +59,16 @@ Limits per cached sender with coalescing enabled:
 | Total admitted logical polls, queued plus in flight | 256 |
 | Signatures in one HTTP batch | 32 |
 | Concurrent status HTTP batches | 4 |
-| Collection window from first waiting entry | 5 ms; a full batch flushes earlier |
+| Collection window from first waiting entry | 1–25 ms, default 5 ms. A full batch flushes earlier. |
 
-The collection deadline does not restart as new entries arrive. Waiting can exceed 5 ms when all HTTP slots are occupied or the runtime is not scheduled. Saturation returns a normal retryable error before any chain mutation. Cancelled entries are removed before dispatch; cancellation after dispatch drops only that consumer's result. In-flight requests retain their capacity permits through HTTP completion, so cancellations cannot bypass the bound. Sender shutdown aborts its actor and drops queued/in-flight reply channels, waking remaining consumers with retryable errors. No actor-owned sender cycle or unbounded per-poll task spawning is used.
+Set `APP__SOLANA__STATUS_BATCH_WINDOW_MS` to control how long the sender
+collects overlapping requests. The [measurements](../benchmarks/README.md#solana-poll-timing-and-collection-window)
+show why the service defaults to 5 ms. A longer window can reduce HTTP
+calls but holds more worker slots. It does not change the confirmation
+interval, history policy or finality evidence. The setting has no effect
+with `APP__SOLANA__STATUS_BATCHING_ENABLED=false`.
+
+The collection deadline does not restart as new entries arrive. Waiting can exceed the requested window when all HTTP slots are occupied or the runtime is not scheduled. Saturation returns a normal retryable error before any chain mutation. Cancelled entries are removed before dispatch; cancellation after dispatch drops only that consumer's result. In-flight requests retain their capacity permits through HTTP completion, so cancellations cannot bypass the bound. Sender shutdown aborts its actor and drops queued/in-flight reply channels, waking remaining consumers with retryable errors. No actor-owned sender cycle or unbounded per-poll task spawning is used.
 
 The 32-signature cap is below the protocol maximum to limit how many callers
 share a slow archival lookup. The transport still has a 15-second request timeout;

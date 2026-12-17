@@ -13,8 +13,9 @@ pub(super) fn publish_private(
     publish_private_path(output, |_, file| write(file))
 }
 
-/// SQLite snapshots need the temporary pathname as well as its private file.
-pub(super) fn publish_private_path(
+/// SQLite snapshots and signer verification need the staged pathname.
+/// The caller can reject a bad read-back before anyone sees the destination.
+pub(crate) fn publish_private_path(
     output: &Path,
     write: impl FnOnce(&Path, &mut File) -> Result<()>,
 ) -> Result<()> {

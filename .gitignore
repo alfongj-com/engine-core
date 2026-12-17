@@ -15,8 +15,11 @@ __pycache__/
 # Formal verification downloads, solver outputs and local state graphs
 /formal/.cache/
 /formal/results/
-/formal/fees/target/
-/formal/fees/results/
+/formal/rust/target/
+/formal/rust/results/
 /formal/tla/states/
 /formal/tla/*_TTrace_*.tla
 /formal/tla/*_TTrace_*.bin
+# Private signer pool manifests
+*.pool.json
+.engine-recovery-export-*.tmp

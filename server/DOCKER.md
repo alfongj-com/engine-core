@@ -1,213 +1,194 @@
-# Docker Setup for Thirdweb Engine Server
+# Deploy a signer pool with Docker Compose
 
-This document describes the inherited Docker deployment setup. Vault SSH dependencies have been removed, but this hardening pass did not build or run the container. See [the current signer configuration](../README.md) and [release gates](https://github.com/alfongj-com/engine-core/blob/load-tests/TO_ALFONSO.md) before using it.
+[The Compose file](../compose.yaml) runs one Engine owner and a private
+Redis primary. Three named volumes hold the private keys, the independent
+SQLite journal and Redis AOF data. The server can only read the keys. A
+separate provisioning command runs without a network. Only the API port is
+published, on host loopback. All three containers drop capabilities,
+disallow privilege escalation and run with read-only root filesystems.
+Each gets 32 MiB of temporary scratch space. The production target omits
+the validator and demo tools.
 
-## Building the Image
+You need Docker with Compose 2.24+, OpenSSL, curl 7.76+ and your own RPC endpoints. For a
+disposable chain with automatic test funding, use the
+[isolated Compose demo](../LOCAL_TESTING.md#fastest-end-to-end-check).
+The demo image includes Anvil, Redis and Python. This deployment uses the
+production image and its own Redis service.
+Run the commands below from the repository root. Keep the same Compose
+project name and storage on every restart. Changing the project name
+selects different volumes.
 
-### Local Build
-```bash
-# From the engine-core directory
-docker build -f server/Dockerfile -t thirdweb-engine .
+## 1. Create private settings for Engine and Redis
+
+```sh
+export COMPOSE_PROJECT_NAME=engine-payments
+export ENGINE_ENV_FILE="$HOME/.config/engine/payments.env"
+umask 077
+mkdir -p "$(dirname "$ENGINE_ENV_FILE")"
+(
+  set -Ce
+  test ! -e "$ENGINE_ENV_FILE" && test ! -e "$ENGINE_ENV_FILE.redis" || exit 1
+  redis_password="$(openssl rand -hex 32)"
+  signing_token="$(openssl rand -hex 32)"
+  diagnostic_password="$(openssl rand -hex 32)"
+  {
+    printf 'ENGINE_SIGNING_TOKEN=%s\n' "$signing_token"
+    printf 'APP__REDIS__URL=redis://:%s@redis:6379/0\n' "$redis_password"
+    printf 'APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=%s\n' "$diagnostic_password"
+    echo 'APP__QUEUE__EXECUTION_NAMESPACE=payments'
+    echo 'ENGINE_SIGNER_POOLS_FILE=/app/keys/payments.pool.json'
+  } > "$ENGINE_ENV_FILE"
+  printf 'REDIS_PASSWORD=%s\n' "$redis_password" > "$ENGINE_ENV_FILE.redis"
+)
 ```
 
-### Multi-platform Build
-```bash
-# Build for multiple platforms using buildx
-docker buildx build -f server/Dockerfile --platform linux/amd64,linux/arm64 -t thirdweb-engine .
+Run this block once. It refuses to overwrite existing files. Keep both
+files private. The companion `.redis` file gives only the password to
+Redis. The bundled primary refuses to start without a 64-digit hexadecimal
+password. Compose configuration output and container metadata may contain
+credentials. Restrict access to both and to the Docker socket. The signing
+token authorizes spending from every member. Use a secret manager in production.
+
+**External Redis** can replace the bundled service. Set `APP__REDIS__URL` in
+`ENGINE_ENV_FILE` to the authenticated endpoint. Use a dedicated primary
+with durable AOF and no eviction. Keep the link private and encrypted
+outside the host. Omit the companion file and Redis start commands in that
+case. Use the Engine commands below with `--no-deps`. Changing endpoints
+on an existing deployment requires [recovery](../docs/operations.md#restart-and-recovery).
+
+**Bundled Redis** uses AOF with a sync on every write, `noeviction` and
+512 MiB of dataset memory inside a 2 GiB container by default. Set
+`ENGINE_REDIS_MAXMEMORY_MB` (positive integer) and
+`ENGINE_REDIS_CONTAINER_MEMORY` (for example `4g`) in the Compose shell
+to resize both. Leave room for buffers and AOF rewrites. Monitor used
+memory, rejected writes, disk space and container memory. Stop intake
+before reaching the limit. Memory pressure can reject writes, including
+queue transitions. Reconcile any uncertain IDs and preserve both stores
+before restarting. See [Redis memory policy](https://redis.io/docs/latest/develop/reference/eviction/).
+
+**Upgrading an existing installation** requires adding the same fresh
+password to the URL and companion file. Drain traffic, stop Engine, back up
+all volumes and check the data volume is writable by the image's `redis` user.
+Recreating Redis changes its process identity. Follow the reattachment
+procedure below before starting Engine. Do not reinitialize the journal.
+
+Edit the file to add reachable endpoints. For example, the following settings
+assume local test services named `anvil` and `validator` attached to the
+`engine-payments_default` network. Engine's own loopback refers to the
+container. Replace these settings for your networks. Use the numeric EVM
+chain ID and a [qualified finality policy](../docs/design/chain-compatibility.md).
+Public Solana clusters have configured defaults.
+
+```dotenv
+APP__EVM_RPC__ENDPOINTS__31337__URL=http://anvil:8545
+APP__EVM_RPC__ENDPOINTS__31337__FINALITY__MODE=depth
+APP__EVM_RPC__ENDPOINTS__31337__FINALITY__CONFIRMATIONS=2
+APP__SOLANA__LOCAL__HTTP_URL=http://validator:8899
+APP__SOLANA__LOCAL__WS_URL=ws://validator:8900
 ```
 
-## Running the Container
+## 2. Create addresses
 
-### Required Environment Variables
-
-The following environment variables must be set when running the container:
-
-```bash
-# Redis Configuration
-APP__REDIS__URL=redis://localhost:6379
-
-# Mandatory Recovery Journal & Admin Auth
-APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite
-APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=replace_with_strong_password
-
-# Queue Configuration
-APP__QUEUE__EXECUTION_NAMESPACE=your_namespace
-APP__QUEUE__WEBHOOK_WORKERS=10
-APP__QUEUE__EXTERNAL_BUNDLER_SEND_WORKERS=5
-APP__QUEUE__USEROP_CONFIRM_WORKERS=5
-
-# Server Configuration (optional; server_production.yaml defaults to 3069)
-APP__SERVER__HOST=0.0.0.0
-APP__SERVER__PORT=8080
-
-# Thirdweb Configuration (only required for legacy unconfigured-chain routing)
-APP__THIRDWEB__SECRET=your_secret_key_here
-APP__THIRDWEB__CLIENT_ID=your_client_id_here
-APP__THIRDWEB__URLS__RPC=https://your-rpc-url.com
-APP__THIRDWEB__URLS__BUNDLER=https://your-bundler-url.com
-APP__THIRDWEB__URLS__PAYMASTER=https://your-paymaster-url.com
-APP__THIRDWEB__URLS__ABI_SERVICE=https://your-abi-service-url.com
+```sh
+docker compose --profile tools config --quiet
+docker compose build engine
+docker compose run --rm pool generate --name payments --evm 4 --solana 4 \
+  --out /app/keys/payments.pool.json
+docker compose run --rm pool inspect --file /app/keys/payments.pool.json
 ```
 
-### Basic Run Command
+Both commands print the public addresses. Omit a chain family you don't
+use. The private file is plaintext inside the keys volume. Make an encrypted
+backup and verify that you can recover the same roster. Fund every member
+and grant it the permissions your operations need. To [check every native
+balance](../docs/signer-pools.md#check-balances-before-sending-traffic),
+pipe `docker compose run --rm -T pool inspect --file /app/keys/payments.pool.json`
+into the checker on a host with access to the RPC.
 
-Normal startup refuses a missing recovery journal. Mount a persistent volume at `/app/data` and run `--initialize-recovery` **once** for a fresh deployment (never re-initialize over existing work):
+## 3. Initialize once, then start
 
-```bash
-# 1. Initialize the SQLite recovery journal once
-docker run --rm \
-  -v engine-data:/app/data \
-  -e APP__REDIS__URL=redis://host.docker.internal:6379 \
-  -e APP__SERVER__PORT=8080 \
-  -e APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD="$ENGINE_DIAGNOSTIC_PASSWORD" \
-  -e APP__QUEUE__EXECUTION_NAMESPACE=production \
-  -e APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite \
-  thirdweb-engine --initialize-recovery
+```sh
+docker compose up -d --wait redis
+# Only on a fresh deployment with a new journal and empty namespace.
+docker compose run --rm --no-deps engine --initialize-recovery
 
-# 2. Start the server
-docker run -p 8080:8080 \
-  -v engine-data:/app/data \
-  -e APP__REDIS__URL=redis://host.docker.internal:6379 \
-  -e APP__SERVER__PORT=8080 \
-  -e APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD="$ENGINE_DIAGNOSTIC_PASSWORD" \
-  -e APP__QUEUE__EXECUTION_NAMESPACE=production \
-  -e APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite \
-  thirdweb-engine
+docker compose up -d --wait --no-deps engine
+curl --fail --retry 25 --retry-delay 1 --retry-all-errors --max-time 5 \
+  --retry-max-time 40 http://127.0.0.1:8080/health
 ```
 
-### Using Environment File
+The health check retries while the container opens its listener. Apply
+these curl options only to the read-only health check. Follow the
+[retry rules](../docs/signer-pools.md#retry-rules) for submissions.
 
-Create a `.env` file with your configuration:
+Use [the pool API](../docs/signer-pools.md#3-submit-and-follow-an-operation)
+to submit operations and read outcomes. Supply the signing token from your
+secret store. You can set `ENGINE_HOST_PORT` in the shell before starting
+Compose to change the host port. Keep the API behind a private, authenticated
+boundary.
 
-```bash
-# .env file
-APP__REDIS__URL=redis://localhost:6379
-APP__SERVER__PORT=8080
-APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=replace_with_strong_password
-APP__QUEUE__EXECUTION_NAMESPACE=production
-APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite
+## Restart and recovery
+
+The Engine service uses [Docker’s `on-failure:3` policy](https://docs.docker.com/engine/containers/start-containers-automatically/).
+After an unexpected nonzero exit, Docker can retry the same container up
+to three times. It uses the same keys, journal and Redis endpoint. Engine
+still checks continuity before working. There is no automatic initialization,
+reattachment or key replacement.
+
+A clean stop, a Docker daemon restart, an unresponsive process and
+exhausted retries need operator attention. Check `docker compose ps -a`
+and monitor `/health`. To diagnose a repeated failure, stop Engine with
+`docker compose stop engine` and [preserve the stores](../docs/operations.md#restart-and-recovery).
+Use one supervisor for the owner. Keep Redis stopped after data loss
+until you have established which data and journal belong together.
+
+In a fresh shell, export the same `COMPOSE_PROJECT_NAME` and
+`ENGINE_ENV_FILE` as above. For an Engine-only restart, run
+`docker compose restart --no-deps engine`. To deploy a new build, drain
+incoming traffic, stop Engine, rebuild and use `up` to recreate it.
+
+```sh
+docker compose stop engine
+docker compose build engine
+docker compose up -d --wait --no-deps engine
 ```
 
-Then initialize once and run:
-```bash
-docker run --rm -v engine-data:/app/data --env-file .env thirdweb-engine --initialize-recovery
-docker run -p 8080:8080 -v engine-data:/app/data --env-file .env thirdweb-engine
+To rotate `ENGINE_SIGNING_TOKEN`, stop traffic and Engine, replace the
+secret in `ENGINE_ENV_FILE` and run
+`docker compose up -d --no-deps --force-recreate engine`.
+A plain `restart` keeps the container's original environment. Check that
+the new token can read `GET /v1/pools` and the old one fails before
+resuming traffic. Rotation preserves previously admitted work.
+
+If Redis restarted, review [the recovery procedure](../docs/operations.md#restart-and-recovery).
+Only after verifying the primary, data, marker and journal are intact, and
+with Engine stopped, run `docker compose run --rm --no-deps engine --reattach-recovery`
+then start Engine. Never repeat initialization or remove the volumes to
+clear an error. Never authorize spending from an old copy of the journal.
+
+For offline journal inspection with the owner stopped, run
+
+```sh
+docker compose run --rm --no-deps --entrypoint /app/engine-recovery engine \
+  status --path /app/data/recovery.sqlite
 ```
 
-## GitHub Container Registry
+## Add addresses
 
-The Docker image is automatically built and published to GitHub Container Registry on `main` pushes (`:nightly`) and version tags (`:v*`).
-
-### Pulling from GHCR
-
-```bash
-# Pull latest nightly build
-docker pull ghcr.io/alfongj-com/engine-core/server:nightly
-
-# Pull specific release version
-docker pull ghcr.io/alfongj-com/engine-core/server:v1.0.0
+```sh
+docker compose run --rm pool extend --file /app/keys/payments.pool.json \
+  --name payments --evm 4 --solana 4 --out /app/keys/next.pool.json
 ```
 
-### Authentication for Private Registry
+Back up the new file and fund the new addresses. Drain traffic and stop
+Engine. Set `ENGINE_SIGNER_POOLS_FILE=/app/keys/next.pool.json` in the
+environment file and run `docker compose up -d --no-deps --force-recreate engine`.
+Verify the public roster at `GET /v1/pools` before resuming traffic.
+Existing IDs keep their original senders.
 
-```bash
-# Login to GitHub Container Registry
-echo $GITHUB_TOKEN | docker login ghcr.io -u USERNAME --password-stdin
-```
-
-## Docker Compose Example
-
-Create a `docker-compose.yml` file for local development:
-
-```yaml
-services:
-  redis:
-    image: redis:7.4.2-alpine
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  thirdweb-engine:
-    image: ghcr.io/alfongj-com/engine-core/server:nightly
-    ports:
-      - "8080:8080"
-    volumes:
-      - engine-data:/app/data
-    environment:
-      - APP__REDIS__URL=redis://redis:6379
-      - APP__SERVER__PORT=8080
-      - APP__SERVER__DIAGNOSTIC_ACCESS_PASSWORD=${ENGINE_DIAGNOSTIC_PASSWORD}
-      - APP__QUEUE__EXECUTION_NAMESPACE=local-dev
-      - APP__RECOVERY__JOURNAL_PATH=/app/data/recovery.sqlite
-    depends_on:
-      redis:
-        condition: service_healthy
-
-volumes:
-  engine-data:
-```
-
-Initialize the journal once on a fresh volume, then start the stack:
-```bash
-docker compose up -d redis
-docker compose run --rm thirdweb-engine --initialize-recovery
-docker compose up -d
-```
-
-## Configuration
-
-The container uses the production configuration (`server_production.yaml`) by default. The configuration supports environment variable substitution for sensitive values.
-
-### Custom Configuration
-
-To use a custom configuration, you can mount your own configuration files:
-
-```bash
-docker run -p 8080:8080 \
-  -v /path/to/your/config:/app/configuration \
-  -e APP_ENVIRONMENT=production \
-  thirdweb-engine
-```
-
-## Build Optimization
-
-The Dockerfile uses `cargo-chef` for dependency caching, which significantly speeds up subsequent builds by caching the dependency compilation step. This is especially beneficial in CI/CD environments.
-
-## Security Notes
-
-- The container runs as a non-root user (`appuser`) for security
-- Only the necessary runtime dependencies are included in the final image
-- Sensitive configuration is provided via environment variables, not baked into the image
-- The image is based on `debian:trixie-slim` for a minimal attack surface
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Connection to Redis fails**: Ensure Redis is running and accessible from the container
-2. **Invalid configuration**: Check that all required environment variables are set
-3. **Port conflicts**: Ensure port 8080 is not already in use on the host
-
-### Viewing Logs
-
-```bash
-# View container logs
-docker logs <container_id>
-
-# Follow logs in real-time
-docker logs -f <container_id>
-```
-
-### Debug Mode
-
-To run with debug logging:
-```bash
-docker run -p 8080:8080 \
-  -e RUST_LOG=debug \
-  --env-file .env \
-  thirdweb-engine
-```
+The same `pool` service accepts [drain, resume, retire and add](../docs/signer-pools.md#pause-and-resume-individual-addresses).
+Use paths inside `/app/keys` and a new output file for each command. A
+draining key can still sign for existing IDs. Check
+[`GET /v1/pools/payments/activity`](../docs/signer-pools.md#check-for-unfinished-work)
+before retiring a member. Keep the old file available until every uncertain
+transaction is reconciled.

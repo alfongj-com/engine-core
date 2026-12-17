@@ -391,5 +391,14 @@ impl ThirdwebChainConfig<'_> {
 }
 
 pub trait ChainService {
+    /// Verify the operator endpoint before starting a wallet cycle. Services
+    /// without configured transports keep responsibility for their own routing.
+    fn verify_chain_id(
+        &self,
+        _chain_id: u64,
+    ) -> impl Future<Output = Result<(), EngineError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn get_chain(&self, chain_id: u64) -> Result<impl Chain + Clone, EngineError>;
 }

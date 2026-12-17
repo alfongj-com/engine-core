@@ -416,3 +416,140 @@ async fn graceful_shutdown_drains_cancelled_mutations_through_redis_publication(
     drop(j);
     f.cleanup(&[]).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn detached_sql_holds_its_dispatch_slot_until_the_blocking_query_exits() {
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+    let other_slots = j
+        .db_slots
+        .clone()
+        .acquire_many_owned((DB_DISPATCH_LIMIT - 1) as u32)
+        .await
+        .unwrap();
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (resume, pause) = std::sync::mpsc::channel();
+    let owner = j.clone();
+    let read = tokio::spawn(async move {
+        owner
+            .db(move |_| {
+                entered.send(()).unwrap();
+                pause
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+                Ok(())
+            })
+            .await
+    });
+    started.await.unwrap();
+    read.abort();
+    assert!(read.await.unwrap_err().is_cancelled());
+    assert_eq!(j.db_slots.available_permits(), 0);
+    let mut next = Box::pin(j.db(|_| Ok(7)));
+    assert!(
+        next.as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    resume.send(()).unwrap();
+    assert_eq!(next.await.unwrap(), 7);
+    drop(other_slots);
+    assert_eq!(j.db_slots.available_permits(), DB_DISPATCH_LIMIT);
+    drop(j);
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn full_queue_retry_checks_continuity_after_reading_terminal_metadata() {
+    use twmq::redis::AsyncCommands;
+    for lose_marker in [false, true] {
+        let f = Fixture::fresh();
+        f.initialize().await;
+        let j = f.open().await;
+        let payload = request("saturated");
+        admit(&j, "eoa", "saturated", payload.clone()).await;
+        let fingerprint = admission_fingerprint("eoa", &payload).unwrap();
+        let (entered, entering) = tokio::sync::oneshot::channel();
+        let (resume, resuming) = tokio::sync::oneshot::channel();
+        *j.before_mirror.lock().unwrap() = Some((entered, resuming));
+        let owner = j.clone();
+        let write = tokio::spawn(async move {
+            owner
+                .record_eoa_preparation_failure(
+                    "saturated",
+                    &payload,
+                    json!({"reason":"permanent"}),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entering)
+            .await
+            .unwrap()
+            .unwrap();
+        // SQLite already shows terminal, while publication is still blocked.
+        assert_eq!(
+            j.admission_state("eoa", "saturated").await.unwrap(),
+            Some(AdmissionState::Terminal)
+        );
+
+        // Occupy every DB slot. A health-first read would subscribe before
+        // seeing any metadata and could race an intervening SQL commit.
+        let db = j
+            .db_slots
+            .clone()
+            .acquire_many_owned(DB_DISPATCH_LIMIT as u32)
+            .await
+            .unwrap();
+        let mut retry = Box::pin(j.retry_state("eoa", "saturated", &fingerprint));
+        std::future::poll_fn(|cx| {
+            assert!(retry.as_mut().poll(cx).is_pending());
+            assert_eq!(
+                j.probes.lock().unwrap().receiver_count(),
+                0,
+                "continuity check preceded metadata"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(db);
+        let subscribed = async {
+            while j.probes.lock().unwrap().receiver_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = &mut retry => panic!("read returned before publication"),
+            r = tokio::time::timeout(Duration::from_secs(5),subscribed) => r.unwrap()
+        }
+        if lose_marker {
+            let mut redis = redis_connection(&f.url).await.unwrap();
+            let key = j.db(|db| Ok(control(db)?.key())).await.unwrap();
+            let removed: u32 = redis.del(key).await.unwrap();
+            assert_eq!(removed, 1);
+        }
+        resume.send(()).unwrap();
+        let published = tokio::time::timeout(Duration::from_secs(5), write)
+            .await
+            .unwrap()
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), retry)
+            .await
+            .unwrap();
+        if lose_marker {
+            assert!(published.is_err());
+            assert!(result.is_err());
+        } else {
+            assert!(published.unwrap().is_some());
+            assert_eq!(result.unwrap(), Some(AdmissionState::Terminal));
+            assert!(matches!(
+                j.retry_state("solana", "saturated", &fingerprint).await,
+                Err(RecoveryError::Conflict)
+            ));
+        }
+        drop(j);
+        f.cleanup(&[]).await;
+    }
+}

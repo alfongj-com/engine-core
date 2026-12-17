@@ -72,7 +72,7 @@ async fn rejected_kms_heads_publish_original_errors_and_allow_later_valid_work()
         assert!(
             fixture
                 .worker
-                .clean_prepration_results(vec![(&pending[0], Err(denied.clone()))], true)
+                .clean_preparation_results(vec![(&pending[0], Err(denied.clone()))], true)
                 .await
                 .unwrap()
                 .is_empty()

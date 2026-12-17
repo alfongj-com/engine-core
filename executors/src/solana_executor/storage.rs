@@ -1,3 +1,4 @@
+use super::counters::Counters;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 use solana_hash::Hash;
@@ -32,7 +33,8 @@ pub fn solana_admission_fingerprint(value: &impl Serialize) -> Result<String, se
 /// Represents a single attempt to send a Solana transaction
 /// This is stored in Redis BEFORE sending to prevent duplicate transactions
 #[serde_as]
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SolanaTransactionAttempt {
     /// The transaction signature
     #[serde_as(as = "DisplayFromStr")]
@@ -62,6 +64,29 @@ pub struct SolanaTransactionAttempt {
 }
 
 impl SolanaTransactionAttempt {
+    pub(super) fn counters(&self) -> Counters {
+        Counters {
+            checks: self.reconciliation_checks,
+            sends: self.broadcast_attempts,
+            at_ms: self.last_broadcast_at,
+        }
+    }
+
+    fn permits(&self, next: &Self, resume: bool) -> bool {
+        if !self
+            .counters()
+            .permits(next.counters(), self.restored_from_journal, resume)
+        {
+            return false;
+        }
+        // All other fields are immutable, including any future additions.
+        let mut expected = self.clone();
+        expected.reconciliation_checks = next.reconciliation_checks;
+        expected.broadcast_attempts = next.broadcast_attempts;
+        expected.last_broadcast_at = next.last_broadcast_at;
+        expected == *next
+    }
+
     pub fn new(
         signature: Signature,
         blockhash: Hash,
@@ -135,16 +160,21 @@ static ACQUIRE_LOCK_WITH_LEASE_SCRIPT: std::sync::LazyLock<redis::Script> =
         processing_script(
             r#"
             local owner = {metadata_key=KEYS[2], lease_key=KEYS[3], token=ARGV[1]}
-            if not owner_is_live(owner) then return -1 end
+            if not owner_is_live(owner) then return {-1, false} end
             local old = redis.call('GET', KEYS[1])
             if old then
                 local ok, record = pcall(cjson.decode, old)
                 if not ok or type(record) ~= 'table' or record.version ~= 1
-                    or not owner_is_well_formed(record.owner) then return 0 end
-                if owner_is_live(record.owner) then return 0 end
+                    or not owner_is_well_formed(record.owner) then return {0, false} end
+                if owner_is_live(record.owner) then return {0, false} end
             end
+            -- The read and takeover share one atomic turn. Check the type
+            -- before writing the lock, because Lua errors do not roll back.
+            local attempt = false
+            if KEYS[4] then attempt = redis.call('GET', KEYS[4]) end
             redis.call('SET', KEYS[1], ARGV[2], 'EX', 120)
-            return 1
+            if attempt then redis.call('PERSIST', KEYS[4]) end
+            return {1, attempt}
         "#,
         )
     });
@@ -196,19 +226,16 @@ static GET_ATTEMPT_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyL
 static UPDATE_ATTEMPT_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
     processing_script(
         r#"
-        local lock_key = KEYS[1]
-        local lock_value = ARGV[1]
-        local attempt_key = KEYS[2]
-        local attempt_json = ARGV[2]
-
-        -- Check if we still hold the lock
-        if not owns_processing_lock(lock_key, lock_value) then
+        if not owns_processing_lock(KEYS[1], ARGV[1]) then
             return redis.error_reply('ERR lock lost')
         end
-
-        -- Update the attempt
-        redis.call('SET', attempt_key, attempt_json)
-        return 1
+        -- Compare exact bytes. Lua numbers cannot distinguish arbitrary u64
+        -- heights or timestamps. A mismatch performs no write.
+        local current = redis.call('GET', KEYS[2])
+        if not current then return redis.error_reply('ERR missing attempt') end
+        if current ~= ARGV[2] then return {0, current} end
+        redis.call('SET', KEYS[2], ARGV[3])
+        return {1, false}
         "#,
     )
 });
@@ -329,16 +356,7 @@ impl SolanaTransactionStorage {
     ) {
         pipeline
             .cmd("EVAL")
-            .arg(
-                r#"
-            if redis.call('HGET', KEYS[1], 'fingerprint') == ARGV[3]
-                and (ARGV[4] == '0' or redis.call('EXISTS', KEYS[2]) == 0) then
-                redis.call('HSET', KEYS[1], 'state', ARGV[1])
-                redis.call('EXPIRE', KEYS[1], ARGV[2])
-            end
-            return 1
-        "#,
-            )
+            .arg(twmq::hooks::FINISH_ADMISSION)
             .arg(2)
             .arg(self.admission_key(transaction_id))
             .arg(self.attempt_key(transaction_id))
@@ -411,6 +429,33 @@ impl SolanaTransactionStorage {
         transaction_id: &str,
         lease: &QueueLease,
     ) -> Result<TransactionLock, LockError> {
+        self.acquire(transaction_id, lease, false)
+            .await
+            .map(|(lock, _)| lock)
+    }
+
+    /// Read the attempt in the same script that proves the queue lease and
+    /// takes ownership. Leaseless embedded users retain the legacy UUID lock.
+    pub(super) async fn claim_attempt(
+        &self,
+        transaction_id: &str,
+        lease: Option<&QueueLease>,
+    ) -> Result<(TransactionLock, Option<SolanaTransactionAttempt>), LockError> {
+        if let Some(lease) = lease {
+            self.acquire(transaction_id, lease, true).await
+        } else {
+            let lock = self.try_acquire_lock(transaction_id).await?;
+            let attempt = self.get_attempt(transaction_id, &lock).await?;
+            Ok((lock, attempt))
+        }
+    }
+
+    async fn acquire(
+        &self,
+        transaction_id: &str,
+        lease: &QueueLease,
+        read: bool,
+    ) -> Result<(TransactionLock, Option<SolanaTransactionAttempt>), LockError> {
         let lock_key = self.lock_key(transaction_id);
         let lock_value = serde_json::json!({
             "version": 1,
@@ -422,24 +467,51 @@ impl SolanaTransactionStorage {
             },
         })
         .to_string();
-        let result: i32 = ACQUIRE_LOCK_WITH_LEASE_SCRIPT
-            .key(&lock_key)
+        let mut cmd = ACQUIRE_LOCK_WITH_LEASE_SCRIPT.prepare_invoke();
+        cmd.key(&lock_key)
             .key(lease.metadata_key())
-            .key(lease.lease_key())
+            .key(lease.lease_key());
+        if read {
+            cmd.key(self.attempt_key(transaction_id));
+        }
+        let (result, stored): (i32, Option<String>) = cmd
             .arg(lease.token())
             .arg(&lock_value)
             .invoke_async(&mut self.redis.clone())
             .await?;
         match result {
-            1 => Ok(TransactionLock {
-                redis: self.redis.clone(),
-                lock_key,
-                lock_value,
-                released: false,
-            }),
-            -1 => Err(LockError::QueueLeaseLost),
-            _ => Err(LockError::AlreadyLocked),
+            -1 => return Err(LockError::QueueLeaseLost),
+            1 => {}
+            _ => return Err(LockError::AlreadyLocked),
         }
+        let lock = TransactionLock {
+            redis: self.redis.clone(),
+            lock_key,
+            lock_value,
+            released: false,
+        };
+        let attempt = stored.as_deref().map(Self::decode_attempt).transpose()?;
+        Ok((lock, attempt))
+    }
+
+    fn decode_attempt(json: &str) -> Result<SolanaTransactionAttempt, redis::RedisError> {
+        serde_json::from_str(json).map_err(|_| {
+            redis::RedisError::from((redis::ErrorKind::TypeError, "Invalid Solana attempt"))
+        })
+    }
+
+    fn check_lock_id(
+        &self,
+        transaction_id: &str,
+        lock: &TransactionLock,
+    ) -> Result<(), redis::RedisError> {
+        if lock.lock_key != self.lock_key(transaction_id) {
+            return Err(redis::RedisError::from((
+                redis::ErrorKind::TypeError,
+                "Unrelated Solana transaction lock",
+            )));
+        }
+        Ok(())
     }
 
     /// Store an attempt ATOMICALLY before sending to RPC (must hold lock)
@@ -455,6 +527,7 @@ impl SolanaTransactionStorage {
         attempt: &SolanaTransactionAttempt,
         lock: &TransactionLock,
     ) -> Result<bool, redis::RedisError> {
+        self.check_lock_id(transaction_id, lock)?;
         let attempt_key = self.attempt_key(transaction_id);
         let json = serde_json::to_string(attempt).map_err(|e| {
             redis::RedisError::from((redis::ErrorKind::TypeError, "serialization", e.to_string()))
@@ -499,7 +572,7 @@ impl SolanaTransactionStorage {
         attempt: &SolanaTransactionAttempt,
         lock: &TransactionLock,
     ) -> Result<bool, redis::RedisError> {
-        if lock.lock_key != self.lock_key(transaction_id) || !attempt.restored_from_journal {
+        if !attempt.restored_from_journal {
             return Err(redis::RedisError::from((
                 redis::ErrorKind::TypeError,
                 "Invalid retained-attempt restoration ownership",
@@ -516,6 +589,7 @@ impl SolanaTransactionStorage {
         transaction_id: &str,
         lock: &TransactionLock,
     ) -> Result<Option<SolanaTransactionAttempt>, redis::RedisError> {
+        self.check_lock_id(transaction_id, lock)?;
         let attempt_key = self.attempt_key(transaction_id);
 
         let result: Result<Option<String>, redis::RedisError> = GET_ATTEMPT_SCRIPT
@@ -526,16 +600,7 @@ impl SolanaTransactionStorage {
             .await;
 
         match result {
-            Ok(Some(json)) => {
-                let attempt = serde_json::from_str(&json).map_err(|e| {
-                    redis::RedisError::from((
-                        redis::ErrorKind::TypeError,
-                        "deserialization",
-                        e.to_string(),
-                    ))
-                })?;
-                Ok(Some(attempt))
-            }
+            Ok(Some(json)) => Self::decode_attempt(&json).map(Some),
             Ok(None) => Ok(None),
             Err(e) => {
                 if e.to_string().contains("lock lost") {
@@ -551,42 +616,84 @@ impl SolanaTransactionStorage {
         }
     }
 
-    /// Update an existing attempt (for retry scenarios, must hold lock)
-    /// This will overwrite the existing attempt
-    /// Uses Lua script to atomically verify lock and update attempt
+    /// Advance one counter under the current lock. A normal update cannot
+    /// change immutable fields or reset the reconciliation allowance.
     pub async fn update_attempt(
         &self,
         transaction_id: &str,
         attempt: &SolanaTransactionAttempt,
         lock: &TransactionLock,
     ) -> Result<(), redis::RedisError> {
-        let attempt_key = self.attempt_key(transaction_id);
-        let json = serde_json::to_string(attempt).map_err(|e| {
-            redis::RedisError::from((redis::ErrorKind::TypeError, "serialization", e.to_string()))
-        })?;
+        let previous = self
+            .get_attempt(transaction_id, lock)
+            .await?
+            .ok_or_else(Self::changed)?;
+        self.advance(transaction_id, &previous, attempt, lock).await
+    }
 
-        let result: Result<i32, redis::RedisError> = UPDATE_ATTEMPT_SCRIPT
-            .key(&lock.lock_key)
-            .key(&attempt_key)
-            .arg(&lock.lock_value)
-            .arg(&json)
-            .invoke_async(&mut self.redis.clone())
-            .await;
+    fn changed() -> redis::RedisError {
+        redis::RedisError::from((
+            redis::ErrorKind::TypeError,
+            "Missing or changed Solana attempt",
+        ))
+    }
 
-        match result {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                if e.to_string().contains("lock lost") {
-                    Err(redis::RedisError::from((
-                        redis::ErrorKind::IoError,
-                        "lock lost",
-                        "Lost lock while updating attempt".to_string(),
-                    )))
-                } else {
-                    Err(e)
+    /// The worker already holds the snapshot from the atomic lease claim.
+    /// Validate the typed transition and compare the old record inside the
+    /// write, without another Redis read on the ordinary path.
+    pub(super) async fn advance(
+        &self,
+        transaction_id: &str,
+        previous: &SolanaTransactionAttempt,
+        next: &SolanaTransactionAttempt,
+        lock: &TransactionLock,
+    ) -> Result<(), redis::RedisError> {
+        self.write_change(transaction_id, previous, next, lock, false)
+            .await
+    }
+
+    async fn write_change(
+        &self,
+        transaction_id: &str,
+        previous: &SolanaTransactionAttempt,
+        next: &SolanaTransactionAttempt,
+        lock: &TransactionLock,
+        resume: bool,
+    ) -> Result<(), redis::RedisError> {
+        self.check_lock_id(transaction_id, lock)?;
+        if !previous.permits(next, resume) {
+            return Err(Self::changed());
+        }
+        let key = self.attempt_key(transaction_id);
+        let encode =
+            |a: &SolanaTransactionAttempt| serde_json::to_vec(a).map_err(|_| Self::changed());
+        let mut expected = encode(previous)?;
+        let value = encode(next)?;
+        for pass in 0..2 {
+            let reply: (i32, Option<Vec<u8>>) = UPDATE_ATTEMPT_SCRIPT
+                .key(&lock.lock_key)
+                .key(&key)
+                .arg(&lock.lock_value)
+                .arg(&expected)
+                .arg(&value)
+                .invoke_async(&mut self.redis.clone())
+                .await?;
+            match reply {
+                (1, None) => return Ok(()),
+                // Legacy records may omit defaults or order fields differently.
+                // Retry only a known no-write result with the same typed record,
+                // including its exact counters. Never retry an ambiguous write.
+                (0, Some(raw)) if pass == 0 => {
+                    let stored = std::str::from_utf8(&raw).map_err(|_| Self::changed())?;
+                    if Self::decode_attempt(stored)? != *previous {
+                        return Err(Self::changed());
+                    }
+                    expected = raw;
                 }
+                _ => return Err(Self::changed()),
             }
         }
+        Err(Self::changed())
     }
 
     /// Cleanup belongs to the queue's fenced terminal transaction, never a side effect
@@ -602,11 +709,13 @@ impl SolanaTransactionStorage {
         transaction_id: &str,
         lock: &TransactionLock,
     ) -> Result<bool, redis::RedisError> {
-        let Some(mut attempt) = self.get_attempt(transaction_id, lock).await? else {
+        let Some(attempt) = self.get_attempt(transaction_id, lock).await? else {
             return Ok(false);
         };
-        attempt.reconciliation_checks = 0;
-        self.update_attempt(transaction_id, &attempt, lock).await?;
+        let mut resumed = attempt.clone();
+        resumed.reconciliation_checks = 0;
+        self.write_change(transaction_id, &attempt, &resumed, lock, true)
+            .await?;
         Ok(true)
     }
 

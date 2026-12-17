@@ -74,7 +74,7 @@ impl DurableExecution for Handler {
     async fn process(&self, job: &BorrowedJob<Payload>) -> JobResult<Output, JobFailure> {
         let data = job.data();
         let attempt = self.attempts[data.sequence].fetch_add(1, Ordering::Relaxed);
-        if self.retry_every != 0 && data.sequence % self.retry_every == 0 && attempt == 0 {
+        if self.retry_every != 0 && data.sequence.is_multiple_of(self.retry_every) && attempt == 0 {
             return Err(JobError::Nack {
                 error: JobFailure("one deterministic retry".into()),
                 delay: None,
