@@ -76,19 +76,16 @@ instance on the example port.
 
 | Use case | Route or configuration |
 | --- | --- |
-| Fixed EVM signer | `POST /v1/write/transaction` or `/v1/write/contract`. Use `ENGINE_PRIVATE_KEY` with the signing token for a local key. |
-| Fixed Solana payer | `POST /v1/solana/transaction` or `/v1/solana/sign/transaction`. Use `ENGINE_SOLANA_KEYPAIR_FILE` with the signing token. Keep the original key available until all admitted work settles. |
-| Contract reads and encoding | `POST /v1/read/contract` and `/v1/encode/contract`. |
-| EVM message signatures | `POST /v1/sign/message` and `/v1/sign/typed-data`. Pool keys cannot be selected here. |
-| Account abstraction | ERC-4337 uses the separate bundler path. [Signing](design/userop-signing.md) and [confirmation](design/confirmation-identity.md) require network-specific setup. |
+| Fixed EVM signer | `POST /v1/write/transaction`. Use `ENGINE_PRIVATE_KEY` with the signing token for a local key. |
+| Fixed Solana payer | `POST /v1/solana/transaction`. Use `ENGINE_SOLANA_KEYPAIR_FILE` with the signing token. Keep the original key available until all admitted work settles. |
+| Account abstraction | ERC-4337 uses the separate bundler path. Configure `APP__EVM_RPC__ENDPOINTS__<chain_id>__BUNDLER_URL` / `PAYMASTER_URL` (and endpoint-scoped `BUNDLER_HEADERS` / `PAYMASTER_HEADERS` if cross-origin). [Signing](design/userop-signing.md) and [confirmation](design/confirmation-identity.md) require network-specific setup. |
 | Cancel an unsigned user operation | `POST /v1/transactions/{id}/cancel` applies to ERC-4337. Pool operations have no cancellation endpoint. |
 
-Legacy AWS KMS and in-app wallet signing require an independent
-`ENGINE_ACCESS_TOKEN` of at least 32 bytes and the corresponding credential
-headers. Never mix them with `x-engine-signing-token`. Some legacy credentials
-persist with jobs. The [KMS protocol tests](design/kms-protocol-tests.md)
-cover local vectors only. Verify the workload identity, credential lifetime
-and access policy of the actual service before use. Keep
+Legacy AWS KMS signing requires an independent `ENGINE_ACCESS_TOKEN` of at least
+32 bytes and the corresponding AWS KMS credential headers. Never mix them with
+`x-engine-signing-token`. The [KMS protocol tests](design/kms-protocol-tests.md)
+cover local vectors only. Verify the workload identity, credential lifetime and
+access policy of the actual service before use. Keep
 [dependency checks](design/dependency-security.md) enabled.
 
 The fixed-signer EOA route accepts one direct type-4 transaction with a
@@ -98,7 +95,7 @@ including draining ones. An authorization can consume a nonce reserved for
 a different transfer. Keep other managed addresses, including externally
 configured signers unknown to this deployment, out of these lists too.
 Pool requests and pool signers reject type-4 transactions.
-Bundled EIP-7702 execution is disabled and its old queues stay untouched.
+The disabled bundled EIP-7702 executor and its idle queues have been removed.
 Read [the attribution requirements](design/confirmation-identity.md).
 
 ## Observe and tune

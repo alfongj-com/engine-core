@@ -11,7 +11,6 @@ use engine_core::{
     signer::{AccountSigner, EoaSigner, EoaSigningOptions, MessageFormat},
     userop::{UserOpSigner, UserOpSignerParams},
 };
-use thirdweb_core::iaw::IAWClient;
 
 fn fixture() -> (EoaSigner, SigningCredential, EoaSigningOptions) {
     let key: PrivateKeySigner = "0000000000000000000000000000000000000000000000000000000000000001"
@@ -22,7 +21,7 @@ fn fixture() -> (EoaSigner, SigningCredential, EoaSigningOptions) {
         chain_id: Some(1),
     };
     (
-        EoaSigner::new(IAWClient::new("http://127.0.0.1:1").unwrap()),
+        EoaSigner::new(),
         SigningCredential::PrivateKey(key),
         options,
     )
@@ -178,9 +177,7 @@ fn fixture_userop(fixture: &serde_json::Value) -> VersionedUserOp {
 #[tokio::test]
 async fn userop_signature_matches_reviewed_contract_digest_and_binds_chain_and_entrypoint() {
     let (_, credential, options) = fixture();
-    let signer = UserOpSigner {
-        iaw_client: IAWClient::new("http://127.0.0.1:1").unwrap(),
-    };
+    let signer = UserOpSigner::new();
     // The fixtures use manually assembled ABI words and independent Python
     // Keccak. Their verifier digest follows the reviewed AccountCore source.
     for fixture in userop_fixtures() {
@@ -258,9 +255,7 @@ async fn local_and_kms_userop_signers_reject_unknown_or_cross_version_profiles_b
         credentials::AwsKmsCredential,
     };
     let (_, credential, options) = fixture();
-    let signer = UserOpSigner {
-        iaw_client: IAWClient::new("http://127.0.0.1:1").unwrap(),
-    };
+    let signer = UserOpSigner::new();
     let credentials = [
         credential,
         SigningCredential::Environment {
@@ -301,72 +296,6 @@ async fn local_and_kms_userop_signers_reject_unknown_or_cross_version_profiles_b
             }
         }
     }
-}
-
-#[tokio::test]
-async fn iaw_preserves_external_policy_and_request_envelope_for_unknown_factories() {
-    use thirdweb_core::auth::ThirdwebAuth;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buffer = Vec::new();
-        let mut chunk = [0; 2048];
-        let (header_end, content_length) = loop {
-            let n = socket.read(&mut chunk).await.unwrap();
-            assert!(n > 0);
-            buffer.extend_from_slice(&chunk[..n]);
-            if let Some(offset) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&buffer[..offset]);
-                assert!(headers.starts_with("POST /api/v1/enclave-wallet/sign-message "));
-                let length = headers
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().unwrap())
-                    })
-                    .unwrap();
-                break (offset + 4, length);
-            }
-        };
-        while buffer.len() < header_end + content_length {
-            let n = socket.read(&mut chunk).await.unwrap();
-            assert!(n > 0);
-            buffer.extend_from_slice(&chunk[..n]);
-        }
-        let request: serde_json::Value =
-            serde_json::from_slice(&buffer[header_end..header_end + content_length]).unwrap();
-        let response = r#"{"signature":"0x1234"}"#;
-        socket.write_all(format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            response.len(), response
-        ).as_bytes()).await.unwrap();
-        request
-    });
-    let fixture = &userop_fixtures()[0];
-    let signature = UserOpSigner {
-        iaw_client: IAWClient::new(&endpoint).unwrap(),
-    }
-    .sign(UserOpSignerParams {
-        credentials: SigningCredential::Iaw {
-            auth_token: "test-token".into(),
-            thirdweb_auth: ThirdwebAuth::SecretKey("test-secret".into()),
-        },
-        entrypoint: fixture["entrypoint"].as_str().unwrap().parse().unwrap(),
-        factory_address: Address::repeat_byte(0x22),
-        userop: fixture_userop(fixture),
-        signer_address: fixture["admin"].as_str().unwrap().parse().unwrap(),
-        chain_id: 42161,
-    })
-    .await
-    .unwrap();
-    assert_eq!(signature.as_ref(), &[0x12, 0x34]);
-    let request = server.await.unwrap();
-    assert_eq!(request["messagePayload"]["message"], fixture["userOpHash"]);
-    assert_eq!(request["messagePayload"]["isRaw"], true);
-    assert_eq!(request["messagePayload"]["chainId"], 42161);
 }
 
 #[test]
@@ -451,7 +380,6 @@ fn environment_worker_child() {
 #[test]
 fn credential_debug_output_redacts_all_secret_material() {
     use engine_core::credentials::AwsKmsCredential;
-    use thirdweb_core::auth::ThirdwebAuth;
     let kms = AwsKmsCredential {
         access_key_id: "ACCESS_SENTINEL".into(),
         secret_access_key: "SECRET_SENTINEL".into(),
@@ -459,22 +387,8 @@ fn credential_debug_output_redacts_all_secret_material() {
         region: "us-east-1".into(),
         kms_client_cache: None,
     };
-    let iaw = SigningCredential::Iaw {
-        auth_token: "TOKEN_SENTINEL".into(),
-        thirdweb_auth: ThirdwebAuth::SecretKey("RPC_SECRET".into()),
-    };
-    let output = format!(
-        "{:?} {:?} {:?}",
-        SigningCredential::AwsKms(kms.clone()),
-        kms,
-        iaw
-    );
-    for secret in [
-        "ACCESS_SENTINEL",
-        "SECRET_SENTINEL",
-        "TOKEN_SENTINEL",
-        "RPC_SECRET",
-    ] {
+    let output = format!("{:?} {:?}", SigningCredential::AwsKms(kms.clone()), kms);
+    for secret in ["ACCESS_SENTINEL", "SECRET_SENTINEL"] {
         assert!(!output.contains(secret));
     }
 }

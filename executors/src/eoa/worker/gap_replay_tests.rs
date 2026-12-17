@@ -16,7 +16,7 @@ use alloy::{
     signers::local::PrivateKeySigner,
 };
 use engine_core::{
-    chain::{RpcCredentials, ThirdwebChainConfig},
+    chain::{ConfiguredChain, RpcCredentials},
     credentials::SigningCredential,
     execution_options::WebhookOptions,
     recovery::{self, RecoveryJournal},
@@ -252,20 +252,13 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
             });
         }
     });
-    let mut chain = ThirdwebChainConfig {
-        secret_key: "unused",
-        client_id: "unused",
-        chain_id: 31337,
-        rpc_base_url: "invalid",
-        bundler_base_url: "invalid",
-        paymaster_base_url: "invalid",
-    }
-    .to_chain_with_rpc(
-        Some(&engine_core::chain::RpcEndpointConfig {
+    let mut chain = ConfiguredChain::from_endpoint(
+        31337,
+        &engine_core::chain::RpcEndpointConfig {
             url: "http://127.0.0.1:1".into(),
             use_pending_for_preconfirmation: scenario == "finalized-ahead",
             ..Default::default()
-        }),
+        },
         std::time::Duration::from_secs(2),
         std::time::Duration::from_secs(1),
     )
@@ -282,9 +275,7 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
         preparation_concurrency: 32,
         max_recycled_nonces: 50,
         webhook_queue: webhooks.clone(),
-        signer: Arc::new(EoaSigner::new(
-            thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-        )),
+        signer: Arc::new(EoaSigner::new()),
         kms_client_cache: moka::future::Cache::new(1),
     };
     let mut conn = redis.clone();
@@ -308,6 +299,7 @@ async fn gap_replay_retains_exact_wires_and_bounded_recovery_across_progress() {
             last_finality_poll_at: 0,
             finality_scan_offset: 0,
             fast_finality_poll: false,
+            eip7702_barrier_nonce: None,
         })
         .await
         .unwrap();

@@ -1287,6 +1287,12 @@ impl RecoveryJournal {
                 // Reuse above remains read-only during a chain halt. Fresh work
                 // must check the fence in the same transaction as the insert.
                 if kind != "solana" {
+                    if payload
+                        .get("rpcCredentials")
+                        .is_some_and(|v| v != "Configured")
+                    {
+                        return Err(RecoveryError::Conflict);
+                    }
                     let chain = payload["chainId"].as_u64().ok_or(RecoveryError::Conflict)?;
                     ensure_chain_not_halted(conn, &chain.to_string())?;
                     if kind == "eoa" && let Some(pin) = payload["signingCredential"].get("EvmPool") {

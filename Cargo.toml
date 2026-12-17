@@ -3,11 +3,9 @@ members = [
   "aa-types",
   "aa-core",
   "core",
-  "eip7702-core",
   "executors",
   "server",
   "solana-core",
-  "thirdweb-core",
   "twmq",
   "integration-tests",
 ]

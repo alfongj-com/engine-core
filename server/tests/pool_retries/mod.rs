@@ -332,8 +332,6 @@ async fn projected_retries() {
     let mut sockets = Vec::new();
     for manager in [
         &queues.webhook_queue.redis,
-        &queues.eip7702_send_queue.redis,
-        &queues.eip7702_confirm_queue.redis,
         &queues.external_bundler_send_queue.redis,
         &queues.userop_confirm_queue.redis,
         &queues.eoa_executor_queue.redis,
@@ -347,8 +345,8 @@ async fn projected_retries() {
             .unwrap();
         sockets.push(socket);
     }
-    assert_eq!(sockets[..5], [sockets[0]; 5]);
-    assert_eq!(sockets[5], sockets[6]);
+    assert_eq!(sockets[..3], [sockets[0]; 3]);
+    assert_eq!(sockets[3], sockets[4]);
     sockets.sort_unstable();
     sockets.dedup();
     assert_eq!(sockets.len(), 3);

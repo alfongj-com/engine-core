@@ -8,7 +8,6 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 pub struct EngineConfig {
     pub server: ServerConfig,
-    pub thirdweb: ThirdwebConfig,
     #[serde(default)]
     pub evm_rpc: EvmRpcConfig,
     pub queue: QueueConfig,
@@ -109,12 +108,7 @@ macro_rules! private_config {
     };
 }
 
-private_config!(
-    RedisConfig,
-    ThirdwebConfig,
-    ThirdwebUrls,
-    SolanRpcConfigData
-);
+private_config!(RedisConfig, SolanRpcConfigData);
 
 impl std::fmt::Debug for ServerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -340,22 +334,6 @@ pub struct ServerConfig {
     pub port: u16,
     pub log_format: LogFormat,
     pub diagnostic_access_password: Option<String>,
-}
-
-#[derive(Clone, Deserialize)]
-pub struct ThirdwebConfig {
-    pub secret: String,
-    pub client_id: String,
-    pub urls: ThirdwebUrls,
-}
-
-#[derive(Clone, Deserialize)]
-pub struct ThirdwebUrls {
-    pub rpc: String,
-    pub bundler: String,
-    pub paymaster: String,
-    pub abi_service: String,
-    pub iaw_service: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -637,10 +615,7 @@ mod throughput_config_tests {
         const SECRET: &str = "value-must-stay-private";
         config.redis.url = SECRET.into();
         config.server.diagnostic_access_password = Some(SECRET.into());
-        config.thirdweb.secret = SECRET.into();
-        config.thirdweb.urls.rpc = SECRET.into();
         config.solana.devnet.http_url = SECRET.into();
         assert!(!format!("{config:?}").contains(SECRET));
-        assert!(!format!("{:#?}", config.thirdweb.urls).contains(SECRET));
     }
 }

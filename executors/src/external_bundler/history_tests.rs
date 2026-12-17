@@ -24,9 +24,7 @@ async fn sender(f: &Fixture) -> ExternalBundlerSendHandler<Service> {
         .unwrap();
     ExternalBundlerSendHandler {
         chain_service: service,
-        userop_signer: Arc::new(engine_core::userop::UserOpSigner {
-            iaw_client: thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-        }),
+        userop_signer: Arc::new(engine_core::userop::UserOpSigner::new()),
         deployment_cache: RedisDeploymentCache::new(f.client.clone()).await.unwrap(),
         deployment_lock: lock,
         webhook_queue: f.webhooks.clone(),

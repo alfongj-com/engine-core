@@ -168,34 +168,6 @@ async fn validate_eoa_confirmation_with_journal(
         .map_err(crate::recovery::from_journal_error)
 }
 
-pub(crate) async fn record_evm_terminal(
-    kind: &str,
-    id: &str,
-    chain_id: u64,
-    hash: B256,
-    succeeded: bool,
-    evidence: &FinalityEvidence,
-) -> Result<(), EngineError> {
-    if let Some(journal) = recovery::global() {
-        journal
-            .check_chain_healthy(chain_id)
-            .await
-            .map_err(crate::recovery::from_journal_error)?;
-        journal
-            .record_terminal(
-                kind,
-                id,
-                json!({
-                    "chainId": chain_id, "transactionHash": hash,
-                    "outcome": if succeeded {"success"} else {"reverted"}, "finality": evidence,
-                }),
-            )
-            .await
-            .map_err(crate::recovery::from_journal_error)?;
-    }
-    Ok(())
-}
-
 pub(crate) async fn record_solana_terminal(
     id: &str,
     chain_id: &str,

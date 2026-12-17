@@ -224,7 +224,10 @@ impl RecoveryJournal {
                     json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaEnvironment') IS NOT NULL OR
-                    (kind='eoa' AND json_extract(payload,'$.rpcCredentials')='Configured'))",
+                    (kind='eoa' AND (
+                        json_extract(payload,'$.rpcCredentials')='Configured' OR
+                        json_type(payload,'$.rpcCredentials.Thirdweb') IS NOT NULL
+                    )))",
             )?;
             let mut rows = statement.query([])?;
             let mut fixed_key = None;

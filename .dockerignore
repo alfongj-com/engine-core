@@ -20,7 +20,6 @@
 !formal/*-observations.json
 !formal/rust/src/state_table.rs
 !integration-tests/fixtures/userop-signing/fixtures.json
-!eip7702-core/tests/bytecode/erc20.hex
 
 # Local demo only.
 !scripts/local_journal.py

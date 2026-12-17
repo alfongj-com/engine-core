@@ -230,7 +230,7 @@ async fn credential(id: &str) -> alloy_signer_aws::AwsSigner {
 }
 
 async fn engine_error_and_recovery_vectors() {
-    let engine = EoaSigner::new(thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap());
+    let engine = EoaSigner::new();
     let native = key(1);
     let options = EoaSigningOptions {
         from: native.address(),

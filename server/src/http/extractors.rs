@@ -9,7 +9,6 @@ use engine_core::{
     credentials::{AwsKmsCredential, KmsClientCache, SigningCredential},
     error::EngineError,
 };
-use thirdweb_core::auth::ThirdwebAuth;
 
 use crate::http::{error::ApiEngineError, server::EngineServerState};
 
@@ -26,21 +25,9 @@ const HEADER_DIAGNOSTIC_ACCESS_PASSWORD: &str = "x-diagnostic-access-password";
 const HEADER_ECOSYSTEM_ID: &str = "x-ecosystem-id";
 const HEADER_ECOSYSTEM_PARTNER_ID: &str = "x-ecosystem-partner-id";
 
-fn extract_ecosystem_headers(parts: &Parts) -> (Option<String>, Option<String>) {
-    let ecosystem_id = parts
-        .headers
-        .get(HEADER_ECOSYSTEM_ID)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let ecosystem_partner_id = parts
-        .headers
-        .get(HEADER_ECOSYSTEM_PARTNER_ID)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    (ecosystem_id, ecosystem_partner_id)
-}
-
-/// Extractor for RPC credentials from headers
+/// Extractor for RPC credentials from headers.
+/// Thirdweb RPC credential headers have been removed; all EVM requests route through
+/// operator-configured endpoints in `evm_rpc.endpoints`.
 pub struct RpcCredentialsExtractor(pub RpcCredentials);
 
 impl<S> FromRequestParts<S> for RpcCredentialsExtractor
@@ -50,80 +37,22 @@ where
     type Rejection = ApiEngineError;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        // try secret key first
-        let secret_key = parts
-            .headers
-            .get(HEADER_THIRDWEB_SECRET_KEY)
-            .and_then(|v| v.to_str().ok());
-
-        if let Some(secret_key) = secret_key {
-            return Ok(RpcCredentialsExtractor(RpcCredentials::Thirdweb(
-                ThirdwebAuth::SecretKey(secret_key.to_string()),
-            )));
-        }
-
-        // Configured provider access uses the same authenticated operator token.
-        // Do not require the EVM key here: the signing extractor validates its own backend.
-        if !parts.headers.contains_key(HEADER_THIRDWEB_CLIENT_ID)
-            && !parts.headers.contains_key(HEADER_THIRDWEB_SERVICE_KEY)
-            && let Some(provided) =
-                SigningCredentialsExtractor::get_header_value(parts, "x-engine-signing-token")
+        if [
+            HEADER_THIRDWEB_SECRET_KEY,
+            HEADER_THIRDWEB_CLIENT_ID,
+            HEADER_THIRDWEB_SERVICE_KEY,
+            HEADER_ECOSYSTEM_ID,
+            HEADER_ECOSYSTEM_PARTNER_ID,
+        ]
+        .iter()
+        .any(|header| parts.headers.contains_key(*header))
         {
-            verify_environment_token(
-                &std::env::var("ENGINE_SIGNING_TOKEN").unwrap_or_default(),
-                provided,
-            )?;
-            return Ok(Self(RpcCredentials::Configured));
+            return Err(ApiEngineError(EngineError::ValidationError {
+                message: "Thirdweb RPC headers are no longer supported; configure explicit endpoints under evm_rpc.endpoints".to_string(),
+            }));
         }
 
-        // if not, try client id and service key
-        let client_id = parts
-            .headers
-            .get(HEADER_THIRDWEB_CLIENT_ID)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| {
-                ApiEngineError(EngineError::ValidationError {
-                    message: "Missing x-thirdweb-client-id header".to_string(),
-                })
-            })?;
-
-        let service_key = parts
-            .headers
-            .get(HEADER_THIRDWEB_SERVICE_KEY)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| {
-                ApiEngineError(EngineError::ValidationError {
-                    message: "Missing x-thirdweb-service-key header".to_string(),
-                })
-            })?;
-
-        let (ecosystem_id, ecosystem_partner_id) = extract_ecosystem_headers(parts);
-
-        Ok(RpcCredentialsExtractor(RpcCredentials::Thirdweb(
-            ThirdwebAuth::ClientIdServiceKey(thirdweb_core::auth::ThirdwebClientIdAndServiceKey {
-                client_id: client_id.to_string(),
-                service_key: service_key.to_string(),
-                ecosystem_id,
-                ecosystem_partner_id,
-            }),
-        )))
-    }
-}
-
-/// Extractor for optional RPC credentials from headers
-pub struct OptionalRpcCredentialsExtractor(pub Option<RpcCredentials>);
-
-impl<S> FromRequestParts<S> for OptionalRpcCredentialsExtractor
-where
-    S: Send + Sync,
-{
-    type Rejection = ApiEngineError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        match RpcCredentialsExtractor::from_request_parts(parts, state).await {
-            Ok(RpcCredentialsExtractor(creds)) => Ok(OptionalRpcCredentialsExtractor(Some(creds))),
-            Err(_) => Ok(OptionalRpcCredentialsExtractor(None)),
-        }
+        Ok(RpcCredentialsExtractor(RpcCredentials::Configured))
     }
 }
 
@@ -147,13 +76,19 @@ impl FromRequestParts<EngineServerState> for SigningCredentialsExtractor {
         }
 
         // Possessing arbitrary provider header strings is not Engine access.
-        // Gate legacy backends before parsing them or admitting durable work.
+        // Gate external signer backends before parsing them or admitting durable work.
         verify_access_token(
             &std::env::var("ENGINE_ACCESS_TOKEN").unwrap_or_default(),
             Self::get_header_value(parts, HEADER_ENGINE_ACCESS_TOKEN).unwrap_or_default(),
         )?;
 
-        // Try AWS KMS credentials first (with cache)
+        if parts.headers.contains_key(HEADER_WALLET_ACCESS_TOKEN) {
+            return Err(ApiEngineError(EngineError::ValidationError {
+                message: "IAW signing (x-wallet-access-token) has been removed; use x-engine-signing-token or AWS KMS headers with x-engine-access-token".to_string(),
+            }));
+        }
+
+        // Try AWS KMS credentials (with cache)
         if let Some(aws_kms) =
             Self::try_extract_aws_kms_with_cache(parts, state.kms_client_cache.clone())?
         {
@@ -162,17 +97,9 @@ impl FromRequestParts<EngineServerState> for SigningCredentialsExtractor {
             )));
         }
 
-        // Try IAW credentials second
-        if let Some(iaw) = Self::try_extract_iaw(parts)? {
-            return Ok(SigningCredentialsExtractor(SigningCredential::Iaw {
-                auth_token: iaw.0,
-                thirdweb_auth: iaw.1,
-            }));
-        }
-
         // No valid credentials found
         Err(ApiEngineError(EngineError::ValidationError {
-            message: "Missing valid authentication credentials. Provide x-engine-signing-token for the configured local signer, or x-engine-access-token plus AWS KMS headers (x-aws-kms-arn, x-aws-access-key-id, x-aws-secret-access-key), IAW credentials (x-wallet-access-token + x-thirdweb-client-id + x-thirdweb-service-key)".to_string(),
+            message: "Missing valid authentication credentials. Provide x-engine-signing-token for the configured local signer, or x-engine-access-token plus AWS KMS headers (x-aws-kms-arn, x-aws-access-key-id, x-aws-secret-access-key)".to_string(),
         }))
     }
 }
@@ -308,65 +235,6 @@ impl SigningCredentialsExtractor {
         })?;
 
         Ok((key_id, region.to_string()))
-    }
-
-    /// Try to extract IAW credentials from headers, returning (auth_token, thirdweb_auth)
-    fn try_extract_iaw(parts: &Parts) -> Result<Option<(String, ThirdwebAuth)>, ApiEngineError> {
-        let wallet_token = Self::get_header_value(parts, HEADER_WALLET_ACCESS_TOKEN);
-
-        if let Some(wallet_token) = wallet_token {
-            let client_id =
-                Self::get_header_value(parts, HEADER_THIRDWEB_CLIENT_ID).ok_or_else(|| {
-                    ApiEngineError(EngineError::ValidationError {
-                        message:
-                            "Missing x-thirdweb-client-id header when using x-wallet-access-token"
-                                .to_string(),
-                    })
-                })?;
-
-            let service_key = Self::get_header_value(parts, HEADER_THIRDWEB_SERVICE_KEY)
-                .ok_or_else(|| {
-                    ApiEngineError(EngineError::ValidationError {
-                        message:
-                            "Missing x-thirdweb-service-key header when using x-wallet-access-token"
-                                .to_string(),
-                    })
-                })?;
-
-            let (ecosystem_id, ecosystem_partner_id) = extract_ecosystem_headers(parts);
-
-            let thirdweb_auth = ThirdwebAuth::ClientIdServiceKey(
-                thirdweb_core::auth::ThirdwebClientIdAndServiceKey {
-                    client_id: client_id.to_string(),
-                    service_key: service_key.to_string(),
-                    ecosystem_id,
-                    ecosystem_partner_id,
-                },
-            );
-
-            Ok(Some((wallet_token.to_string(), thirdweb_auth)))
-        } else {
-            Ok(None)
-        }
-    }
-}
-
-/// Helper to extract ThirdwebAuth from RpcCredentials
-impl RpcCredentialsExtractor {
-    pub fn into_thirdweb_auth(self) -> Option<ThirdwebAuth> {
-        match self.0 {
-            RpcCredentials::Thirdweb(auth) => Some(auth),
-            RpcCredentials::Configured => None,
-        }
-    }
-}
-
-impl OptionalRpcCredentialsExtractor {
-    pub fn into_thirdweb_auth(self) -> Option<ThirdwebAuth> {
-        self.0.and_then(|creds| match creds {
-            RpcCredentials::Thirdweb(auth) => Some(auth),
-            RpcCredentials::Configured => None,
-        })
     }
 }
 

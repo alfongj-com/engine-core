@@ -12,7 +12,6 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use solana_transaction::versioned::VersionedTransaction;
 use std::{fs::OpenOptions, io::Write, process::Command};
-use thirdweb_core::iaw::IAWClient;
 
 // Environment credentials are tested in a subprocess so other tests cannot
 // observe a transient test key or change this test's signer identity.
@@ -70,7 +69,7 @@ fn solana_file_signer_preserves_wire_and_rejects_missing_signers_and_rotation() 
                 .contains(&serde_json::to_string(&payer.to_bytes().to_vec()).unwrap())
         );
         let credentials: SigningCredential = serde_json::from_str(&serialized_credentials).unwrap();
-        let signer = SolanaSigner::new(IAWClient::new("http://127.0.0.1:1").unwrap());
+        let signer = SolanaSigner::new();
         let cosigner = Keypair::new();
         let blockhash = Hash::new_unique();
         let instruction = Instruction {

@@ -1,9 +1,7 @@
 use alloy::{
-    hex::FromHex,
     primitives::{Address, B256, Bytes, ChainId, eip191_hash_message},
     signers::Signer,
 };
-use thirdweb_core::iaw::IAWClient;
 
 use crate::{
     constants::{DEFAULT_FACTORY_ADDRESS_V0_6, DEFAULT_FACTORY_ADDRESS_V0_7},
@@ -41,9 +39,13 @@ impl UserOpSigningProfile {
     }
 }
 
-#[derive(Clone)]
-pub struct UserOpSigner {
-    pub iaw_client: IAWClient,
+#[derive(Clone, Default)]
+pub struct UserOpSigner;
+
+impl UserOpSigner {
+    pub fn new() -> Self {
+        Self
+    }
 }
 
 pub struct UserOpSignerParams {
@@ -85,31 +87,6 @@ impl UserOpSigner {
                 Err(EngineError::ValidationError {
                     message: "Solana credentials cannot sign UserOperations".into(),
                 })
-            }
-            SigningCredential::Iaw {
-                auth_token,
-                thirdweb_auth,
-            } => {
-                let result = self
-                    .iaw_client
-                    .sign_userop(
-                        auth_token.clone(),
-                        thirdweb_auth.clone(),
-                        params.userop,
-                        params.entrypoint,
-                        params.signer_address,
-                        params.chain_id,
-                    )
-                    .await
-                    .map_err(|e| EngineError::ValidationError {
-                        message: format!("Failed to sign userop: {e}"),
-                    })?;
-
-                Ok(Bytes::from_hex(&result.signature).map_err(|_| {
-                    EngineError::ValidationError {
-                        message: "Bad signature received from IAW".to_string(),
-                    }
-                })?)
             }
             SigningCredential::AwsKms(creds) => {
                 // Reject unknown policy before contacting KMS or requesting a signature.

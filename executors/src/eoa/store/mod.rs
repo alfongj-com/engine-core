@@ -344,6 +344,11 @@ pub struct EoaHealth {
     /// Scheduling hint only. Cleared before the next finality check begins.
     #[serde(default)]
     pub fast_finality_poll: bool,
+    /// Nonce of an in-flight or recently finalized EIP-7702 type-4 transaction.
+    /// While set, subsequent nonces wait until the barrier clears and canonical
+    /// `latest` nonce advances past it.
+    #[serde(default)]
+    pub eip7702_barrier_nonce: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

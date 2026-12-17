@@ -7,7 +7,6 @@ use engine_core::{
     error::AlloyRpcErrorToEngineError,
     signer::EoaSigner,
 };
-use engine_eip7702_core::delegated_account::DelegatedAccount;
 use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
@@ -18,7 +17,6 @@ use twmq::{
     job::{BorrowedJob, JobResult, RequeuePosition, ToJobResult},
 };
 
-use crate::eoa::authorization_cache::EoaAuthorizationCache;
 use crate::eoa::store::{AtomicEoaExecutorStore, EoaExecutorStore, EoaHealth, SubmissionResult};
 use crate::metrics::{
     EoaMetrics, ExecutorFamily, ExecutorOperation, MetricChain, OperationOutcome, OperationTimer,
@@ -125,7 +123,6 @@ where
 {
     pub chain_service: Arc<CS>,
     pub webhook_queue: Arc<Queue<WebhookJobHandler>>,
-    pub authorization_cache: EoaAuthorizationCache,
 
     pub redis: ConnectionManager,
     pub redis_client: twmq::redis::Client,
@@ -211,16 +208,9 @@ where
             .await
             .map_err(|e| Into::<EoaExecutorWorkerError>::into(e).handle())?;
 
-            let delegated_account = DelegatedAccount::new(data.eoa_address, chain.clone());
-
-            let delegation = self
-                .authorization_cache
-                .is_minimal_account(&delegated_account, None)
-                .await
-                .inspect_err(|e| {
-                    tracing::warn!(error = ?e, "Unknown delegation, limiting the nonce window to one");
-                })
-                .ok();
+            // Bundled EIP-7702 delegation is removed and direct type-4 authorizations
+            // reject managed senders, so EOA accounts are not delegated to MinimalAccount.
+            let delegation = Some(false);
 
             let chain_id = chain.chain_id();
 
@@ -532,11 +522,49 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 .await?,
         );
 
+        // Persist the EIP-7702 send barrier BEFORE moving the durable borrowed
+        // reservation into submitted state so a crash right after promotion cannot
+        // lose the barrier. If recovery deterministically rejects/returns the tx
+        // to pending, clear the barrier immediately afterward.
+        let recovered_eip7702_nonce = submission_results
+            .iter()
+            .filter(|result| {
+                matches!(
+                    result.transaction.user_request.transaction_type_data,
+                    Some(engine_core::transaction::TransactionTypeData::Eip7702(_))
+                )
+            })
+            .map(|result| result.transaction.nonce)
+            .max();
+
+        if let Some(barrier_nonce) = recovered_eip7702_nonce {
+            let mut health = self.get_eoa_health().await?;
+            let updated = health
+                .eip7702_barrier_nonce
+                .map_or(barrier_nonce, |existing| existing.max(barrier_nonce));
+            if health.eip7702_barrier_nonce != Some(updated) {
+                health.eip7702_barrier_nonce = Some(updated);
+                self.store.update_health_data(&health).await?;
+            }
+        }
+
         // Process all results in one batch operation
         let report = self
             .store
             .process_borrowed_transactions(submission_results, self.webhook_queue.clone())
             .await?;
+
+        if let Some(barrier_nonce) = recovered_eip7702_nonce
+            && report.moved_to_submitted == 0
+            && report.retained_uncertain == 0
+            && !self.has_inflight_eip7702_transaction(barrier_nonce).await?
+        {
+            let mut health = self.get_eoa_health().await?;
+            if health.eip7702_barrier_nonce == Some(barrier_nonce) {
+                health.eip7702_barrier_nonce = None;
+                self.store.update_health_data(&health).await?;
+            }
+        }
 
         tracing::info!(
             submitted = report.moved_to_submitted,
@@ -584,6 +612,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     last_finality_poll_at: 0,
                     finality_scan_offset: 0,
                     fast_finality_poll: false,
+                    eip7702_barrier_nonce: None,
                 };
 
                 // Save to store

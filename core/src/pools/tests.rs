@@ -347,7 +347,7 @@ async fn type_four_never_uses_or_authorizes_an_installed_pool_member() {
         chain_id: 31337,
         ..Default::default()
     });
-    let signer = EoaSigner::new(thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap());
+    let signer = EoaSigner::new();
     let result = signer
         .sign_transaction(
             EoaSigningOptions {

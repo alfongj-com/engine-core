@@ -166,12 +166,11 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
     };
     use alloy::providers::ProviderBuilder;
     use engine_core::{
-        chain::{RpcCredentials, RpcEndpointConfig, ThirdwebChainConfig},
+        chain::{ConfiguredChain, RpcCredentials, RpcEndpointConfig},
         signer::EoaSigner,
     };
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
-    use thirdweb_core::auth::ThirdwebAuth;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -281,20 +280,13 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
                 .await
                 .unwrap(),
         );
-        let mut chain = ThirdwebChainConfig {
-            secret_key: "unused",
-            client_id: "unused",
-            chain_id: 31337,
-            rpc_base_url: "invalid",
-            bundler_base_url: "invalid",
-            paymaster_base_url: "invalid",
-        }
-        .to_chain_with_rpc(
-            Some(&RpcEndpointConfig {
+        let mut chain = ConfiguredChain::from_endpoint(
+            31337,
+            &RpcEndpointConfig {
                 url: url.clone(),
                 use_pending_for_preconfirmation: scenario == "pending-ahead",
                 ..Default::default()
-            }),
+            },
             std::time::Duration::from_secs(5),
             std::time::Duration::from_secs(1),
         )
@@ -313,9 +305,7 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
             preparation_concurrency: 32,
             max_recycled_nonces: 1,
             webhook_queue: webhooks,
-            signer: Arc::new(EoaSigner::new(
-                thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-            )),
+            signer: Arc::new(EoaSigner::new()),
             kms_client_cache: moka::future::Cache::new(1),
         };
         worker
@@ -339,6 +329,7 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
                 last_finality_poll_at: 0,
                 finality_scan_offset: 0,
                 fast_finality_poll: false,
+                eip7702_barrier_nonce: None,
             })
             .await
             .unwrap();
@@ -379,10 +370,7 @@ async fn stalled_nonce_preserves_intents_and_distinguishes_finality_from_nonce_w
                     max_fee_per_gas: Some(100),
                     max_priority_fee_per_gas: (scenario != "unsupported-partial").then_some(4),
                 })),
-                signing_credential: SigningCredential::Iaw {
-                    auth_token: "must-not-sign".into(),
-                    thirdweb_auth: ThirdwebAuth::SecretKey("unused".into()),
-                },
+                signing_credential: SigningCredential::Environment { address: eoa },
                 rpc_credentials: RpcCredentials::Configured,
             };
             if scenario == "unsupported-partial" {
