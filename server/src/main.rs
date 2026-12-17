@@ -142,9 +142,15 @@ async fn main() -> anyhow::Result<()> {
     };
     let chains = Arc::new(ConfiguredChainService::new(&config.evm_rpc)?);
 
-    recovery
-        .check_execution_config(&pools, chains.configured_policies())
-        .await?;
+    if rebuild_queues {
+        recovery
+            .check_execution_config_for_rebuild(&pools, chains.configured_policies())
+            .await?;
+    } else {
+        recovery
+            .check_execution_config(&pools, chains.configured_policies())
+            .await?;
+    }
     engine_core::pools::install(pools)?;
     engine_core::recovery::install(recovery.clone())?;
     if std::env::var_os("ENGINE_PRIVATE_KEY").is_some() {

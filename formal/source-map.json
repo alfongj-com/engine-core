@@ -653,7 +653,7 @@
     },
     {
       "path": "server/src/main.rs",
-      "sha256": "3c6ec3620cc7d85c9bffaae754b7c3148dfe4148305b15c540b5cd36a4dbbb30",
+      "sha256": "acdac223f319b530ab60fec993f3b107f9beb5b388bb5639ba3798218a75d3c1",
       "models": [
         "DisasterRecovery",
         "DisasterRecoveryProjection",
@@ -983,7 +983,7 @@
     },
     {
       "path": "core/src/recovery/inventory.rs",
-      "sha256": "586b9046a950c766837bb7697172ea9d2f5a6246310c1e50aba3297c867c8e74",
+      "sha256": "0dfe529a81802d3c6361b17c369e86bc4b15d82e0339f70aabf3cb2f2228cd09",
       "models": [
         "DisasterRecovery",
         "QueueRebuild",

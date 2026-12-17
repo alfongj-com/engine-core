@@ -200,13 +200,34 @@ impl RecoveryJournal {
         Ok(page)
     }
 
-    /// Before workers or offline rebuild, require every live pool member
-    /// and its original configured network. A missing endpoint must never
-    /// send an existing operator request through the legacy fallback.
+    /// Before workers start, require every live pool member and configured
+    /// network endpoint for recoverable work (EOA, Solana, and ERC-4337).
     pub async fn check_execution_config(
         &self,
         pools: &crate::pools::SignerPools,
         policies: HashMap<u64, FinalityPolicy>,
+    ) -> Result<()> {
+        self.check_execution_config_mode(pools, policies, false)
+            .await
+    }
+
+    /// Before offline queue rebuild (`--rebuild-queues`), apply the same checks
+    /// except attempted ERC-4337 records, which offline rebuild leaves for
+    /// separate reconciliation rather than re-queuing.
+    pub async fn check_execution_config_for_rebuild(
+        &self,
+        pools: &crate::pools::SignerPools,
+        policies: HashMap<u64, FinalityPolicy>,
+    ) -> Result<()> {
+        self.check_execution_config_mode(pools, policies, true)
+            .await
+    }
+
+    async fn check_execution_config_mode(
+        &self,
+        pools: &crate::pools::SignerPools,
+        policies: HashMap<u64, FinalityPolicy>,
+        offline_rebuild: bool,
     ) -> Result<()> {
         let available = pools.addresses();
         self.db(move |conn| {
@@ -224,12 +245,17 @@ impl RecoveryJournal {
                     json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaEnvironment') IS NOT NULL OR
-                    (kind IN ('eoa','erc4337') AND json_type(payload,'$.signingCredential.Iaw') IS NULL AND (
+                    (json_type(payload,'$.signingCredential.Iaw') IS NULL AND (
                         json_extract(payload,'$.rpcCredentials')='Configured' OR
                         json_type(payload,'$.rpcCredentials.Thirdweb') IS NOT NULL
+                    ) AND (
+                        kind='eoa' OR
+                        (kind='erc4337' AND (?1 = 0 OR NOT EXISTS (
+                            SELECT 1 FROM attempts WHERE attempts.id = admissions.id
+                        )))
                     )))",
             )?;
-            let mut rows = statement.query([])?;
+            let mut rows = statement.query([i64::from(offline_rebuild)])?;
             let mut fixed_key = None;
             while let Some(row) = rows.next()? {
                 let kind: String = row.get(0)?;
@@ -786,7 +812,20 @@ mod tests {
                     )
                     .await
                     .is_err(),
-                "active KMS ERC-4337 {id} must require chain 8453 endpoint"
+                "unattempted KMS ERC-4337 {id} must require chain 8453 at startup"
+            );
+            assert!(
+                journal
+                    .check_execution_config_for_rebuild(
+                        &SignerPools::read(&next).unwrap(),
+                        HashMap::from([
+                            (1, FinalityPolicy::Finalized),
+                            (137, FinalityPolicy::Finalized),
+                        ]),
+                    )
+                    .await
+                    .is_err(),
+                "unattempted KMS ERC-4337 {id} must require chain 8453 during offline rebuild"
             );
             journal
                 .check_execution_config(
@@ -795,6 +834,43 @@ mod tests {
                         (1, FinalityPolicy::Finalized),
                         (137, FinalityPolicy::Finalized),
                         (8453, FinalityPolicy::Finalized),
+                    ]),
+                )
+                .await
+                .unwrap();
+            // Once an ERC-4337 operation has a recorded broadcast attempt, worker
+            // startup still requires its endpoint while offline rebuild leaves it
+            // for separate reconciliation instead of blocking unrelated queues.
+            let id_attempt = id.to_string();
+            journal
+                .db(move |conn| {
+                    conn.execute(
+                        "INSERT INTO attempts(id,replay_key,digest,payload) VALUES(?,'erc4337:8453:0x0000000071727de22e5e9d8baf0edac6f37da032:0x1111111111111111111111111111111111111111:1','d1','{}')",
+                        params![id_attempt],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(
+                journal
+                    .check_execution_config(
+                        &SignerPools::read(&next).unwrap(),
+                        HashMap::from([
+                            (1, FinalityPolicy::Finalized),
+                            (137, FinalityPolicy::Finalized),
+                        ]),
+                    )
+                    .await
+                    .is_err(),
+                "attempted KMS ERC-4337 {id} must still require chain 8453 at worker startup"
+            );
+            journal
+                .check_execution_config_for_rebuild(
+                    &SignerPools::read(&next).unwrap(),
+                    HashMap::from([
+                        (1, FinalityPolicy::Finalized),
+                        (137, FinalityPolicy::Finalized),
                     ]),
                 )
                 .await
