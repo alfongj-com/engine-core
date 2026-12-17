@@ -983,7 +983,7 @@
     },
     {
       "path": "core/src/recovery/inventory.rs",
-      "sha256": "6e026a98ef953cf3329cd335c6925c46de5ac93eb2a7bdf7d00e7911835cd0eb",
+      "sha256": "586b9046a950c766837bb7697172ea9d2f5a6246310c1e50aba3297c867c8e74",
       "models": [
         "DisasterRecovery",
         "QueueRebuild",

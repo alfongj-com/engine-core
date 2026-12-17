@@ -98,6 +98,20 @@ Pool requests and pool signers reject type-4 transactions.
 The disabled bundled EIP-7702 executor and its idle queues have been removed.
 Read [the attribution requirements](design/confirmation-identity.md).
 
+**Upgrading from hosted Thirdweb RPC or IAW:** Drain all Thirdweb IAW-signed
+EOA and ERC-4337 jobs on the previous version before restarting — retired `Iaw`
+signing credentials cannot be decoded after removal, and adding an explicit RPC
+endpoint alone cannot revive an IAW job. Any remaining retired IAW records stay
+preserved in the recovery journal for reconciliation without blocking startup or
+queue rebuild for unrelated healthy chains. For in-flight EOA or ERC-4337 jobs
+using a supported signer (AWS KMS, local environment signer, or signer pool)
+admitted with legacy `RpcCredentials::Thirdweb`, configure explicit operator
+endpoints under `APP__EVM_RPC__ENDPOINTS__<chain_id>__URL` (plus
+`BUNDLER_URL`/`PAYMASTER_URL` and endpoint-scoped headers where needed):
+retained records preserve exact journal fingerprints and Redis rebuild
+compatibility while resolving through the configured endpoint with zero outbound
+Thirdweb credential headers.
+
 ## Observe and tune
 
 - `GET /health` returns 200 only after a successful recovery check. A 503 can

@@ -220,11 +220,11 @@ impl RecoveryJournal {
                              THEN payload -> '$.signingCredential' END,
                         payload -> '$.chainId'
                  FROM admissions
-                 WHERE state='admitted' AND kind IN ('eoa','solana') AND (
+                 WHERE state='admitted' AND kind IN ('eoa','erc4337','solana') AND (
                     json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaEnvironment') IS NOT NULL OR
-                    (kind='eoa' AND json_type(payload,'$.signingCredential.Iaw') IS NULL AND (
+                    (kind IN ('eoa','erc4337') AND json_type(payload,'$.signingCredential.Iaw') IS NULL AND (
                         json_extract(payload,'$.rpcCredentials')='Configured' OR
                         json_type(payload,'$.rpcCredentials.Thirdweb') IS NOT NULL
                     )))",
@@ -255,7 +255,7 @@ impl RecoveryJournal {
                         }
                         continue;
                     }
-                    None if kind == "eoa" => None,
+                    None if matches!(kind.as_str(), "eoa" | "erc4337") => None,
                     _ => return Err(RecoveryError::RecoveryRequired(
                         "an active transaction requires a missing pool signer. Restore its original key and pool name",
                     )),
@@ -709,6 +709,118 @@ mod tests {
             )
             .await
             .unwrap();
+        // Retired IAW-signed ERC-4337 admissions on an unconfigured chain also must not
+        // block startup for unrelated healthy chains.
+        let retired_iaw_4337 = json!({
+            "chainId": 8453,
+            "signingCredential": {"Iaw": {"authToken": "retired-4337-token"}},
+            "rpcCredentials": {"Thirdweb": {"SecretKey": "retired-key"}},
+            "pregeneratedNonce": "0x1"
+        });
+        let retired_iaw_4337_fp = admission_fingerprint("erc4337", &retired_iaw_4337).unwrap();
+        let retired_iaw_4337_encoded = canonical(&retired_iaw_4337).unwrap();
+        journal
+            .db(move |conn| {
+                conn.execute(
+                    "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES('retired-iaw-4337','erc4337',?,?,'admitted')",
+                    params![retired_iaw_4337_fp, retired_iaw_4337_encoded],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        journal
+            .check_execution_config(
+                &SignerPools::read(&next).unwrap(),
+                HashMap::from([
+                    (1, FinalityPolicy::Finalized),
+                    (137, FinalityPolicy::Finalized),
+                ]),
+            )
+            .await
+            .unwrap();
+        // Active AWS KMS ERC-4337 user operations (both Configured and legacy Thirdweb RPC)
+        // must surface missing endpoints at startup/repair, pass when restored, and stop
+        // requiring the endpoint once terminal.
+        for (id, rpc_creds) in [
+            ("kms-4337-configured", json!("Configured")),
+            (
+                "kms-4337-legacy",
+                json!({"Thirdweb": {"SecretKey": "retired-key"}}),
+            ),
+        ] {
+            let payload = json!({
+                "chainId": 8453,
+                "signingCredential": {
+                    "AwsKms": {
+                        "awsAccessKeyId": "AKIAEXAMPLE",
+                        "awsSecretAccessKey": "secret",
+                        "keyId": "key-1",
+                        "region": "us-east-1"
+                    }
+                },
+                "rpcCredentials": rpc_creds,
+                "pregeneratedNonce": "0x1"
+            });
+            let fp = admission_fingerprint("erc4337", &payload).unwrap();
+            let encoded = canonical(&payload).unwrap();
+            let id_owned = id.to_string();
+            journal
+                .db(move |conn| {
+                    conn.execute(
+                        "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES(?,'erc4337',?,?,'admitted')",
+                        params![id_owned, fp, encoded],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(
+                journal
+                    .check_execution_config(
+                        &SignerPools::read(&next).unwrap(),
+                        HashMap::from([
+                            (1, FinalityPolicy::Finalized),
+                            (137, FinalityPolicy::Finalized),
+                        ]),
+                    )
+                    .await
+                    .is_err(),
+                "active KMS ERC-4337 {id} must require chain 8453 endpoint"
+            );
+            journal
+                .check_execution_config(
+                    &SignerPools::read(&next).unwrap(),
+                    HashMap::from([
+                        (1, FinalityPolicy::Finalized),
+                        (137, FinalityPolicy::Finalized),
+                        (8453, FinalityPolicy::Finalized),
+                    ]),
+                )
+                .await
+                .unwrap();
+            let id_done = id.to_string();
+            journal
+                .db(move |conn| {
+                    conn.execute(
+                        "UPDATE admissions SET state='terminal' WHERE id=?",
+                        params![id_done],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            journal
+                .check_execution_config(
+                    &SignerPools::read(&next).unwrap(),
+                    HashMap::from([
+                        (1, FinalityPolicy::Finalized),
+                        (137, FinalityPolicy::Finalized),
+                    ]),
+                )
+                .await
+                .unwrap();
+        }
         drop(journal);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(next).unwrap();
