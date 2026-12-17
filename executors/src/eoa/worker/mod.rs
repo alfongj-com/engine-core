@@ -141,8 +141,47 @@ where
     // KMS client cache for AWS KMS credentials
     pub kms_client_cache: KmsClientCache,
 
+    // Cached on-chain delegation probe (address, chain_id) -> has_code.
+    // Already-delegated senders stay serialized (window = 1) so delegate
+    // CREATE calls cannot collide with pipelined sender nonces.
+    pub delegation_cache: moka::future::Cache<(Address, u64), bool>,
+
     // TTL for completed transactions
     pub completed_transaction_ttl_seconds: u64,
+}
+
+pub fn default_delegation_cache() -> moka::future::Cache<(Address, u64), bool> {
+    moka::future::Cache::builder()
+        .max_capacity(10_000)
+        .time_to_live(Duration::from_secs(60 * 5))
+        .time_to_idle(Duration::from_secs(60))
+        .build()
+}
+
+async fn probe_sender_delegation<C: Chain>(
+    cache: &moka::future::Cache<(Address, u64), bool>,
+    chain: &C,
+    sender: Address,
+) -> Option<bool> {
+    let chain_id = chain.chain_id();
+    cache
+        .try_get_with((sender, chain_id), async {
+            chain
+                .provider()
+                .get_code_at(sender)
+                .await
+                .map(|code| !code.is_empty())
+        })
+        .await
+        .inspect_err(|e| {
+            tracing::warn!(
+                error = ?e,
+                eoa = ?sender,
+                chain_id,
+                "Unknown sender delegation, limiting the nonce window to one"
+            );
+        })
+        .ok()
 }
 
 impl<CS> DurableExecution for EoaExecutorJobHandler<CS>
@@ -208,9 +247,11 @@ where
             .await
             .map_err(|e| Into::<EoaExecutorWorkerError>::into(e).handle())?;
 
-            // Bundled EIP-7702 delegation is removed and direct type-4 authorizations
-            // reject managed senders, so EOA accounts are not delegated to MinimalAccount.
-            let delegation = Some(false);
+            // Preserve single-inflight serialization for senders that already have
+            // on-chain EIP-7702 delegation (or any bytecode), and fail closed to 1
+            // if the code check fails transiently.
+            let delegation =
+                probe_sender_delegation(&self.delegation_cache, &chain, data.eoa_address).await;
 
             let chain_id = chain.chain_id();
 
@@ -537,14 +578,17 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .map(|result| result.transaction.nonce)
             .max();
 
+        let mut previous_barrier = None;
+        let mut updated_barrier = None;
         if let Some(barrier_nonce) = recovered_eip7702_nonce {
             let mut health = self.get_eoa_health().await?;
-            let updated = health
-                .eip7702_barrier_nonce
-                .map_or(barrier_nonce, |existing| existing.max(barrier_nonce));
-            if health.eip7702_barrier_nonce != Some(updated) {
+            previous_barrier = health.eip7702_barrier_nonce;
+            let updated =
+                previous_barrier.map_or(barrier_nonce, |existing| existing.max(barrier_nonce));
+            if previous_barrier != Some(updated) {
                 health.eip7702_barrier_nonce = Some(updated);
                 self.store.update_health_data(&health).await?;
+                updated_barrier = Some(updated);
             }
         }
 
@@ -554,14 +598,14 @@ impl<C: Chain> EoaExecutorWorker<C> {
             .process_borrowed_transactions(submission_results, self.webhook_queue.clone())
             .await?;
 
-        if let Some(barrier_nonce) = recovered_eip7702_nonce
+        if let Some(barrier_nonce) = updated_barrier
             && report.moved_to_submitted == 0
             && report.retained_uncertain == 0
             && !self.has_inflight_eip7702_transaction(barrier_nonce).await?
         {
             let mut health = self.get_eoa_health().await?;
             if health.eip7702_barrier_nonce == Some(barrier_nonce) {
-                health.eip7702_barrier_nonce = None;
+                health.eip7702_barrier_nonce = previous_barrier;
                 self.store.update_health_data(&health).await?;
             }
         }
@@ -648,5 +692,137 @@ impl<C: Chain> EoaExecutorWorker<C> {
     async fn release_eoa_lock(self) -> Result<(), EoaExecutorWorkerError> {
         self.store.release_eoa_lock().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod delegation_probe_tests {
+    use super::*;
+    use alloy::providers::ProviderBuilder;
+    use engine_core::chain::ConfiguredChain;
+    use serde_json::{Value, json};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    async fn mock_code_chain(
+        responses: Vec<Option<String>>,
+    ) -> (
+        ConfiguredChain,
+        Arc<AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let responses = Arc::new(responses);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let observed = observed.clone();
+                let responses = responses.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let (start, len) = loop {
+                        let mut tmp = [0u8; 4096];
+                        let n = stream.read(&mut tmp).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let len = String::from_utf8_lossy(&buf[..end])
+                                .lines()
+                                .find_map(|line| {
+                                    let (k, v) = line.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().unwrap())
+                                })
+                                .unwrap();
+                            break (end + 4, len);
+                        }
+                    };
+                    while buf.len() < start + len {
+                        let mut tmp = [0u8; 4096];
+                        let n = stream.read(&mut tmp).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let req: Value = serde_json::from_slice(&buf[start..start + len]).unwrap();
+                    assert_eq!(req["method"], "eth_getCode");
+                    let idx = observed.fetch_add(1, Ordering::SeqCst);
+                    let reply = match responses.get(idx).and_then(|r| r.as_ref()) {
+                        Some(code) => json!({"jsonrpc":"2.0","id":req["id"],"result":code}),
+                        None => json!({
+                            "jsonrpc":"2.0",
+                            "id":req["id"],
+                            "error":{"code":-32000,"message":"temporary rpc failure"}
+                        }),
+                    }
+                    .to_string();
+                    let bytes = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = stream.write_all(bytes.as_bytes()).await;
+                });
+            }
+        });
+        let mut chain = ConfiguredChain::local_anvil().unwrap();
+        chain.provider = ProviderBuilder::new()
+            .disable_recommended_fillers()
+            .connect_http(url.parse().unwrap());
+        (chain, calls, server)
+    }
+
+    #[tokio::test]
+    async fn probe_sender_delegation_caps_delegated_and_unknown_senders_while_caching_healthy_reads()
+     {
+        let cache = default_delegation_cache();
+
+        // 1. Non-delegated EOA (`0x`) gets full window and is cached.
+        let (chain, calls, server) = mock_code_chain(vec![Some("0x".into())]).await;
+        let plain_eoa = Address::repeat_byte(0x11);
+        let first = probe_sender_delegation(&cache, &chain, plain_eoa).await;
+        let second = probe_sender_delegation(&cache, &chain, plain_eoa).await;
+        assert_eq!(first, Some(false));
+        assert_eq!(second, Some(false));
+        assert_eq!(dispatch::window(50, chain.chain_id(), first), 50);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "healthy result must be cached"
+        );
+        server.abort();
+
+        // 2. Already-delegated EOA (`0xef0100 || target`) stays serialized at window = 1.
+        let delegated_code = format!("0xef0100{}", hex::encode(Address::repeat_byte(0x99)));
+        let (chain, calls, server) = mock_code_chain(vec![Some(delegated_code)]).await;
+        let delegated_eoa = Address::repeat_byte(0x22);
+        let probe = probe_sender_delegation(&cache, &chain, delegated_eoa).await;
+        assert_eq!(probe, Some(true));
+        assert_eq!(dispatch::window(50, chain.chain_id(), probe), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        server.abort();
+
+        // 3. Transient RPC failure returns None (window = 1) and is NOT cached.
+        let (chain, calls, server) = mock_code_chain(vec![None, Some("0x".into())]).await;
+        let flaky_eoa = Address::repeat_byte(0x33);
+        let unknown = probe_sender_delegation(&cache, &chain, flaky_eoa).await;
+        assert_eq!(unknown, None);
+        assert_eq!(dispatch::window(50, chain.chain_id(), unknown), 1);
+        let recovered = probe_sender_delegation(&cache, &chain, flaky_eoa).await;
+        assert_eq!(recovered, Some(false));
+        assert_eq!(dispatch::window(50, chain.chain_id(), recovered), 50);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "errors must not be cached");
+        server.abort();
     }
 }

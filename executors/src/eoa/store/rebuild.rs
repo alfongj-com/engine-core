@@ -1116,4 +1116,72 @@ mod tests {
         );
         cleanup(store).await;
     }
+
+    #[tokio::test]
+    #[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+    async fn legacy_ecosystem_canonical_journal_rebuilds_over_surviving_pre_upgrade_redis_payload()
+    {
+        use engine_core::chain::{
+            LegacyThirdwebAuth, LegacyThirdwebClientIdAndServiceKey, RpcCredentials,
+        };
+        let (store, mut request, _, _) = fixture().await;
+        request.rpc_credentials = RpcCredentials::LegacyThirdweb(
+            LegacyThirdwebAuth::ClientIdServiceKey(LegacyThirdwebClientIdAndServiceKey {
+                client_id: "legacy-client".into(),
+                service_key: "legacy-service-key".into(),
+                ecosystem_id: Some("ecosystem.test".into()),
+                ecosystem_partner_id: Some("partner-1".into()),
+            }),
+        );
+
+        // Seed Redis with exact pre-upgrade struct-field-ordered JSON (`client_id`,
+        // `service_key`, `ecosystem_id`, `ecosystem_partner_id`) and drop the pending list
+        // entry to simulate lost scheduling with a surviving Redis payload.
+        let pre_upgrade_redis_json = serde_json::to_string(&request).unwrap();
+        assert!(
+            pre_upgrade_redis_json.contains(
+                r#"{"Thirdweb":{"ClientIdServiceKey":{"client_id":"legacy-client","service_key":"legacy-service-key","ecosystem_id":"ecosystem.test","ecosystem_partner_id":"partner-1"}}}"#
+            ),
+            "expected pre-upgrade struct field order: {pre_upgrade_redis_json}"
+        );
+        let mut conn = store.redis.clone();
+        let data_key = store.transaction_data_key_name(&request.transaction_id);
+        let _: () = conn
+            .hset_multiple(
+                &data_key,
+                &[
+                    ("user_request", pre_upgrade_redis_json.as_str()),
+                    ("created_at", "1700000000000"),
+                    ("status", "pending"),
+                ],
+            )
+            .await
+            .unwrap();
+
+        // Decode from alphabetically sorted canonical SQLite journal JSON
+        // (`client_id`, `ecosystem_id`, `ecosystem_partner_id`, `service_key`).
+        let mut canonical_value = serde_json::to_value(&request).unwrap();
+        canonical_value["rpcCredentials"] = serde_json::from_str(
+            r#"{"Thirdweb":{"ClientIdServiceKey":{"client_id":"legacy-client","ecosystem_id":"ecosystem.test","ecosystem_partner_id":"partner-1","service_key":"legacy-service-key"}}}"#,
+        )
+        .unwrap();
+        let decoded_from_journal: EoaTransactionRequest =
+            serde_json::from_value(canonical_value).unwrap();
+
+        // Rebuild must accept the surviving Redis payload (exact byte match) and restore pending.
+        assert!(
+            store
+                .rebuild_missing_intent(&decoded_from_journal, None, &[])
+                .await
+                .unwrap()
+        );
+        assert_eq!(store.get_pending_transactions_count().await.unwrap(), 1);
+        assert!(
+            !store
+                .rebuild_missing_intent(&decoded_from_journal, None, &[])
+                .await
+                .unwrap()
+        );
+        cleanup(store).await;
+    }
 }

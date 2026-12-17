@@ -705,11 +705,21 @@ async fn eip7702_pending_head_does_not_deadlock_recycled_nonce_gap_recovery() {
     let _: () = conn
         .zadd(
             worker.store.submitted_transactions_zset_name(),
-            serde_json::to_string(&submitted_13).unwrap(),
+            submitted_13.to_redis_string_with_nonce().0,
             13,
         )
         .await
         .unwrap();
+    assert_eq!(
+        worker
+            .store
+            .get_submitted_transactions_for_nonce(13)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "submitted nonce 13 fixture must decode cleanly before Cycle 1"
+    );
     worker
         .store
         .update_health_data(&EoaHealth {
@@ -880,6 +890,72 @@ async fn eip7702_pending_head_does_not_deadlock_recycled_nonce_gap_recovery() {
             .len(),
         1,
         "barrier at 14 must continue blocking followup-regular"
+    );
+
+    // Cycle 2b: verify barrier lookup stays O(1) bounded even with a large
+    // backlog of valid older submitted transactions (nonces 0..10 + 100..228).
+    // Note: add 128 valid older submitted entries at scores 0..10 and verify
+    // INFO commandstats shows bounded HGETALL/LRANGE calls on a blocked cycle.
+    let command_count = |info: &str, name: &str| -> u64 {
+        let prefix = format!("cmdstat_{name}:calls=");
+        info.lines()
+            .find_map(|line| {
+                let rest = line.strip_prefix(&prefix)?;
+                rest.split(',').next()?.parse::<u64>().ok()
+            })
+            .unwrap_or(0)
+    };
+    for i in 0..128u64 {
+        // Put 128 valid submitted entries at older nonces (scores 0..10, multiple
+        // replacements per nonce — all strictly < barrier nonce 14).
+        let score = i % 10;
+        let older = SubmittedTransactionDehydrated {
+            transaction_id: format!("older-tx-{i}"),
+            transaction_hash: format!("{:#x}", alloy::primitives::B256::with_last_byte(i as u8)),
+            nonce: score,
+            submitted_at: current_timestamp_ms(),
+            queued_at: current_timestamp_ms(),
+        };
+        let _: () = conn
+            .zadd(
+                worker.store.submitted_transactions_zset_name(),
+                older.to_redis_string_with_nonce().0,
+                score,
+            )
+            .await
+            .unwrap();
+    }
+    let stats_before: String = twmq::redis::cmd("INFO")
+        .arg("commandstats")
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    let sent_blocked = worker.send_flow().await.unwrap();
+    assert_eq!(
+        sent_blocked, 0,
+        "blocked barrier cycle with no gaps sends 0"
+    );
+    let stats_after: String = twmq::redis::cmd("INFO")
+        .arg("commandstats")
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    let hgetall_delta =
+        command_count(&stats_after, "hgetall") - command_count(&stats_before, "hgetall");
+    let lrange_delta =
+        command_count(&stats_after, "lrange") - command_count(&stats_before, "lrange");
+    let hget_delta = command_count(&stats_after, "hget") - command_count(&stats_before, "hget");
+    assert!(
+        hgetall_delta <= 4,
+        "barrier check must not HGETALL older submitted rows (got {hgetall_delta})"
+    );
+    assert!(
+        lrange_delta <= 4,
+        "barrier check must not LRANGE older attempt lists (got {lrange_delta})"
+    );
+    assert!(
+        hget_delta <= 8,
+        "barrier check must only read the barrier nonce transaction request (got {hget_delta})"
     );
 
     // Cycle 3: once nonce 14 settles canonically (on-chain nonce advances to 15

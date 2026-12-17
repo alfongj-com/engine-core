@@ -224,7 +224,7 @@ impl RecoveryJournal {
                     json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaEnvironment') IS NOT NULL OR
-                    (kind='eoa' AND (
+                    (kind='eoa' AND json_type(payload,'$.signingCredential.Iaw') IS NULL AND (
                         json_extract(payload,'$.rpcCredentials')='Configured' OR
                         json_type(payload,'$.rpcCredentials.Thirdweb') IS NOT NULL
                     )))",
@@ -635,6 +635,77 @@ mod tests {
             .check_execution_config(
                 &SignerPools::read(&next).unwrap(),
                 HashMap::from([(1, FinalityPolicy::Finalized)]),
+            )
+            .await
+            .unwrap();
+        // Retired IAW-signed EOA admissions on unconfigured chains cannot resume signing
+        // and must not block startup for unrelated healthy chains.
+        let retired_iaw = json!({
+            "chainId": 137,
+            "signingCredential": {"Iaw": {"authToken": "retired-token"}},
+            "rpcCredentials": {"Thirdweb": {"SecretKey": "retired-key"}}
+        });
+        let retired_iaw_fp = admission_fingerprint("eoa", &retired_iaw).unwrap();
+        let retired_iaw_encoded = canonical(&retired_iaw).unwrap();
+        journal
+            .db(move |conn| {
+                conn.execute(
+                    "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES('retired-iaw','eoa',?,?,'admitted')",
+                    params![retired_iaw_fp, retired_iaw_encoded],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        journal
+            .check_execution_config(
+                &SignerPools::read(&next).unwrap(),
+                HashMap::from([(1, FinalityPolicy::Finalized)]),
+            )
+            .await
+            .unwrap();
+        // Recoverable AWS KMS EOA admissions with legacy Thirdweb RPC still require
+        // an explicit configured endpoint for their chain before workers start.
+        let legacy_kms = json!({
+            "chainId": 137,
+            "signingCredential": {
+                "AwsKms": {
+                    "awsAccessKeyId": "AKIAEXAMPLE",
+                    "awsSecretAccessKey": "secret",
+                    "keyId": "key-1",
+                    "region": "us-east-1"
+                }
+            },
+            "rpcCredentials": {"Thirdweb": {"SecretKey": "retired-key"}}
+        });
+        let legacy_kms_fp = admission_fingerprint("eoa", &legacy_kms).unwrap();
+        let legacy_kms_encoded = canonical(&legacy_kms).unwrap();
+        journal
+            .db(move |conn| {
+                conn.execute(
+                    "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES('legacy-kms','eoa',?,?,'admitted')",
+                    params![legacy_kms_fp, legacy_kms_encoded],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            journal
+                .check_execution_config(
+                    &SignerPools::read(&next).unwrap(),
+                    HashMap::from([(1, FinalityPolicy::Finalized)]),
+                )
+                .await
+                .is_err()
+        );
+        journal
+            .check_execution_config(
+                &SignerPools::read(&next).unwrap(),
+                HashMap::from([
+                    (1, FinalityPolicy::Finalized),
+                    (137, FinalityPolicy::Finalized),
+                ]),
             )
             .await
             .unwrap();

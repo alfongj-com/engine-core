@@ -177,6 +177,7 @@ impl QueueManager {
             max_recycled_nonces: 50,
             eoa_metrics,
             kms_client_cache,
+            delegation_cache: engine_executors::eoa::worker::default_delegation_cache(),
             completed_transaction_ttl_seconds: queue_config.completed_transaction_ttl_seconds,
         };
 

@@ -912,6 +912,20 @@ impl EoaExecutorStore {
         Ok(transaction_id)
     }
 
+    /// Read only the stored user request for a transaction without loading
+    /// hash metadata or the full attempt history list.
+    pub async fn get_transaction_user_request(
+        &self,
+        transaction_id: &str,
+    ) -> Result<Option<EoaTransactionRequest>, TransactionStoreError> {
+        let tx_data_key = self.transaction_data_key_name(transaction_id);
+        let mut conn = self.redis.clone();
+        let raw: Option<String> = conn.hget(&tx_data_key, "user_request").await?;
+        raw.as_deref()
+            .map(|value| self.required_request(transaction_id, Some(value)))
+            .transpose()
+    }
+
     /// Get transaction data by transaction ID
     pub async fn get_transaction_data(
         &self,

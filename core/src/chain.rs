@@ -13,17 +13,53 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 use crate::error::EngineError;
 use crate::finality::FinalityPolicy;
 
+/// Compatibility-only mirror of pre-removal `ThirdwebClientIdAndServiceKey`.
+/// Preserves the exact original struct field serialization order (`client_id`,
+/// `service_key`, `ecosystem_id`, `ecosystem_partner_id`) so offline queue
+/// rebuild reproduces byte-identical pre-upgrade Redis payloads alongside
+/// canonical SQLite journal fingerprints.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LegacyThirdwebClientIdAndServiceKey {
+    pub client_id: String,
+    pub service_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ecosystem_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ecosystem_partner_id: Option<String>,
+}
+
+impl fmt::Debug for LegacyThirdwebClientIdAndServiceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ClientIdServiceKey([redacted])")
+    }
+}
+
+/// Compatibility-only mirror of pre-removal `ThirdwebAuth` for decoding
+/// retained pre-upgrade EOA/ERC-4337 admissions without emitting headers.
+#[derive(Clone, Serialize, Deserialize)]
+pub enum LegacyThirdwebAuth {
+    ClientIdServiceKey(LegacyThirdwebClientIdAndServiceKey),
+    SecretKey(String),
+}
+
+impl fmt::Debug for LegacyThirdwebAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Thirdweb([redacted])")
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub enum RpcCredentials {
     /// Use an operator-configured EVM endpoint; carries no provider credential.
     #[default]
     Configured,
     /// Upgrade-only retained credential from jobs admitted before hosted Thirdweb RPC removal.
-    /// Preserves the exact canonical payload and admission fingerprint for journal verification,
-    /// while `to_header_map()` returns empty headers so retired secrets are never sent outbound
+    /// Preserves both exact pre-upgrade struct field order (for Redis rebuild equality) and
+    /// canonical JSON / admission fingerprint (for SQLite journal verification), while
+    /// `to_header_map()` returns empty headers so retired secrets are never sent outbound
     /// and `Debug` always redacts the inner value.
     #[serde(rename = "Thirdweb")]
-    LegacyThirdweb(serde_json::Value),
+    LegacyThirdweb(LegacyThirdwebAuth),
 }
 
 impl fmt::Debug for RpcCredentials {
@@ -404,9 +440,17 @@ mod tests {
                 "Thirdweb": {
                     "ClientIdServiceKey": {
                         "client_id": "legacy-client",
-                        "service_key": "legacy-service-sentinel",
-                        "ecosystem_id": null,
-                        "ecosystem_partner_id": null
+                        "service_key": "legacy-service-sentinel"
+                    }
+                }
+            }),
+            json!({
+                "Thirdweb": {
+                    "ClientIdServiceKey": {
+                        "client_id": "legacy-client",
+                        "ecosystem_id": "ecosystem.test",
+                        "ecosystem_partner_id": "partner-1",
+                        "service_key": "legacy-service-sentinel"
                     }
                 }
             }),
@@ -424,6 +468,15 @@ mod tests {
             assert!(!debug.contains("legacy-secret-sentinel"));
             assert!(!debug.contains("legacy-service-sentinel"));
         }
+
+        // Canonical SQLite key order (alphabetical: client_id, ecosystem_id, ecosystem_partner_id, service_key)
+        // must re-serialize in the exact pre-upgrade Redis struct field order
+        // (client_id, service_key, ecosystem_id, ecosystem_partner_id) for queue rebuild byte equality.
+        let canonical_sqlite = r#"{"Thirdweb":{"ClientIdServiceKey":{"client_id":"cid","ecosystem_id":"eco.id","ecosystem_partner_id":"partner","service_key":"sk"}}}"#;
+        let expected_redis = r#"{"Thirdweb":{"ClientIdServiceKey":{"client_id":"cid","service_key":"sk","ecosystem_id":"eco.id","ecosystem_partner_id":"partner"}}}"#;
+        let decoded: RpcCredentials = serde_json::from_str(canonical_sqlite).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), expected_redis);
+
         assert!(serde_json::from_value::<RpcCredentials>(json!({"Unknown": "x"})).is_err());
     }
 

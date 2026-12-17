@@ -1454,7 +1454,12 @@ async fn legacy_thirdweb_kms_admissions_preserve_fingerprint_validation_and_bloc
     });
     legacy_4337_payload["rpcCredentials"] = json!({
         "Thirdweb": {
-            "ClientId": "legacy-thirdweb-client-id"
+            "ClientIdServiceKey": {
+                "client_id": "legacy-thirdweb-client-id",
+                "service_key": "legacy-thirdweb-service-key",
+                "ecosystem_id": "ecosystem.test",
+                "ecosystem_partner_id": "partner-42"
+            }
         }
     });
 
@@ -1493,7 +1498,7 @@ async fn legacy_thirdweb_kms_admissions_preserve_fingerprint_validation_and_bloc
             "erc4337",
             "legacy-4337-kms",
             &legacy_4337_payload,
-            "legacy-thirdweb-client-id",
+            "legacy-thirdweb-service-key",
             legacy_4337_replay,
             legacy_4337_attempt,
             legacy_4337_proof,

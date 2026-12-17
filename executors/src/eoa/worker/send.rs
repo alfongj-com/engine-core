@@ -385,28 +385,36 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
     pub(super) async fn has_inflight_eip7702_transaction(
         &self,
-        max_nonce: u64,
+        barrier_nonce: u64,
     ) -> Result<bool, EoaExecutorWorkerError> {
         let borrowed = self.store.peek_borrowed_transactions().await?;
         for tx in borrowed {
-            if tx.signed_transaction.nonce() > max_nonce
+            if tx.signed_transaction.nonce() > barrier_nonce
                 || tx.transaction_id == NO_OP_TRANSACTION_ID
             {
                 continue;
             }
-            if let Some(data) = self.store.get_transaction_data(&tx.transaction_id).await?
-                && is_eip7702_request(&data.user_request)
-            {
+            if matches!(tx.signed_transaction.tx(), TypedTransaction::Eip7702(_)) {
                 return Ok(true);
             }
         }
-        let submitted = self.store.get_all_submitted_transactions().await?;
+        // Bounded single-nonce lookup avoids scanning unrelated older submitted
+        // transactions and never fetches attempt history lists.
+        let submitted = self
+            .store
+            .get_submitted_transactions_for_nonce(barrier_nonce)
+            .await?;
+        let mut seen = std::collections::HashSet::new();
         for tx in submitted {
-            if tx.nonce > max_nonce || tx.transaction_id == NO_OP_TRANSACTION_ID {
+            if tx.transaction_id == NO_OP_TRANSACTION_ID || !seen.insert(tx.transaction_id.clone())
+            {
                 continue;
             }
-            if let Some(data) = self.store.get_transaction_data(&tx.transaction_id).await?
-                && is_eip7702_request(&data.user_request)
+            if let Some(request) = self
+                .store
+                .get_transaction_user_request(&tx.transaction_id)
+                .await?
+                && is_eip7702_request(&request)
             {
                 return Ok(true);
             }
@@ -737,13 +745,18 @@ impl<C: Chain> EoaExecutorWorker<C> {
             // Persist the barrier only after the durable borrowed reservation commits
             // (a crash between move and health update is covered by recover_borrowed_state,
             // which persists the barrier before promoting any borrowed type-4 tx).
+            let mut previous_barrier = None;
+            let mut updated_barrier = None;
             if let Some(barrier_nonce) = eip7702_barrier_nonce {
                 let mut health = self.get_eoa_health().await?;
-                let updated = health
-                    .eip7702_barrier_nonce
-                    .map_or(barrier_nonce, |existing| existing.max(barrier_nonce));
-                health.eip7702_barrier_nonce = Some(updated);
-                self.store.update_health_data(&health).await?;
+                previous_barrier = health.eip7702_barrier_nonce;
+                let updated =
+                    previous_barrier.map_or(barrier_nonce, |existing| existing.max(barrier_nonce));
+                if previous_barrier != Some(updated) {
+                    health.eip7702_barrier_nonce = Some(updated);
+                    self.store.update_health_data(&health).await?;
+                    updated_barrier = Some(updated);
+                }
             }
 
             // Authorize ranges in order and preserve the order of the results,
@@ -766,7 +779,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     as u64,
             );
 
-            if let Some(barrier_nonce) = eip7702_barrier_nonce {
+            if let Some(barrier_nonce) = updated_barrier {
                 if processing_report.retained_uncertain > 0
                     || self.has_inflight_eip7702_transaction(barrier_nonce).await?
                 {
@@ -774,9 +787,11 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 }
                 let mut health = self.get_eoa_health().await?;
                 if health.eip7702_barrier_nonce == Some(barrier_nonce) {
-                    health.eip7702_barrier_nonce = None;
+                    health.eip7702_barrier_nonce = previous_barrier;
                     self.store.update_health_data(&health).await?;
                 }
+            } else if eip7702_barrier_nonce.is_some() {
+                break;
             }
 
             if retryable_failure {

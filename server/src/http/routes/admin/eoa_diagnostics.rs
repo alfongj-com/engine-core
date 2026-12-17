@@ -626,9 +626,11 @@ mod credential_redaction_tests {
                     data: Bytes::from_static(&[0x12, 0x34]),
                     gas_limit: Some(21000),
                     signing_credential: credential,
-                    rpc_credentials: RpcCredentials::LegacyThirdweb(serde_json::json!({
-                        "SecretKey": "secret-sentinel-rpc"
-                    })),
+                    rpc_credentials: RpcCredentials::LegacyThirdweb(
+                        engine_core::chain::LegacyThirdwebAuth::SecretKey(
+                            "secret-sentinel-rpc".into(),
+                        ),
+                    ),
                     webhook_options: vec![WebhookOptions {
                         url: "https://secret-sentinel-url.invalid".into(),
                         secret: Some("secret-sentinel-webhook".into()),
