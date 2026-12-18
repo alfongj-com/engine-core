@@ -22,6 +22,8 @@ use engine_core::{
 
 /// Queue restoration bypasses HTTP admission. Check the execution RPC's
 /// network before consulting it for sends, receipt recovery or finality.
+/// Keep the configured clients intact. Historical RPC fields identify
+/// the admission and never supply headers to these clients.
 async fn verified_chain(
     service: &impl ChainService,
     chain_id: u64,

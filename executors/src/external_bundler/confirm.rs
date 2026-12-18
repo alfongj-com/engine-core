@@ -385,19 +385,6 @@ where
                 })
                 .map_err_nack(Some(retry_delay), RequeuePosition::Last)?;
 
-            let chain = chain.with_new_default_headers(
-                job.job
-                    .data
-                    .rpc_credentials
-                    .to_header_map()
-                    .map_err(|e| UserOpConfirmationError::InternalError {
-                        message: format!(
-                            "Bad RPC Credential values, unserialisable into headers: {e}"
-                        ),
-                    })
-                    .map_err_nack(Some(retry_delay), RequeuePosition::Last)?,
-            );
-
             crate::finality::check_continuity(&chain)
                 .await
                 .map_err(|error| {

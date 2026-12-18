@@ -278,17 +278,6 @@ where
             })
             .map_err_nack(Some(retry), RequeuePosition::Last)?;
 
-        let chain_auth_headers = job
-            .job
-            .data
-            .rpc_credentials
-            .to_header_map()
-            .map_err(|e| ExternalBundlerSendError::InvalidRpcCredentials {
-                message: e.to_string(),
-            })
-            .map_err_fail()?;
-
-        let chain = chain.with_new_default_headers(chain_auth_headers);
         // Reconcile before deployment discovery or building another candidate.
         // The age limit forbids fresh sends, not read-only receipt recovery.
         if let Some(authority) = authority

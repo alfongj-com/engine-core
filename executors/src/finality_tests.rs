@@ -77,7 +77,7 @@ impl Chain for TestChain {
         self.paymaster.clone()
     }
     fn with_new_default_headers(&self, _: HeaderMap) -> Self {
-        self.clone()
+        panic!("workers must use the verified clients without reapplying queued credentials")
     }
 }
 #[derive(Clone)]
