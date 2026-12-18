@@ -1,13 +1,18 @@
 # Integration tests
 
-These tests use the actual signing implementations with disposable EVM keys. They verify recovered identities, EIP-191 encoding, transaction nonce/chain/destination binding, reviewed ERC-4337 account digests with custom EntryPoint binding, unsupported-profile rejection, preserved IAW request envelopes, and queue credential serialization. Environment-backed signing runs in child processes to keep environment mutation out of concurrent Rust tests.
+Run the signing tests from the repository root with disposable keys. They
+need no funded wallet, AWS account or RPC endpoint.
 
 ```sh
 cargo test --locked -p engine-integration-tests
+cargo test --locked -p engine-core --test solana_signing
 ```
 
-No AWS, Thirdweb account, funded wallet, or RPC endpoint is needed for signing tests. The old Vault-dependent Solana fixture has been removed along with that backend. Solana signing is currently unsupported. The UserOperation fixtures independently encode the reviewed Thirdweb 0.6/0.7 contract digest; this suite does not execute deployed account validation. See [signing profiles](../docs/design/userop-signing.md) for the supported account binding and remaining qualification.
+The [EVM tests](tests/signing.rs) check recovered identities, EIP-191
+encoding, transaction fields, queued credentials and ERC-4337 account
+digests. Independent fixtures cover the [reviewed account profiles](../docs/design/userop-signing.md).
+Deployed-account validation needs a separate network test.
 
-Real Redis EOA state-transition regressions live in `executors/src/eoa/store/tests.rs`; HTTP access-control tests live in `server/tests/`. Run them with the prerequisites in [the test design](../docs/design/testing-and-benchmarks.md).
-
-The legacy `eip7702-core` integration test is explicitly ignored because it downloads live contract bytecode and depends on a Thirdweb bundler. Passing local tests does not validate that remote path.
+The [Solana tests](../core/tests/solana_signing.rs) exercise Ed25519 signing
+and serialized transactions. See [local testing](../LOCAL_TESTING.md) for
+the Redis, HTTP and validator suites.

@@ -319,7 +319,7 @@ impl FromRequestParts<EngineServerState> for DiagnosticAuthExtractor {
     }
 }
 
-/// Authenticate the process-local signer without storing its token or key in Redis.
+/// Reject mixed backends, including the retired wallet header, before selecting a signer.
 fn reject_ambiguous_signer_headers(parts: &Parts) -> Result<(), ApiEngineError> {
     let local = parts.headers.contains_key("x-engine-signing-token");
     let kms = [
@@ -332,7 +332,7 @@ fn reject_ambiguous_signer_headers(parts: &Parts) -> Result<(), ApiEngineError> 
     let iaw = parts.headers.contains_key(HEADER_WALLET_ACCESS_TOKEN);
     if (local && (kms || iaw)) || (kms && iaw) {
         return Err(ApiEngineError(EngineError::ValidationError {
-            message: "Ambiguous signing credentials: choose only the local signer, AWS KMS, or IAW"
+            message: "Ambiguous signing credentials. Use one supported signer and remove any x-wallet-access-token header."
                 .into(),
         }));
     }

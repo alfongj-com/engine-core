@@ -29,12 +29,19 @@ protocol. No RPC request is made by reconstruction.
 
 ## Eligibility
 
+Before repair, configure an execution RPC for supported EOA and unattempted
+ERC-4337 jobs on each active network. Startup also checks the configuration
+for previously attempted ERC-4337 jobs. Retained Thirdweb RPC fields preserve
+the original admission identity. They supply no outbound headers.
+See the [upgrade steps](../operations.md#upgrading-from-hosted-thirdweb-rpc-or-iaw).
+
 | Journal record | Action |
 | --- | --- |
-| Admitted EOA, never attempted | Restore original request and pending scheduling. |
-| Admitted EOA, retained signed history | Validate every wire/hash/sender/nonce; restore all hashes at the bound nonce and the latest borrowed wire. Raise the optimistic nonce floor; never lower it. |
+| EOA or ERC-4337 with a retired IAW signer | Leave the admission intact and increment `requires_reconciliation`. No automatic scheduling. |
+| Supported EOA, never attempted | Restore original request and pending scheduling. |
+| Supported EOA, retained signed history | Validate every wire, hash, sender and nonce. Restore all hashes at the bound nonce and the latest borrowed wire. Raise the optimistic nonce floor without lowering it. |
 | Admitted Solana | Restore original payload/admission and job. The worker restores missing wire through its existing cumulative journal budget. It never obtains a fresh blockhash/signature for attempted work. |
-| Unattempted ERC-4337 with retained generated nonce | Restore the original send job. |
+| Supported unattempted ERC-4337 with retained generated nonce | Restore the original send job. |
 | Terminal or quarantined | Excluded from inventory. |
 | Attempted ERC-4337, bundled EIP-7702, legacy NOOP | Count as requiring separate reconciliation; no automatic scheduling. |
 

@@ -129,7 +129,7 @@ impl<'a, C: Chain> UserOpBuilder<'a, C> {
 
 /// A caller-supplied smartAccountAddress cannot inherit a default factory's
 /// signature policy. This bounded mode supports accounts derived from the
-/// original admin and salt; IAW retains its external account-policy handling.
+/// original admin and salt.
 fn validate_local_account_profile(
     details: &EntrypointAndFactoryDetails,
     account_address: Address,

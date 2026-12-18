@@ -912,18 +912,36 @@ impl EoaExecutorStore {
         Ok(transaction_id)
     }
 
-    /// Read only the stored user request for a transaction without loading
-    /// hash metadata or the full attempt history list.
-    pub async fn get_transaction_user_request(
+    /// The worker set this barrier when it reserved a signed type-4 wire.
+    /// Any submission still occupying that nonce keeps it in force, even if
+    /// the request hash is damaged or a replacement added another member.
+    pub(crate) async fn type4_barrier(
         &self,
-        transaction_id: &str,
-    ) -> Result<Option<EoaTransactionRequest>, TransactionStoreError> {
-        let tx_data_key = self.transaction_data_key_name(transaction_id);
-        let mut conn = self.redis.clone();
-        let raw: Option<String> = conn.hget(&tx_data_key, "user_request").await?;
-        raw.as_deref()
-            .map(|value| self.required_request(transaction_id, Some(value)))
-            .transpose()
+        nonce: u64,
+    ) -> Result<super::nonce::Type4Barrier, TransactionStoreError> {
+        let (submitted, borrowed, cursor, recycled): (u64, u64, Option<u64>, Option<u64>) =
+            twmq::redis::pipe()
+                .atomic()
+                .zcount(self.submitted_transactions_zset_name(), nonce, nonce)
+                .hlen(self.borrowed_transactions_hashmap_name())
+                .get(self.optimistic_transaction_count_key_name())
+                .zscore(self.recycled_nonces_zset_name(), nonce)
+                .query_async(&mut self.redis.clone())
+                .await?;
+        // Borrowed wires are keyed by ID. Only inspect them on the recovery
+        // path when there is no submitted witness at the barrier.
+        let reserved = submitted != 0
+            || (borrowed != 0
+                && self.peek_borrowed_transactions().await?.iter().any(|tx| {
+                    tx.signed_transaction.nonce() <= nonce
+                        && matches!(tx.signed_transaction.tx(), TypedTransaction::Eip7702(_))
+                }));
+        Ok(super::nonce::Type4Barrier {
+            nonce,
+            reserved,
+            cursor: cursor.ok_or_else(|| self.nonce_sync_required_error())?,
+            recycled: recycled == Some(nonce),
+        })
     }
 
     /// Get transaction data by transaction ID

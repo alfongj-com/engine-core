@@ -46,3 +46,22 @@ pub(crate) fn cleanup(consumed: u64, highest: Option<u64>) -> Option<u64> {
 pub(crate) fn recyclable(consumed: u64, next: u64, nonce: u64) -> bool {
     consumed <= nonce && nonce < next.saturating_sub(1)
 }
+
+/// Only a rolled-back or recycled reservation may skip the post-cleanup
+/// network check. The allocator's high-water mark can outlive a reorg.
+pub(crate) struct Type4Barrier {
+    pub nonce: u64,
+    pub reserved: bool,
+    pub cursor: u64,
+    pub recycled: bool,
+}
+
+impl Type4Barrier {
+    pub(crate) fn needs_latest(&self) -> bool {
+        !self.reserved && self.cursor > self.nonce && !self.recycled
+    }
+
+    pub(crate) fn blocks(&self, latest: Option<u64>) -> bool {
+        self.reserved || (self.needs_latest() && latest.is_none_or(|count| count <= self.nonce))
+    }
+}

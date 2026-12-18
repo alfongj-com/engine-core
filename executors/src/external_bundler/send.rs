@@ -270,10 +270,8 @@ where
         let expired = age_seconds > 24 * 60 * 60;
         let retry = Duration::from_secs(if expired { 3600 } else { 10 });
 
-        // 1. Get Chain
-        let chain = self
-            .chain_service
-            .get_chain(job_data.chain_id)
+        let chain = crate::verified_chain(self.chain_service.as_ref(), job_data.chain_id)
+            .await
             .map_err(|e| ExternalBundlerSendError::ChainServiceError {
                 chain_id: job_data.chain_id,
                 message: format!("Failed to get chain instance: {e}"),
@@ -291,12 +289,6 @@ where
             .map_err_fail()?;
 
         let chain = chain.with_new_default_headers(chain_auth_headers);
-        if chain.chain_id() != job_data.chain_id {
-            return Err(ExternalBundlerSendError::InternalError {
-                message: "Configured chain differs from admission".into(),
-            }
-            .nack(Some(retry), RequeuePosition::Last));
-        }
         // Reconcile before deployment discovery or building another candidate.
         // The age limit forbids fresh sends, not read-only receipt recovery.
         if let Some(authority) = authority

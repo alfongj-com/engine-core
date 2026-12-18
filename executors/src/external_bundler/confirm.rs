@@ -377,10 +377,8 @@ where
                     })
                 })?;
 
-            // 1. Get Chain
-            let chain = self
-                .chain_service
-                .get_chain(job_data.chain_id)
+            let chain = crate::verified_chain(self.chain_service.as_ref(), job_data.chain_id)
+                .await
                 .map_err(|e| UserOpConfirmationError::ChainServiceError {
                     chain_id: job_data.chain_id,
                     message: format!("Failed to get chain instance: {e}"),
@@ -400,12 +398,6 @@ where
                     .map_err_nack(Some(retry_delay), RequeuePosition::Last)?,
             );
 
-            if chain.chain_id() != job_data.chain_id {
-                return Err(UserOpConfirmationError::InternalError {
-                    message: "Configured chain differs from admission".into(),
-                })
-                .map_err_nack(Some(retry_delay), RequeuePosition::Last);
-            }
             crate::finality::check_continuity(&chain)
                 .await
                 .map_err(|error| {

@@ -892,10 +892,7 @@ async fn eip7702_pending_head_does_not_deadlock_recycled_nonce_gap_recovery() {
         "barrier at 14 must continue blocking followup-regular"
     );
 
-    // Cycle 2b: verify barrier lookup stays O(1) bounded even with a large
-    // backlog of valid older submitted transactions (nonces 0..10 + 100..228).
-    // Note: add 128 valid older submitted entries at scores 0..10 and verify
-    // INFO commandstats shows bounded HGETALL/LRANGE calls on a blocked cycle.
+    // An unrelated backlog must not change the cost of checking the barrier.
     let command_count = |info: &str, name: &str| -> u64 {
         let prefix = format!("cmdstat_{name}:calls=");
         info.lines()
@@ -955,16 +952,59 @@ async fn eip7702_pending_head_does_not_deadlock_recycled_nonce_gap_recovery() {
     );
     assert!(
         hget_delta <= 8,
-        "barrier check must only read the barrier nonce transaction request (got {hget_delta})"
+        "barrier check must not scan user requests (got {hget_delta} HGETs)"
     );
 
-    // Cycle 3: once nonce 14 settles canonically (on-chain nonce advances to 15
-    // and submitted txs <= 14 are cleaned up), barrier clears and followup sends at 15.
+    // Inclusion advances the allocator before finality. A lost request field
+    // must not make a still-submitted type-4 transaction look settled.
+    worker
+        .store
+        .update_cached_transaction_count(15)
+        .await
+        .unwrap();
+    state.lock().unwrap().canonical_nonce = 15;
+    let type4_key = worker.store.transaction_data_key_name("type4-head");
+    let request: String = conn.hget(&type4_key, "user_request").await.unwrap();
+    let _: () = conn.hdel(&type4_key, "user_request").await.unwrap();
+    assert_eq!(
+        worker.send_flow().await.unwrap(),
+        0,
+        "missing metadata released the barrier"
+    );
+    assert_eq!(
+        worker.get_eoa_health().await.unwrap().eip7702_barrier_nonce,
+        Some(14)
+    );
+    let _: () = conn
+        .hset(&type4_key, "user_request", request)
+        .await
+        .unwrap();
+
+    // After cleanup, a lagging endpoint can disagree with an earlier high
+    // water mark. Keep the allocator floor and wait for a fresh latest read.
     let _: () = conn
         .del(worker.store.submitted_transactions_zset_name())
         .await
         .unwrap();
-    state.lock().unwrap().canonical_nonce = 15;
+    state.lock().unwrap().canonical_nonce = 14;
+    assert_eq!(
+        worker.send_flow().await.unwrap(),
+        0,
+        "stale high water mark released the barrier"
+    );
+    assert_eq!(
+        worker.store.get_cached_transaction_count().await.unwrap(),
+        15
+    );
+    assert_eq!(
+        worker.get_eoa_health().await.unwrap().eip7702_barrier_nonce,
+        Some(14)
+    );
+    assert_eq!(state.lock().unwrap().wires.len(), 3);
+
+    // The authority may have consumed another nonce. Respect the new floor
+    // before releasing the queued transfer, even when it exceeds the cursor.
+    state.lock().unwrap().canonical_nonce = 16;
     let sent_cycle_3 = worker.send_flow().await.unwrap();
     assert_eq!(
         sent_cycle_3, 1,
@@ -975,12 +1015,16 @@ async fn eip7702_pending_head_does_not_deadlock_recycled_nonce_gap_recovery() {
         assert_eq!(wires.len(), 4);
         let raw = hex::decode(wires[3].strip_prefix("0x").unwrap()).unwrap();
         let tx = TxEnvelope::decode_2718(&mut raw.as_slice()).unwrap();
-        assert_eq!(tx.nonce(), 15);
+        assert_eq!(tx.nonce(), 16);
         assert!(!tx.is_eip7702());
         assert_eq!(tx.to(), Some(Address::repeat_byte(7)));
     }
     let health = worker.store.get_eoa_health().await.unwrap().unwrap();
     assert_eq!(health.eip7702_barrier_nonce, None);
+    assert_eq!(
+        worker.store.get_cached_transaction_count().await.unwrap(),
+        16
+    );
 
     server.abort();
     let mut keys: Vec<String> = conn.keys(format!("{namespace}:*")).await.unwrap();

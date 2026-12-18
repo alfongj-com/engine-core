@@ -15,10 +15,7 @@ use futures::StreamExt;
 use crate::{
     eoa::{
         EoaExecutorStore,
-        store::{
-            BorrowedTransaction, NO_OP_TRANSACTION_ID, PendingTransaction, SubmissionResult,
-            SubmissionResultType,
-        },
+        store::{BorrowedTransaction, PendingTransaction, SubmissionResult, SubmissionResultType},
         worker::{
             EoaExecutorWorker,
             error::{
@@ -274,77 +271,38 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
         }
 
-        // 2. Reconcile EIP-7702 type-4 send barrier before dispatching fresh nonces.
-        // While a durable borrowed or submitted type-4 reservation remains at or below
-        // `barrier_nonce`, keep the barrier active. Once no reservation remains:
-        // - If `optimistic_nonce <= barrier_nonce` or `barrier_nonce` was recycled,
-        //   no finalized reservation exists at `barrier_nonce` (orphaned/rolled-back
-        //   barrier), so clear immediately.
-        // - Otherwise the type-4 transaction was finalized and cleaned up; retain the
-        //   barrier until canonical `latest` nonce advances past `barrier_nonce`.
-        let mut active_barrier = None;
-        if let Some(barrier_nonce) = health.eip7702_barrier_nonce {
-            let still_inflight = self.has_inflight_eip7702_transaction(barrier_nonce).await?;
-            if still_inflight {
-                tracing::info!(
-                    barrier_nonce,
-                    still_inflight,
-                    eoa = ?self.eoa,
-                    chain_id = self.chain_id,
-                    worker_id = %self.store.worker_id,
-                    "EIP-7702 barrier active; deferring subsequent transactions until canonical settlement"
-                );
-                active_barrier = Some(barrier_nonce);
-            } else {
-                let optimistic_nonce = self.store.get_optimistic_transaction_count().await?;
-                let recycled_nonces = self.store.get_recycled_nonces().await?;
-                let reservation_absent =
-                    optimistic_nonce <= barrier_nonce || recycled_nonces.contains(&barrier_nonce);
-
-                if !reservation_absent {
-                    let cached_nonce = self.store.get_cached_transaction_count().await?;
-                    let mut canonical_nonce = cached_nonce;
-                    if canonical_nonce <= barrier_nonce {
-                        let onchain_nonce = self
-                            .chain
-                            .provider()
-                            .get_transaction_count(self.eoa)
-                            .await
-                            .map_err(|e| {
-                                let engine_error = e.to_engine_error(&self.chain);
-                                EoaExecutorWorkerError::RpcError {
-                                    message: format!(
-                                        "Failed to reconcile canonical nonce after EIP-7702 barrier: {engine_error}"
-                                    ),
-                                    inner_error: engine_error,
-                                }
-                            })?;
-                        if onchain_nonce > cached_nonce {
-                            self.store
-                                .update_cached_transaction_count(onchain_nonce)
-                                .await?;
-                            health = self.get_eoa_health().await?;
-                            canonical_nonce = onchain_nonce;
+        // 2. Reconcile a type-4 reservation before assigning fresh nonces.
+        let mut active_barrier = health.eip7702_barrier_nonce;
+        if let Some(nonce) = active_barrier {
+            let barrier = self.store.type4_barrier(nonce).await?;
+            let latest = if barrier.needs_latest() {
+                // A previous count remains an allocator floor across rollbacks.
+                // Only a fresh latest observation can release a cleaned-up slot.
+                let observed = self
+                    .chain
+                    .provider()
+                    .get_transaction_count(self.eoa)
+                    .latest()
+                    .await
+                    .map_err(|e| {
+                        let inner_error = e.to_engine_error(&self.chain);
+                        EoaExecutorWorkerError::RpcError {
+                            message: format!("Failed to reconcile EIP-7702 nonce: {inner_error}"),
+                            inner_error,
                         }
-                    }
-                    if canonical_nonce <= barrier_nonce {
-                        tracing::info!(
-                            barrier_nonce,
-                            canonical_nonce,
-                            optimistic_nonce,
-                            eoa = ?self.eoa,
-                            chain_id = self.chain_id,
-                            worker_id = %self.store.worker_id,
-                            "EIP-7702 barrier retained after cleanup while latest canonical nonce still lags"
-                        );
-                        active_barrier = Some(barrier_nonce);
-                    }
+                    })?;
+                if observed > self.store.get_cached_transaction_count().await? {
+                    self.store.update_cached_transaction_count(observed).await?;
+                    health = self.get_eoa_health().await?;
                 }
-
-                if active_barrier.is_none() {
-                    health.eip7702_barrier_nonce = None;
-                    self.store.update_health_data(&health).await?;
-                }
+                Some(observed)
+            } else {
+                None
+            };
+            if !barrier.blocks(latest) {
+                active_barrier = None;
+                health.eip7702_barrier_nonce = None;
+                self.store.update_health_data(&health).await?;
             }
         }
 
@@ -381,45 +339,6 @@ impl<C: Chain> EoaExecutorWorker<C> {
             self.process_new_transactions(budget).await?
         };
         Ok((sent + fresh, u64::from(fresh) >= budget))
-    }
-
-    pub(super) async fn has_inflight_eip7702_transaction(
-        &self,
-        barrier_nonce: u64,
-    ) -> Result<bool, EoaExecutorWorkerError> {
-        let borrowed = self.store.peek_borrowed_transactions().await?;
-        for tx in borrowed {
-            if tx.signed_transaction.nonce() > barrier_nonce
-                || tx.transaction_id == NO_OP_TRANSACTION_ID
-            {
-                continue;
-            }
-            if matches!(tx.signed_transaction.tx(), TypedTransaction::Eip7702(_)) {
-                return Ok(true);
-            }
-        }
-        // Bounded single-nonce lookup avoids scanning unrelated older submitted
-        // transactions and never fetches attempt history lists.
-        let submitted = self
-            .store
-            .get_submitted_transactions_for_nonce(barrier_nonce)
-            .await?;
-        let mut seen = std::collections::HashSet::new();
-        for tx in submitted {
-            if tx.transaction_id == NO_OP_TRANSACTION_ID || !seen.insert(tx.transaction_id.clone())
-            {
-                continue;
-            }
-            if let Some(request) = self
-                .store
-                .get_transaction_user_request(&tx.transaction_id)
-                .await?
-                && is_eip7702_request(&request)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     #[cfg(test)]
@@ -781,7 +700,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
             if let Some(barrier_nonce) = updated_barrier {
                 if processing_report.retained_uncertain > 0
-                    || self.has_inflight_eip7702_transaction(barrier_nonce).await?
+                    || self.store.type4_barrier(barrier_nonce).await?.reserved
                 {
                     break;
                 }

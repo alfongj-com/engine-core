@@ -205,26 +205,13 @@ where
         let operation = async {
             let data = &job.job.data;
 
-            // Validate the endpoint even for work restored without a fresh
-            // HTTP admission. On uncertainty leave the wallet queue intact.
-            self.chain_service
-                .verify_chain_id(data.chain_id)
+            let chain = crate::verified_chain(self.chain_service.as_ref(), data.chain_id)
                 .await
                 .map_err(|e| EoaExecutorWorkerError::ChainServiceError {
                     chain_id: data.chain_id,
                     message: e.to_string(),
                 })
                 .map_err_nack(Some(Duration::from_secs(10)), RequeuePosition::Last)?;
-            // 1. GET CHAIN
-            let chain = self
-                .chain_service
-                .get_chain(data.chain_id)
-                .map_err(|e| EoaExecutorWorkerError::ChainServiceError {
-                    chain_id: data.chain_id,
-                    message: format!("Failed to get chain: {e}"),
-                })
-                .map_err_nack(Some(Duration::from_secs(10)), RequeuePosition::Last)?;
-
             let worker_id = format!("{}:{}", uuid::Uuid::new_v4(), job.lease_token);
 
             // 2. CREATE SCOPED STORE (acquires lock)
@@ -601,7 +588,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
         if let Some(barrier_nonce) = updated_barrier
             && report.moved_to_submitted == 0
             && report.retained_uncertain == 0
-            && !self.has_inflight_eip7702_transaction(barrier_nonce).await?
+            && !self.store.type4_barrier(barrier_nonce).await?.reserved
         {
             let mut health = self.get_eoa_health().await?;
             if health.eip7702_barrier_nonce == Some(barrier_nonce) {

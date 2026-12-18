@@ -98,19 +98,26 @@ Pool requests and pool signers reject type-4 transactions.
 The disabled bundled EIP-7702 executor and its idle queues have been removed.
 Read [the attribution requirements](design/confirmation-identity.md).
 
-**Upgrading from hosted Thirdweb RPC or IAW:** Drain all Thirdweb IAW-signed
-EOA and ERC-4337 jobs on the previous version before restarting — retired `Iaw`
-signing credentials cannot be decoded after removal, and adding an explicit RPC
-endpoint alone cannot revive an IAW job. Any remaining retired IAW records stay
-preserved in the recovery journal for reconciliation without blocking startup or
-queue rebuild for unrelated healthy chains. For in-flight EOA or ERC-4337 jobs
-using a supported signer (AWS KMS, local environment signer, or signer pool)
-admitted with legacy `RpcCredentials::Thirdweb`, configure explicit operator
-endpoints under `APP__EVM_RPC__ENDPOINTS__<chain_id>__URL` (plus
-`BUNDLER_URL`/`PAYMASTER_URL` and endpoint-scoped headers where needed):
-retained records preserve exact journal fingerprints and Redis rebuild
-compatibility while resolving through the configured endpoint with zero outbound
-Thirdweb credential headers.
+## Upgrading from hosted Thirdweb RPC or IAW
+
+1. Stop new submissions. Drain IAW-signed EOA and ERC-4337 jobs on the previous
+   version. A different RPC cannot restore a removed signer. Preserve the journal
+   and Redis evidence for any uncertain jobs. [Queue repair](design/queue-reconstruction.md)
+   counts retained IAW jobs under `requires_reconciliation` and skips them.
+2. Before startup, configure `APP__EVM_RPC__ENDPOINTS__<chain_id>__URL` for
+   **every** active EVM network using a supported signer. Offline repair
+   skips previously attempted ERC-4337 jobs and their endpoint checks. Include the
+   [bundler and paymaster settings](design/rpc-and-solana-recovery.md#configuration)
+   where needed. Workers check the execution network using `eth_chainId`.
+   A wrong or unreachable network leaves the work queued for retry.
+3. Keep the original IDs, payloads and credentials in protected storage. Jobs
+   signed by a local key or AWS KMS can retain legacy Thirdweb RPC fields for
+   journal comparison and Redis repair. Engine never forwards those fields
+   as provider headers. Do not rewrite fingerprints or resubmit uncertain work.
+4. Migrate clients to pre-encoded calldata and transaction submission. Contract
+   read, encode and write helpers, stateless message, typed-data and Solana
+   signing routes, and bundled EIP-7702 execution have been removed. Reconcile
+   any [legacy replay identifiers](replay-migration.md#behavior) before cutover.
 
 ## Observe and tune
 

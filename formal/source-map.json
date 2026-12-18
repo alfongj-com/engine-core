@@ -160,7 +160,7 @@
     },
     {
       "path": "executors/src/eoa/store/mod.rs",
-      "sha256": "bd1ece74a3ade6115e19ab14a2231a34ca706f146aa0fa538a6f0f3648a00f4e",
+      "sha256": "1ad2184de8468a36dd166c27b090131db9e77fca0be92388c9aae9f3dee35a1c",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -170,7 +170,8 @@
         "EoaHydration",
         "EoaDispatch",
         "EoaPoll",
-        "Replacement"
+        "Replacement",
+        "Type4Barrier"
       ]
     },
     {
@@ -271,7 +272,7 @@
     },
     {
       "path": "executors/src/eoa/worker/mod.rs",
-      "sha256": "939c18db047c18a6d4780355bbf5f5c487b310c46341513b2932d0241bdd3e0f",
+      "sha256": "7194d0e4eeab6446ae4771c85f1ccb96c9959ac7a441b56e2663f94ee2a6a3fc",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -282,7 +283,8 @@
         "QueueDeadline",
         "EoaClaim",
         "EoaDispatch",
-        "EoaPoll"
+        "EoaPoll",
+        "Type4Barrier"
       ]
     },
     {
@@ -305,7 +307,7 @@
     },
     {
       "path": "executors/src/eoa/worker/send.rs",
-      "sha256": "36ba76cbbe8b3161ef70a1d3e67c956844a004b1cfbee9ccddc2d6164488b06c",
+      "sha256": "f78d05231a266a1fc683c8cbea0c76a868a136f00f7ed0edac12c4e5e34f83a1",
       "models": [
         "DisasterRecovery",
         "EoaRecovery",
@@ -316,7 +318,8 @@
         "SharedRead",
         "EoaClaim",
         "QueueDeadline",
-        "Replacement"
+        "Replacement",
+        "Type4Barrier"
       ]
     },
     {
@@ -334,9 +337,10 @@
         "EoaRecovery",
         "DisasterRecovery",
         "NonceAllocator",
-        "EoaDispatch"
+        "EoaDispatch",
+        "Type4Barrier"
       ],
-      "sha256": "056be9bdbafb73df109be5f1c01155c99ec46ecc193619843d618f80c0a36745"
+      "sha256": "3b2c413daaa86f66f990a2f03fbef46b65d8dc775397a0223f6019aef5514275"
     },
     {
       "path": "executors/src/eoa/worker/transaction.rs",
@@ -354,21 +358,23 @@
     },
     {
       "path": "executors/src/external_bundler/confirm.rs",
-      "sha256": "5743990ce5aff533b0a43afc8bc7b58c141c68f3d3c5d07263fecf9061a104ab",
+      "sha256": "7252cb14080ce5ec9e66dc5fe345ff15205743777fbb5dd20af9efaebac07569",
       "models": [
         "DisasterRecovery",
         "Finality",
         "UserOpSend",
-        "UserOpReceipt"
+        "UserOpReceipt",
+        "PoolNetwork"
       ]
     },
     {
       "path": "executors/src/external_bundler/send.rs",
-      "sha256": "58f83af9d660fdc51476d714f2ef07f7d457e62947921e82e26a34c6754bca49",
+      "sha256": "350c04f989a66665d210b6000e88b70bd1cc0bf90dee38ec5b2fa492a7cd708f",
       "models": [
         "DisasterRecovery",
         "UserOpSend",
-        "UserOpReceipt"
+        "UserOpReceipt",
+        "PoolNetwork"
       ]
     },
     {
@@ -394,7 +400,7 @@
     },
     {
       "path": "executors/src/finality_tests.rs",
-      "sha256": "999cf0fa729002581192900dd0cf6425f41b4100459b4005acae29360626a4f1",
+      "sha256": "e9c47d0fb92e1922b6e1e5eff74a5d88ef8ddb7f95eaf0fd8ad41e28a68c9a8a",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -405,16 +411,18 @@
         "UserOpReceipt",
         "EoaPoll",
         "EoaDispatch",
-        "ReceiptPage"
+        "ReceiptPage",
+        "PoolNetwork"
       ]
     },
     {
       "path": "executors/src/lib.rs",
-      "sha256": "801ab530dddf8029d24e4589a9238dd0c7e650c4db4d48265e9c2fb105206c70",
+      "sha256": "4505bd06ef0a70a508660836a3c89b44fb5eb5abbaafa24dbb286f8d005de09c",
       "models": [
         "DisasterRecovery",
         "Finality",
-        "SharedRead"
+        "SharedRead",
+        "PoolNetwork"
       ]
     },
     {
@@ -570,7 +578,7 @@
     },
     {
       "path": "server/src/chains_tests.rs",
-      "sha256": "1a844aa447dee927d8de1e9242219868e90dc66d91fd0b8ccd0aff620141952f",
+      "sha256": "7b918044ee87e81837aa038b6d55717e67a61efca8e65739ffa6d85785ef87e6",
       "models": [
         "Finality",
         "PoolNetwork"
@@ -1253,7 +1261,7 @@
     },
     {
       "path": "server/src/http/extractors.rs",
-      "sha256": "be2560a96a7c2ca04d4705a2de48b0e74af50793a42b04e1ec1dabd382eb1181",
+      "sha256": "c84a5c8e2a49bfb8c71f74a840c08c21cc7c526127dda75e34157ada44057c8b",
       "models": [
         "PoolAssignment",
         "PoolStatus",
@@ -1412,10 +1420,11 @@
     },
     {
       "path": "executors/src/eoa/nonce.rs",
-      "sha256": "772f0b30ea531aada7d7e850a1b0826811c066ad9265b7154bfd7ca040b35c3c",
+      "sha256": "1f86ec3dcf46ae243f803d8a6683b9d3c796d64cc75934d1d7b44a45d2d13e11",
       "models": [
         "NonceAllocator",
-        "EoaClaim"
+        "EoaClaim",
+        "Type4Barrier"
       ]
     },
     {
@@ -2244,6 +2253,7 @@
     "nonce_and_shared_reads": "NonceAllocator and the imported Rust nonce policy protect the consumed and outstanding floors and exact Redis/Lua range. Legacy recycled overlap and member checks use real Redis tests. SharedRead covers fixed-scope overlapping read generations, cancellation and fanout. SDK query matching, bounded decoding, connection identity and fee application are tested in Rust. See formal/nonce-allocator.md and formal/shared-reads.md.",
     "pool_rotation_and_receipts": "PoolRotation models active and proposed key sets separately. A stopped process loses outstanding proposals. Startup rejects missing live signers. Fresh IDs index only eligible keys and retries validate the full roster. CLI-only changes do not replace journal checks. ReceiptProbe covers one operator observation of existing Solana evidence racing an ordinary worker. The probe has no grant, lease reset or signing path. Authentication, private file handling, cancellation, timing and signature validation remain implementation checks.",
     "confirmed_polling": "A provider count on a confirmed signature may extend the base interval up to 16 seconds. This replaces the ten-second estimate in the earlier polling review. The Kani reference works in half seconds and checks every input, including arbitrary fractional base intervals. Pending or absent history, recovery counters and the requirement for finalized status plus a matching finalized receipt remain separate.",
-    "pool_tuning": "The optional local RPC meter counts individual methods and delays a request before the existing forwarder. Fault injection and custody checks are unchanged. The local EVM fixture binds the same configurable numeric ID to Anvil, requests, assignment, checked transaction and replay key. Solana stays on its local genesis. The tuner uses the existing journal and settlement audit. formal/test_tuning.py exhausts the selection policy over a bounded grid. No protocol transition, timing or service capacity claim follows from that check."
+    "pool_tuning": "The optional local RPC meter counts individual methods and delays a request before the existing forwarder. Fault injection and custody checks are unchanged. The local EVM fixture binds the same configurable numeric ID to Anvil, requests, assignment, checked transaction and replay key. Solana stays on its local genesis. The tuner uses the existing journal and settlement audit. formal/test_tuning.py exhausts the selection policy over a bounded grid. No protocol transition, timing or service capacity claim follows from that check.",
+    "direct_type4_and_configured_rpc": "Type4Barrier models reservation, gap filling, projection damage, cleanup and release. Kani checks the production decision. The Redis worker test covers skipped request reads, stale allocator counts and a new floor. EVM workers share the network identity check represented by PoolNetwork's Probe and Cycle. ERC-4337 tests cover send and receipt recovery, without extending the pool policy theorem to bundler service identity."
   }
 }

@@ -145,6 +145,29 @@ fn assert_redacted(text: &str) {
 }
 
 #[tokio::test]
+async fn chain_identity_is_checked_per_network_and_only_success_is_cached() {
+    // Both configured networks point at a node which actually serves chain 7.
+    let node = Stub::start(Mode::Success).await;
+    let mut rpc = config(node.url());
+    rpc.endpoints
+        .insert("7".into(), rpc.endpoints["11155111"].clone());
+    let service = ConfiguredChainService::new(&rpc).unwrap();
+
+    for _ in 0..2 {
+        service.verify_chain_id(7).await.unwrap();
+        let error = service.verify_chain_id(11155111).await.unwrap_err();
+        assert!(matches!(error, EngineError::RecoveryRequired { .. }));
+        assert_redacted(&error.to_string());
+    }
+    let seen = node.state.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "one success and two retryable mismatches");
+    for call in seen.iter() {
+        assert_eq!(call.request["method"], "eth_chainId");
+        assert_eq!(call.headers["x-api-key"], "secret-header");
+    }
+}
+
+#[tokio::test]
 async fn finality_defaults_are_strong_and_depth_requires_explicit_valid_configuration() {
     let mut rpc = config("http://127.0.0.1:1".into());
     let service = ConfiguredChainService::new(&rpc).unwrap();
