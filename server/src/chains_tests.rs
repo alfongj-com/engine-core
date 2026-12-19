@@ -114,19 +114,6 @@ async fn reply(
     }
 }
 
-fn thirdweb() -> ThirdwebConfig {
-    ThirdwebConfig {
-        client_id: "thirdweb-client-secret".into(),
-        secret: "thirdweb-private-secret".into(),
-        urls: crate::config::ThirdwebUrls {
-            rpc: "rpc.invalid".into(),
-            bundler: "bundler.invalid".into(),
-            paymaster: "paymaster.invalid".into(),
-            abi_service: "https://abi.invalid".into(),
-            iaw_service: "https://iaw.invalid".into(),
-        },
-    }
-}
 fn config(url: String) -> EvmRpcConfig {
     EvmRpcConfig {
         endpoints: BTreeMap::from([(
@@ -149,8 +136,6 @@ fn assert_redacted(text: &str) {
         "secret-query",
         "secret-header",
         "secret-token",
-        "thirdweb-private-secret",
-        "thirdweb-client-secret",
     ] {
         assert!(
             !text.contains(secret),
@@ -160,29 +145,54 @@ fn assert_redacted(text: &str) {
 }
 
 #[tokio::test]
+async fn chain_identity_is_checked_per_network_and_only_success_is_cached() {
+    // Both configured networks point at a node which actually serves chain 7.
+    let node = Stub::start(Mode::Success).await;
+    let mut rpc = config(node.url());
+    rpc.endpoints
+        .insert("7".into(), rpc.endpoints["11155111"].clone());
+    let service = ConfiguredChainService::new(&rpc).unwrap();
+
+    for _ in 0..2 {
+        service.verify_chain_id(7).await.unwrap();
+        let error = service.verify_chain_id(11155111).await.unwrap_err();
+        assert!(matches!(error, EngineError::RecoveryRequired { .. }));
+        assert_redacted(&error.to_string());
+    }
+    let seen = node.state.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "one success and two retryable mismatches");
+    for call in seen.iter() {
+        assert_eq!(call.request["method"], "eth_chainId");
+        assert_eq!(call.headers["x-api-key"], "secret-header");
+    }
+}
+
+#[tokio::test]
 async fn finality_defaults_are_strong_and_depth_requires_explicit_valid_configuration() {
     let mut rpc = config("http://127.0.0.1:1".into());
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
-    for id in [11155111, 1, 999999] {
-        assert_eq!(
-            service.get_chain(id).unwrap().finality_policy(),
-            FinalityPolicy::Finalized
-        );
-    }
+    let service = ConfiguredChainService::new(&rpc).unwrap();
+    assert_eq!(
+        service.get_chain(11155111).unwrap().finality_policy(),
+        FinalityPolicy::Finalized
+    );
+    assert!(matches!(
+        service.get_chain(1),
+        Err(EngineError::RpcConfigError { .. })
+    ));
     let endpoint = rpc.endpoints.get_mut("11155111").unwrap();
     endpoint.finality = FinalityPolicy::Depth { confirmations: 12 };
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+    let service = ConfiguredChainService::new(&rpc).unwrap();
     assert_eq!(
         service.get_chain(11155111).unwrap().finality_policy(),
         FinalityPolicy::Depth { confirmations: 12 }
     );
     rpc.endpoints.get_mut("11155111").unwrap().finality =
         FinalityPolicy::Depth { confirmations: 0 };
-    assert!(ThirdwebChainService::new(&thirdweb(), &rpc).is_err());
+    assert!(ConfiguredChainService::new(&rpc).is_err());
     let local = rpc.endpoints.remove("11155111").unwrap();
     rpc.endpoints.insert("31337".into(), local);
     assert_eq!(
-        ThirdwebChainService::new(&thirdweb(), &rpc)
+        ConfiguredChainService::new(&rpc)
             .unwrap()
             .get_chain(31337)
             .unwrap()
@@ -233,7 +243,7 @@ async fn finality_depth_parses_environment_strings_and_rejects_malformed_values(
             .unwrap()
             .get::<EvmRpcConfig>("evm_rpc");
         let policy = loaded.and_then(|rpc| {
-            ThirdwebChainService::new(&thirdweb(), &rpc)
+            ConfiguredChainService::new(&rpc)
                 .and_then(|service| service.get_chain(chain_id))
                 .map(|chain| chain.finality_policy())
                 .map_err(|error| ::config::ConfigError::Message(error.to_string()))
@@ -263,7 +273,7 @@ async fn configured_rpc_routes_headers_and_reuses_connection_across_wallet_cycle
             ..Default::default()
         },
     );
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+    let service = ConfiguredChainService::new(&rpc).unwrap();
     assert!(service.is_configured(11155111));
     assert!(!service.is_configured(1));
     for _ in 0..3 {
@@ -306,7 +316,7 @@ async fn configured_rpc_redacts_http_protocol_and_json_rpc_errors() {
         let stub = Stub::start(mode).await;
         let rpc = config(stub.url());
         assert_redacted(&format!("{rpc:?}"));
-        let chain = ThirdwebChainService::new(&thirdweb(), &rpc)
+        let chain = ConfiguredChainService::new(&rpc)
             .unwrap()
             .get_chain(11155111)
             .unwrap();
@@ -329,7 +339,7 @@ async fn configured_rpc_redacts_http_protocol_and_json_rpc_errors() {
 async fn configured_rpc_does_not_follow_redirects_or_forward_credentials() {
     let destination = Stub::start(Mode::Success).await;
     let source = Stub::start(Mode::Redirect(destination.url())).await;
-    let service = ThirdwebChainService::new(&thirdweb(), &config(source.url())).unwrap();
+    let service = ConfiguredChainService::new(&config(source.url())).unwrap();
     let error = service
         .get_chain(11155111)
         .unwrap()
@@ -346,7 +356,7 @@ async fn configured_rpc_timeout_is_bounded_and_redacted() {
     let stub = Stub::start(Mode::Slow).await;
     let mut rpc = config(stub.url());
     rpc.request_timeout_ms = 40;
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+    let service = ConfiguredChainService::new(&rpc).unwrap();
     let chain = service.get_chain(11155111).unwrap();
     let error = tokio::time::timeout(Duration::from_secs(2), chain.provider().get_block_number())
         .await
@@ -364,7 +374,7 @@ fn invalid_config_is_rejected_without_echoing_credentials() {
         "https://secret-token@example.com",
         "https://example.com/#secret-query",
     ] {
-        let error = ThirdwebChainService::new(&thirdweb(), &config(url.into()))
+        let error = ConfiguredChainService::new(&config(url.into()))
             .err()
             .expect("invalid endpoint accepted");
         assert_redacted(&format!("{error:?} {error}"));
@@ -380,7 +390,7 @@ fn invalid_config_is_rejected_without_echoing_credentials() {
             .unwrap()
             .headers
             .insert(header.into(), value.into());
-        let error = ThirdwebChainService::new(&thirdweb(), &rpc)
+        let error = ConfiguredChainService::new(&rpc)
             .err()
             .expect("invalid header accepted");
         assert_redacted(&format!("{error:?} {error}"));
@@ -393,6 +403,14 @@ fn endpoint_configuration_accepts_environment_style_paths() {
         (
             "APP__EVM_RPC__ENDPOINTS__11155111__URL".into(),
             "http://127.0.0.1:8545".into(),
+        ),
+        (
+            "APP__EVM_RPC__ENDPOINTS__11155111__BUNDLER_URL".into(),
+            "http://127.0.0.1:4337".into(),
+        ),
+        (
+            "APP__EVM_RPC__ENDPOINTS__11155111__PAYMASTER_URL".into(),
+            "http://127.0.0.1:4338".into(),
         ),
         (
             "APP__EVM_RPC__ENDPOINTS__11155111__HEADERS__AUTHORIZATION".into(),
@@ -415,6 +433,14 @@ fn endpoint_configuration_accepts_environment_style_paths() {
         .get("evm_rpc")
         .unwrap();
     assert!(parsed.endpoints["11155111"].use_pending_for_preconfirmation);
+    assert_eq!(
+        parsed.endpoints["11155111"].bundler_url.as_deref(),
+        Some("http://127.0.0.1:4337")
+    );
+    assert_eq!(
+        parsed.endpoints["11155111"].paymaster_url.as_deref(),
+        Some("http://127.0.0.1:4338")
+    );
     assert_eq!(parsed.request_timeout_ms, 1234);
     assert_eq!(
         parsed.endpoints["11155111"].headers["authorization"],
@@ -424,22 +450,22 @@ fn endpoint_configuration_accepts_environment_style_paths() {
 }
 
 #[test]
-fn legacy_provider_is_also_reused_and_local_override_wins() {
-    let service = ThirdwebChainService::new(&thirdweb(), &EvmRpcConfig::default()).unwrap();
-    let first = service.get_chain(1).unwrap();
-    let second = service.get_chain(1).unwrap();
+fn configured_provider_is_reused_and_unconfigured_chains_fail_closed() {
+    let mut rpc = config("http://127.0.0.1:9876/custom".into());
+    let endpoint = rpc.endpoints.remove("11155111").unwrap();
+    rpc.endpoints.insert("31337".into(), endpoint);
+    let service = ConfiguredChainService::new(&rpc).unwrap();
+    let first = service.get_chain(31337).unwrap();
+    let second = service.get_chain(31337).unwrap();
     assert!(std::ptr::eq(
         first.provider().client(),
         second.provider().client()
     ));
-    let mut rpc = config("http://127.0.0.1:9876/custom".into());
-    let endpoint = rpc.endpoints.remove("11155111").unwrap();
-    rpc.endpoints.insert("31337".into(), endpoint);
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
-    assert_eq!(
-        service.get_chain(31337).unwrap().rpc_url().port(),
-        Some(9876)
-    );
+    assert_eq!(first.rpc_url().port(), Some(9876));
+    assert!(matches!(
+        service.get_chain(1),
+        Err(EngineError::RpcConfigError { .. })
+    ));
 }
 
 #[tokio::test]
@@ -451,7 +477,7 @@ async fn base_pending_mempool_count_requires_explicit_preconfirmation_capability
         let mut endpoint = rpc.endpoints.remove("11155111").unwrap();
         endpoint.use_pending_for_preconfirmation = enabled;
         rpc.endpoints.insert("84532".into(), endpoint);
-        let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+        let service = ConfiguredChainService::new(&rpc).unwrap();
         let chain = service.get_chain(84532).unwrap();
         let counts = chain
             .provider()
@@ -479,7 +505,7 @@ async fn base_pending_mempool_count_requires_explicit_preconfirmation_capability
 #[tokio::test]
 async fn configured_rpc_withholds_post_transport_typed_result_errors() {
     let stub = Stub::start(Mode::MalformedResult).await;
-    let chain = ThirdwebChainService::new(&thirdweb(), &config(stub.url()))
+    let chain = ConfiguredChainService::new(&config(stub.url()))
         .unwrap()
         .get_chain(11155111)
         .unwrap();
@@ -500,7 +526,7 @@ async fn configured_rpc_withholds_post_transport_typed_result_errors() {
 async fn configured_rpc_bounds_declared_and_chunked_response_bodies() {
     for mode in [Mode::OversizedDeclared, Mode::OversizedChunked] {
         let stub = Stub::start(mode).await;
-        let chain = ThirdwebChainService::new(&thirdweb(), &config(stub.url()))
+        let chain = ConfiguredChainService::new(&config(stub.url()))
             .unwrap()
             .get_chain(11155111)
             .unwrap();
@@ -521,52 +547,430 @@ async fn configured_rpc_bounds_declared_and_chunked_response_bodies() {
 }
 
 #[tokio::test]
-async fn verify_only_the_requested_endpoint_and_share_only_successes() {
-    let stub = Stub::start(Mode::Success).await; // answers 0x7
-    let mut rpc = config(stub.url());
-    let mut matching = rpc.endpoints["11155111"].clone();
-    matching.finality = FinalityPolicy::Depth { confirmations: 7 };
-    rpc.endpoints.insert("7".into(), matching);
-    let service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
+async fn configured_bundler_and_paymaster_preserve_endpoint_headers_and_isolate_cross_origin() {
+    use engine_core::chain::RpcCredentials;
+    let combined = Stub::start(Mode::Success).await;
+    let separate_bundler = Stub::start(Mode::Success).await;
 
-    assert!(matches!(
-        service.pool_policy(1).await,
-        Err(EngineError::ValidationError { .. })
-    ));
-    assert!(stub.state.seen.lock().unwrap().is_empty());
-    let policies = futures::future::join_all((0..48).map(|_| service.pool_policy(7))).await;
-    for policy in policies {
-        assert_eq!(policy.unwrap(), FinalityPolicy::Depth { confirmations: 7 });
+    // 1. Same-origin bundler/paymaster inherits RPC headers and preserves them
+    //    across `with_new_default_headers(RpcCredentials::Configured.to_header_map())`.
+    let rpc = config(combined.url());
+    let chain = ConfiguredChainService::new(&rpc)
+        .unwrap()
+        .get_chain(11155111)
+        .unwrap();
+    let worker_chain =
+        chain.with_new_default_headers(RpcCredentials::Configured.to_header_map().unwrap());
+    let _: serde_json::Value = worker_chain
+        .bundler_client()
+        .inner
+        .request("eth_supportedEntryPoints", ())
+        .await
+        .unwrap();
+    let _: serde_json::Value = worker_chain
+        .paymaster_client()
+        .inner
+        .request("pm_getPaymasterData", ())
+        .await
+        .unwrap();
+    {
+        let calls = combined.state.seen.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for call in calls.iter() {
+            assert_eq!(call.headers["authorization"], "Bearer secret-token");
+            assert_eq!(call.headers["x-api-key"], "secret-header");
+        }
     }
-    service.verify_chain_id(7).await.unwrap();
-    assert_eq!(stub.state.seen.lock().unwrap().len(), 1);
-    // A matching URL is insufficient. Use a separate check for each chain,
-    // and never turn a failure into a cached success or permanent outage.
-    for _ in 0..2 {
-        let error = service.pool_policy(11155111).await.unwrap_err();
-        assert_redacted(&format!("{error:?}"));
-        assert!(matches!(error, EngineError::RecoveryRequired { .. }));
-    }
-    // A replacement configuration starts with no identity observation.
-    let new_service = ThirdwebChainService::new(&thirdweb(), &rpc).unwrap();
-    new_service.verify_chain_id(7).await.unwrap();
-    let calls = stub.state.seen.lock().unwrap();
-    assert_eq!(calls.len(), 4);
-    assert!(
-        calls
-            .iter()
-            .all(|seen| seen.request["method"] == "eth_chainId")
-    );
+
+    // 2. Cross-origin bundler never inherits RPC headers unless explicitly configured.
+    let mut split = config(combined.url());
+    let endpoint = split.endpoints.get_mut("11155111").unwrap();
+    endpoint.bundler_url = Some(separate_bundler.url());
+    let chain = ConfiguredChainService::new(&split)
+        .unwrap()
+        .get_chain(11155111)
+        .unwrap();
+    let worker_chain =
+        chain.with_new_default_headers(RpcCredentials::Configured.to_header_map().unwrap());
+    let _: serde_json::Value = worker_chain
+        .bundler_client()
+        .inner
+        .request("eth_supportedEntryPoints", ())
+        .await
+        .unwrap();
+    let calls = separate_bundler.state.seen.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].headers.contains_key("authorization"));
+    assert!(!calls[0].headers.contains_key("x-api-key"));
 }
 
 #[tokio::test]
-async fn failed_network_verification_never_forwards_rpc_secrets() {
-    for mode in [Mode::MalformedResult, Mode::RpcError, Mode::HttpError] {
-        let stub = Stub::start(mode).await;
-        let service = ThirdwebChainService::new(&thirdweb(), &config(stub.url())).unwrap();
-        let error = service.pool_policy(11155111).await.unwrap_err();
-        assert_redacted(&format!("{error:?} {error}"));
-        assert!(matches!(error, EngineError::RecoveryRequired { .. }));
-        assert_eq!(stub.state.seen.lock().unwrap().len(), 1);
+async fn userop_builder_v06_and_v07_use_configured_rpc_fees_with_standard_sponsorship_only_paymaster()
+ {
+    use alloy::primitives::{Address, Bytes, U256};
+    use alloy::signers::local::PrivateKeySigner;
+    use alloy::sol_types::SolCall;
+    use engine_aa_core::account_factory::{
+        DefaultAccountFactory, SyncAccountFactory, createAccountCall,
+    };
+    use engine_aa_core::userop::builder::{UserOpBuilder, UserOpBuilderConfig};
+    use engine_core::credentials::SigningCredential;
+    use engine_core::execution_options::aa::{EntrypointAndFactoryDetails, EntrypointVersion};
+    use engine_core::userop::{UserOpSigner, VersionedUserOp};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn spawn_rpc<F>(
+        handler: F,
+    ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(&str, &serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_task = seen.clone();
+        let handler = Arc::new(handler);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_task = seen_task.clone();
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut body_start = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = socket.read(&mut chunk).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if body_start.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                            content_len = headers
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse().unwrap())
+                                })
+                                .unwrap_or(0);
+                            body_start = Some(pos + 4);
+                        }
+                        if let Some(start) = body_start
+                            && buf.len() >= start + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let req: serde_json::Value = serde_json::from_slice(
+                        &buf[body_start.unwrap()..body_start.unwrap() + content_len],
+                    )
+                    .unwrap();
+                    let method = req["method"].as_str().unwrap().to_string();
+                    seen_task.lock().unwrap().push(method.clone());
+                    let body = handler(&method, &req).to_string();
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        (url, seen, handle)
     }
+
+    // Execution RPC implements standard eth_feeHistory (used by estimate_eip1559_fees).
+    let (rpc_url, rpc_methods, rpc_task) = spawn_rpc(|method, req| {
+        let id = req["id"].clone();
+        match method {
+            "eth_feeHistory" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "oldestBlock": "0x1",
+                    "baseFeePerGas": ["0x3b9aca00", "0x3b9aca00"],
+                    "gasUsedRatio": [0.5],
+                    "reward": [["0x59682f00"]]
+                }
+            }),
+            _ => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32601, "message": "Method not found"}
+            }),
+        }
+    })
+    .await;
+
+    // Bundler implements standard eth_estimateUserOperationGas.
+    let (bundler_url, bundler_methods, bundler_task) = spawn_rpc(|method, req| {
+        let id = req["id"].clone();
+        match method {
+            "eth_estimateUserOperationGas" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "preVerificationGas": "0xc350",
+                    "verificationGasLimit": "0x186a0",
+                    "callGasLimit": "0x30d40",
+                    "paymasterVerificationGasLimit": "0x10000",
+                    "paymasterPostOpGasLimit": "0x8000"
+                }
+            }),
+            _ => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32601, "message": "Method not found"}
+            }),
+        }
+    })
+    .await;
+
+    // Paymaster implements ONLY pm_sponsorUserOperation and rejects unknown methods (-32601).
+    let v06_entrypoint = "0x5ff137d4b0fdcd49dca30c7cf57e578a026d2789";
+    let (paymaster_url, paymaster_methods, paymaster_task) = spawn_rpc(move |method, req| {
+        let id = req["id"].clone();
+        match method {
+            "pm_sponsorUserOperation" => {
+                let entrypoint = req["params"][1].as_str().unwrap().to_ascii_lowercase();
+                if entrypoint == v06_entrypoint {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "paymasterAndData": "0x1234",
+                            "preVerificationGas": "0xc350",
+                            "verificationGasLimit": "0x186a0",
+                            "callGasLimit": "0x30d40"
+                        }
+                    })
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "paymaster": "0x00000000000000000000000000000000000000aa",
+                            "paymasterData": "0x5678",
+                            "preVerificationGas": "0xc350",
+                            "verificationGasLimit": "0x186a0",
+                            "callGasLimit": "0x30d40",
+                            "paymasterVerificationGasLimit": "0x10000",
+                            "paymasterPostOpGasLimit": "0x8000"
+                        }
+                    })
+                }
+            }
+            _ => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32601, "message": "Method not found"}
+            }),
+        }
+    })
+    .await;
+
+    let mut rpc = config(rpc_url);
+    let endpoint = rpc.endpoints.get_mut("11155111").unwrap();
+    endpoint.bundler_url = Some(bundler_url.clone());
+    endpoint.paymaster_url = Some(paymaster_url.clone());
+    let chain = ConfiguredChainService::new(&rpc)
+        .unwrap()
+        .get_chain(11155111)
+        .unwrap();
+
+    let key = PrivateKeySigner::random();
+    let signer_address = key.address();
+    let credential = SigningCredential::PrivateKey(key);
+    let signer = Arc::new(UserOpSigner::new());
+    let init_call_data = createAccountCall {
+        admin: signer_address,
+        salt: Bytes::new(),
+    }
+    .abi_encode();
+
+    for (version, version_str, factory) in [
+        (
+            EntrypointVersion::V0_6,
+            "0.6",
+            DefaultAccountFactory::v0_6(),
+        ),
+        (
+            EntrypointVersion::V0_7,
+            "0.7",
+            DefaultAccountFactory::v0_7(),
+        ),
+    ] {
+        let entrypoint_and_factory: EntrypointAndFactoryDetails =
+            serde_json::from_value(json!({"entrypointVersion": version_str})).unwrap();
+        let account_address = factory.predict_address_sync(&signer_address, &Bytes::new());
+        let built = UserOpBuilder::new(UserOpBuilderConfig {
+            account_address,
+            signer_address,
+            entrypoint_and_factory,
+            call_gas_limit: None,
+            call_data: Bytes::from_static(&[0xde, 0xad]),
+            init_call_data: init_call_data.clone(),
+            is_deployed: true,
+            nonce: U256::from(1),
+            credential: credential.clone(),
+            chain: &chain,
+            signer: signer.clone(),
+        })
+        .build()
+        .await
+        .unwrap_or_else(|e| panic!("build failed for {version:?}: {e}"));
+
+        match (version, built) {
+            (EntrypointVersion::V0_6, VersionedUserOp::V0_6(op)) => {
+                assert!(op.max_fee_per_gas > U256::ZERO);
+                assert!(op.max_priority_fee_per_gas > U256::ZERO);
+                assert_eq!(op.paymaster_and_data, Bytes::from_static(&[0x12, 0x34]));
+            }
+            (EntrypointVersion::V0_7, VersionedUserOp::V0_7(op)) => {
+                assert!(op.max_fee_per_gas > U256::ZERO);
+                assert!(op.max_priority_fee_per_gas > U256::ZERO);
+                assert_eq!(op.paymaster, Some(Address::with_last_byte(0xaa)));
+                assert_eq!(op.paymaster_data, Some(Bytes::from_static(&[0x56, 0x78])));
+            }
+            (expected, other) => panic!("version mismatch: expected {expected:?}, got {other:?}"),
+        }
+    }
+
+    let pm_calls = paymaster_methods.lock().unwrap().clone();
+    assert_eq!(
+        pm_calls,
+        vec!["pm_sponsorUserOperation", "pm_sponsorUserOperation"]
+    );
+    assert!(
+        rpc_methods
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|m| m == "eth_feeHistory")
+            && rpc_methods.lock().unwrap().len() == 2
+    );
+    assert!(bundler_methods.lock().unwrap().is_empty());
+
+    rpc_task.abort();
+
+    // Also verify eth_gasPrice fallback when eth_feeHistory returns -32004 (method not
+    // supported) or returns no base fee with a non-EIP-1559 latest block (Alloy
+    // `UnsupportedFeature("eip1559")`) across both v0.6 and v0.7.
+    for mode in ["error_32004", "unsupported_eip1559"] {
+        let (fallback_rpc_url, fallback_methods, fallback_task) = spawn_rpc(move |method, req| {
+            let id = req["id"].clone();
+            match (mode, method) {
+                ("error_32004", "eth_feeHistory") => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32004, "message": "Method not supported"}
+                }),
+                ("unsupported_eip1559", "eth_feeHistory") => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "oldestBlock": "0x1",
+                        "baseFeePerGas": [],
+                        "gasUsedRatio": [],
+                        "reward": []
+                    }
+                }),
+                ("unsupported_eip1559", "eth_getBlockByNumber") => {
+                    let block =
+                        alloy::rpc::types::Block::<alloy::rpc::types::Transaction>::default();
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": serde_json::to_value(block).unwrap()
+                    })
+                }
+                (_, "eth_gasPrice") => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": "0x77359400"
+                }),
+                _ => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32601, "message": "Method not found"}
+                }),
+            }
+        })
+        .await;
+
+        let mut fallback_cfg = config(fallback_rpc_url);
+        let ep = fallback_cfg.endpoints.get_mut("11155111").unwrap();
+        ep.bundler_url = Some(bundler_url.clone());
+        ep.paymaster_url = Some(paymaster_url.clone());
+        let fallback_chain = ConfiguredChainService::new(&fallback_cfg)
+            .unwrap()
+            .get_chain(11155111)
+            .unwrap();
+
+        for (version, version_str, factory) in [
+            (
+                EntrypointVersion::V0_6,
+                "0.6",
+                DefaultAccountFactory::v0_6(),
+            ),
+            (
+                EntrypointVersion::V0_7,
+                "0.7",
+                DefaultAccountFactory::v0_7(),
+            ),
+        ] {
+            let entrypoint_and_factory: EntrypointAndFactoryDetails =
+                serde_json::from_value(json!({"entrypointVersion": version_str})).unwrap();
+            let account_address = factory.predict_address_sync(&signer_address, &Bytes::new());
+            let built = UserOpBuilder::new(UserOpBuilderConfig {
+                account_address,
+                signer_address,
+                entrypoint_and_factory,
+                call_gas_limit: None,
+                call_data: Bytes::from_static(&[0xde, 0xad]),
+                init_call_data: init_call_data.clone(),
+                is_deployed: true,
+                nonce: U256::from(2),
+                credential: credential.clone(),
+                chain: &fallback_chain,
+                signer: signer.clone(),
+            })
+            .build()
+            .await
+            .unwrap_or_else(|e| panic!("fallback build failed for {mode}/{version:?}: {e}"));
+
+            let expected_price = U256::from(2_000_000_000u64);
+            match built {
+                VersionedUserOp::V0_6(op) => {
+                    assert_eq!(op.max_fee_per_gas, expected_price);
+                    assert_eq!(op.max_priority_fee_per_gas, expected_price);
+                }
+                VersionedUserOp::V0_7(op) => {
+                    assert_eq!(op.max_fee_per_gas, expected_price);
+                    assert_eq!(op.max_priority_fee_per_gas, expected_price);
+                }
+            }
+        }
+        assert!(
+            fallback_methods
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| m == "eth_gasPrice"),
+            "{mode} did not fall back to eth_gasPrice"
+        );
+        fallback_task.abort();
+    }
+
+    bundler_task.abort();
+    paymaster_task.abort();
 }

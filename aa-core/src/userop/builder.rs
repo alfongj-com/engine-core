@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
 use alloy::{
+    eips::eip1559::Eip1559Estimation,
     hex,
     primitives::{Address, Bytes, U256},
+    providers::Provider,
     rpc::types::{PackedUserOperation, UserOperation},
     sol_types::SolCall,
+    transports::RpcError,
 };
 use engine_aa_types::VersionedUserOp;
 use engine_core::{
@@ -59,14 +62,12 @@ impl<'a, C: Chain> UserOpBuilder<'a, C> {
             signer,
         } = self.config;
 
-        if !matches!(credential, SigningCredential::Iaw { .. }) {
-            validate_local_account_profile(
-                &entrypoint_and_factory,
-                account_address,
-                signer_address,
-                &init_call_data,
-            )?;
-        }
+        validate_local_account_profile(
+            &entrypoint_and_factory,
+            account_address,
+            signer_address,
+            &init_call_data,
+        )?;
         let mut userop = match entrypoint_and_factory.version {
             EntrypointVersion::V0_6 => {
                 UserOpBuilderV0_6::new(
@@ -128,7 +129,7 @@ impl<'a, C: Chain> UserOpBuilder<'a, C> {
 
 /// A caller-supplied smartAccountAddress cannot inherit a default factory's
 /// signature policy. This bounded mode supports accounts derived from the
-/// original admin and salt; IAW retains its external account-policy handling.
+/// original admin and salt.
 fn validate_local_account_profile(
     details: &EntrypointAndFactoryDetails,
     account_address: Address,
@@ -275,20 +276,7 @@ impl<'a, C: Chain> UserOpBuilderV0_6<'a, C> {
     }
 
     async fn build(mut self) -> Result<VersionedUserOp, EngineError> {
-        // let prices = self
-        //     .chain
-        //     .provider()
-        //     .estimate_eip1559_fees()
-        //     .await
-        //     .map_err(|err| err.to_engine_error(self.chain))?;
-
-        // TODO: modularize this so only used with thirdweb paymaster
-        let prices = self
-            .chain
-            .paymaster_client()
-            .get_user_op_gas_fees()
-            .await
-            .map_err(|e| e.to_engine_error(self.chain))?;
+        let prices = estimate_user_op_fees(self.chain).await?;
 
         tracing::debug!("Gas prices determined");
 
@@ -398,21 +386,7 @@ impl<'a, C: Chain> UserOpBuilderV0_7<'a, C> {
     }
 
     async fn build(mut self) -> Result<VersionedUserOp, EngineError> {
-        // Get gas prices, same as v0.6
-        // let prices = self
-        //     .chain
-        //     .provider()
-        //     .estimate_eip1559_fees()
-        //     .await
-        //     .map_err(|err| err.to_engine_error(self.chain))?;
-
-        // TODO: modularize this so only used with thirdweb paymaster
-        let prices = self
-            .chain
-            .paymaster_client()
-            .get_user_op_gas_fees()
-            .await
-            .map_err(|e| e.to_engine_error(self.chain))?;
+        let prices = estimate_user_op_fees(self.chain).await?;
 
         tracing::info!("Gas prices determined");
 
@@ -488,4 +462,30 @@ impl<'a, C: Chain> UserOpBuilderV0_7<'a, C> {
 
         Ok(VersionedUserOp::V0_7(self.userop))
     }
+}
+
+/// Estimate ERC-4337 EIP-1559 gas fees directly from the configured execution RPC,
+/// falling back to `eth_gasPrice` when the endpoint does not implement `eth_feeHistory`
+/// or does not support EIP-1559 fee estimation.
+async fn estimate_user_op_fees<C: Chain>(chain: &C) -> Result<Eip1559Estimation, EngineError> {
+    match chain.provider().estimate_eip1559_fees().await {
+        Ok(estimation) => Ok(estimation),
+        Err(RpcError::ErrorResp(err)) if matches!(err.code, -32601 | -32004) => {
+            fallback_legacy_gas_price(chain).await
+        }
+        Err(RpcError::UnsupportedFeature("eip1559")) => fallback_legacy_gas_price(chain).await,
+        Err(err) => Err(err.to_engine_error(chain)),
+    }
+}
+
+async fn fallback_legacy_gas_price<C: Chain>(chain: &C) -> Result<Eip1559Estimation, EngineError> {
+    let gas_price = chain
+        .provider()
+        .get_gas_price()
+        .await
+        .map_err(|e| e.to_engine_error(chain))?;
+    Ok(Eip1559Estimation {
+        max_fee_per_gas: gas_price,
+        max_priority_fee_per_gas: gas_price,
+    })
 }

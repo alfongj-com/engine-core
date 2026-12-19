@@ -1410,3 +1410,153 @@ async fn reattach_continuity_causes_require_exact_primary_and_preserve_attempts(
         f.cleanup(&[]).await;
     }
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn legacy_thirdweb_kms_admissions_preserve_fingerprint_validation_and_block_fresh_admissions()
+{
+    use crate::chain::RpcCredentials;
+    let f = Fixture::fresh();
+    f.initialize().await;
+    let j = f.open().await;
+
+    let legacy_eoa_payload = json!({
+        "transactionId": "legacy-eoa-kms",
+        "chainId": 31337,
+        "from": "0x1111111111111111111111111111111111111111",
+        "to": "0x2222222222222222222222222222222222222222",
+        "value": "0x1",
+        "data": "0x",
+        "webhookOptions": [],
+        "signingCredential": {
+            "AwsKms": {
+                "awsAccessKeyId": "AKIAEXAMPLE",
+                "awsSecretAccessKey": "super-secret-kms-key",
+                "keyId": "12345678-1234-1234-1234-123456789012",
+                "region": "us-east-1"
+            }
+        },
+        "rpcCredentials": {
+            "Thirdweb": {
+                "SecretKey": "legacy-thirdweb-secret-key"
+            }
+        }
+    });
+    let (mut legacy_4337_payload, legacy_4337_replay, legacy_4337_attempt, legacy_4337_proof) =
+        userop_fixture("legacy-4337-kms");
+    legacy_4337_payload["signingCredential"] = json!({
+        "AwsKms": {
+            "awsAccessKeyId": "AKIAEXAMPLE",
+            "awsSecretAccessKey": "super-secret-kms-key",
+            "keyId": "12345678-1234-1234-1234-123456789012",
+            "region": "us-east-1"
+        }
+    });
+    legacy_4337_payload["rpcCredentials"] = json!({
+        "Thirdweb": {
+            "ClientIdServiceKey": {
+                "client_id": "legacy-thirdweb-client-id",
+                "service_key": "legacy-thirdweb-service-key",
+                "ecosystem_id": "ecosystem.test",
+                "ecosystem_partner_id": "partner-42"
+            }
+        }
+    });
+
+    // Seed pre-upgrade admissions directly into SQLite (as written before Tier 1 removal).
+    for (kind, id, payload) in [
+        ("eoa", "legacy-eoa-kms", &legacy_eoa_payload),
+        ("erc4337", "legacy-4337-kms", &legacy_4337_payload),
+    ] {
+        let encoded = canonical(payload).unwrap();
+        let fp = admission_fingerprint(kind, payload).unwrap();
+        let kind_owned = kind.to_string();
+        let id_owned = id.to_string();
+        j.db(move |conn| {
+            conn.execute(
+                "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES(?,?,?,?,'admitted')",
+                params![id_owned, kind_owned, fp, encoded],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    // Round-trip `rpcCredentials` through `RpcCredentials` as workers and queue rebuild do.
+    for (kind, id, original, secret_needle, replay_key, attempt_payload, terminal_payload) in [
+        (
+            "eoa",
+            "legacy-eoa-kms",
+            &legacy_eoa_payload,
+            "legacy-thirdweb-secret-key",
+            key(7),
+            json!({"chainId": 31337, "wire": "0x01", "transactionHash": alloy::primitives::B256::repeat_byte(1)}),
+            terminal("success", 42),
+        ),
+        (
+            "erc4337",
+            "legacy-4337-kms",
+            &legacy_4337_payload,
+            "legacy-thirdweb-service-key",
+            legacy_4337_replay,
+            legacy_4337_attempt,
+            legacy_4337_proof,
+        ),
+    ] {
+        let creds: RpcCredentials =
+            serde_json::from_value(original["rpcCredentials"].clone()).unwrap();
+        assert!(
+            creds.to_header_map().unwrap().is_empty(),
+            "retired Thirdweb RPC credentials must never emit outbound HTTP headers"
+        );
+        assert!(
+            !format!("{creds:?}").contains(secret_needle),
+            "Debug formatting must redact retired Thirdweb RPC credentials"
+        );
+
+        let mut roundtripped = original.clone();
+        roundtripped["rpcCredentials"] = serde_json::to_value(&creds).unwrap();
+        assert_eq!(
+            canonical(original).unwrap(),
+            canonical(&roundtripped).unwrap(),
+            "deserializing legacy Thirdweb RPC credentials must preserve canonical JSON"
+        );
+
+        // Journal payload & fingerprint validation must succeed without weakening checks.
+        j.validate_payload(kind, id, &roundtripped).await.unwrap();
+
+        // Mutating rpcCredentials to Configured or altering intent must still fail with Conflict.
+        let mut mutated = roundtripped.clone();
+        mutated["rpcCredentials"] = json!("Configured");
+        assert!(matches!(
+            j.validate_payload(kind, id, &mutated).await,
+            Err(RecoveryError::Conflict)
+        ));
+
+        // Existing admission can still complete broadcast reservation and terminal recording.
+        j.before_broadcast(kind, id, &replay_key, attempt_payload)
+            .await
+            .unwrap();
+        j.record_terminal(kind, id, terminal_payload).await.unwrap();
+    }
+
+    // Fresh admissions carrying retired Thirdweb RPC credentials must still be rejected.
+    let mut fresh_legacy = legacy_eoa_payload.clone();
+    fresh_legacy["transactionId"] = json!("fresh-legacy-rejected");
+    let fresh_fp = admission_fingerprint("eoa", &fresh_legacy).unwrap();
+    assert!(matches!(
+        j.reserve_admission("eoa", "fresh-legacy-rejected", &fresh_fp, fresh_legacy)
+            .await,
+        Err(RecoveryError::Conflict)
+    ));
+    assert!(
+        j.admission("eoa", "fresh-legacy-rejected")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    drop(j);
+    f.cleanup(&[]).await;
+}

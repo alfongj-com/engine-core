@@ -10,21 +10,19 @@ use std::{
 };
 
 use engine_core::{
-    chain::RpcCredentials,
+    chain::{RpcCredentials, RpcEndpointConfig},
     credentials::{KmsClientCache, SigningCredential},
     signer::{EoaSigner, SolanaSigner},
     userop::UserOpSigner,
 };
 use engine_executors::{
-    eoa::authorization_cache::EoaAuthorizationCache,
     external_bundler::send::{ExternalBundlerSendError, ExternalBundlerSendJobData},
     solana_executor::rpc_cache::{SolanaRpcCache, SolanaRpcUrls},
 };
 use serde_json::json;
-use thirdweb_core::{abi::ThirdwebAbiServiceBuilder, auth::ThirdwebAuth, iaw::IAWClient};
 use thirdweb_engine::{
-    EngineServer, EngineServerState, ExecutionRouter, MonitoringConfig, QueueConfig, QueueManager,
-    SolanRpcConfigData, SolanaConfig, ThirdwebChainService,
+    ConfiguredChainService, EngineServer, EngineServerState, ExecutionRouter, MonitoringConfig,
+    QueueConfig, QueueManager, SolanRpcConfigData, SolanaConfig,
 };
 use twmq::{
     DurableExecution,
@@ -73,15 +71,29 @@ async fn start_redis() -> (DisposableRedis, twmq::redis::Client) {
     panic!("Disposable Redis did not become ready");
 }
 
+fn default_test_rpc() -> thirdweb_engine::EvmRpcConfig {
+    thirdweb_engine::EvmRpcConfig {
+        endpoints: [(
+            "31337".into(),
+            RpcEndpointConfig {
+                url: "http://127.0.0.1:1".into(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    }
+}
+
 async fn state(client: twmq::redis::Client) -> EngineServerState {
-    state_with_rpc(client, thirdweb_engine::EvmRpcConfig::default()).await
+    state_with_rpc(client, default_test_rpc()).await
 }
 
 async fn state_with_rpc(
     client: twmq::redis::Client,
     evm_rpc: thirdweb_engine::EvmRpcConfig,
 ) -> EngineServerState {
-    state_with_rpc_and_fallback_url(client, evm_rpc, "invalid").await
+    state_with_solana_endpoint(client, evm_rpc, "invalid", "http://127.0.0.1:1").await
 }
 
 fn queue_config() -> QueueConfig {
@@ -104,31 +116,16 @@ fn queue_config() -> QueueConfig {
     }
 }
 
-async fn state_with_rpc_and_fallback_url(
-    client: twmq::redis::Client,
-    evm_rpc: thirdweb_engine::EvmRpcConfig,
-    fallback_rpc_host: &str,
-) -> EngineServerState {
-    state_with_solana_endpoint(client, evm_rpc, fallback_rpc_host, "http://127.0.0.1:1").await
-}
-
 #[path = "receipt_probe/mod.rs"]
 mod receipt_probe;
 
 async fn state_with_solana_endpoint(
     client: twmq::redis::Client,
     evm_rpc: thirdweb_engine::EvmRpcConfig,
-    fallback_rpc_host: &str,
+    _unused_fallback_rpc_host: &str,
     solana_url: &str,
 ) -> EngineServerState {
-    state_with_config(
-        client,
-        evm_rpc,
-        fallback_rpc_host,
-        solana_url,
-        queue_config(),
-    )
-    .await
+    state_with_config(client, evm_rpc, "", solana_url, queue_config()).await
 }
 
 mod pool_retries;
@@ -136,37 +133,17 @@ mod pool_retries;
 async fn state_with_config(
     client: twmq::redis::Client,
     evm_rpc: thirdweb_engine::EvmRpcConfig,
-    fallback_rpc_host: &str,
+    _unused_fallback_rpc_host: &str,
     solana_url: &str,
     config: QueueConfig,
 ) -> EngineServerState {
     // Port 1 has no test RPC service. An accidental network dependency must fail.
     let rpc_url = "http://127.0.0.1:1";
-    let chains = Arc::new(
-        ThirdwebChainService::new(
-            &thirdweb_engine::ThirdwebConfig {
-                client_id: "test".into(),
-                secret: "test".into(),
-                urls: thirdweb_engine::ThirdwebUrls {
-                    rpc: fallback_rpc_host.into(),
-                    bundler: "invalid".into(),
-                    paymaster: "invalid".into(),
-                    abi_service: rpc_url.into(),
-                    iaw_service: rpc_url.into(),
-                },
-            },
-            &evm_rpc,
-        )
-        .unwrap(),
-    );
-    let iaw = IAWClient::new(rpc_url).unwrap();
-    let userop_signer = Arc::new(UserOpSigner {
-        iaw_client: iaw.clone(),
-    });
-    let eoa_signer = Arc::new(EoaSigner::new(iaw.clone()));
-    let solana_signer = Arc::new(SolanaSigner::new(iaw));
+    let chains = Arc::new(ConfiguredChainService::new(&evm_rpc).unwrap());
+    let userop_signer = Arc::new(UserOpSigner::new());
+    let eoa_signer = Arc::new(EoaSigner::new());
+    let solana_signer = Arc::new(SolanaSigner::new());
     let kms_client_cache: KmsClientCache = moka::future::Cache::new(10);
-    let authorization_cache = EoaAuthorizationCache::new(moka::future::Cache::new(10));
     let solana_rpc = SolanRpcConfigData {
         http_url: solana_url.into(),
         ws_url: "ws://127.0.0.1:1".into(),
@@ -186,7 +163,6 @@ async fn state_with_config(
             chains.clone(),
             userop_signer.clone(),
             eoa_signer.clone(),
-            authorization_cache.clone(),
             kms_client_cache.clone(),
         )
         .await
@@ -196,7 +172,6 @@ async fn state_with_config(
         redis: client.get_connection_manager().await.unwrap(),
         namespace: config.execution_namespace,
         chains: chains.clone(),
-        authorization_cache,
         webhook_queue: queue_manager.webhook_queue.clone(),
         external_bundler_send_queue: queue_manager.external_bundler_send_queue.clone(),
         eoa_executor_queue: queue_manager.eoa_executor_queue.clone(),
@@ -210,12 +185,6 @@ async fn state_with_config(
         solana_signer,
         queue_manager,
         execution_router,
-        abi_service: Arc::new(
-            ThirdwebAbiServiceBuilder::new(rpc_url, ThirdwebAuth::SecretKey("test".into()))
-                .unwrap()
-                .build()
-                .unwrap(),
-        ),
         solana_rpc_cache: Arc::new(SolanaRpcCache::new(SolanaRpcUrls {
             devnet: rpc_url.into(),
             mainnet: rpc_url.into(),
@@ -400,7 +369,22 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
     let state = state(redis_client.clone()).await;
     let queue = state.queue_manager.external_bundler_send_queue.clone();
     let registry = state.queue_manager.transaction_registry.clone();
-    let creds = ThirdwebAuth::SecretKey("test-only".into());
+    let kms_headers = || {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("x-engine-access-token", TOKEN.parse().unwrap());
+        h.insert(
+            "x-aws-kms-arn",
+            "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012"
+                .parse()
+                .unwrap(),
+        );
+        h.insert("x-aws-access-key-id", "test-access-key".parse().unwrap());
+        h.insert(
+            "x-aws-secret-access-key",
+            "test-secret-key".parse().unwrap(),
+        );
+        h
+    };
     queue
         .clone()
         .job(ExternalBundlerSendJobData {
@@ -411,11 +395,10 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
                 json!({"signerAddress": "0x1111111111111111111111111111111111111111"}),
             )
             .unwrap(),
-            signing_credential: SigningCredential::Iaw {
-                auth_token: "test-only".into(),
-                thirdweb_auth: creds.clone(),
+            signing_credential: SigningCredential::Environment {
+                address: alloy::primitives::Address::repeat_byte(1),
             },
-            rpc_credentials: RpcCredentials::Thirdweb(creds),
+            rpc_credentials: RpcCredentials::Configured,
             webhook_options: vec![],
             pregenerated_nonce: None,
         })
@@ -488,10 +471,7 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
     ] {
         let response = http
             .post(format!("{base_url}/v1/write/transaction"))
-            .header("x-thirdweb-client-id", "test")
-            .header("x-thirdweb-service-key", "test")
-            .header("x-wallet-access-token", "test")
-            .header("x-engine-access-token", TOKEN)
+            .headers(kms_headers())
             .json(&body)
             .send()
             .await
@@ -505,6 +485,46 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
                 .unwrap()
                 .is_none()
         );
+    }
+    // Verify active routes are published in OpenAPI and retired ABI/signing routes return 404.
+    let openapi: serde_json::Value = http
+        .get(format!("{base_url}/api.json"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paths = openapi["paths"].as_object().unwrap();
+    for active in [
+        "/v1/write/transaction",
+        "/v1/solana/transaction",
+        "/v1/transactions/{id}/cancel",
+    ] {
+        assert!(paths.contains_key(active), "missing active route {active}");
+    }
+    for retired in [
+        "/v1/read/contract",
+        "/v1/write/contract",
+        "/v1/encode/contract",
+        "/v1/sign/message",
+        "/v1/sign/typed-data",
+        "/v1/solana/sign/transaction",
+    ] {
+        assert!(
+            !paths.contains_key(retired),
+            "retired route {retired} still listed in /api.json"
+        );
+        let status = http
+            .post(format!("{base_url}{retired}"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, reqwest::StatusCode::NOT_FOUND, "{retired}");
     }
     let response = http
         .post(format!("{base_url}/v1/transactions/protected-job/cancel"))
@@ -566,10 +586,7 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
     for _ in 0..2 {
         let response = http
             .post(format!("{base_url}/v1/write/transaction"))
-            .header("x-thirdweb-client-id", "test")
-            .header("x-thirdweb-service-key", "test")
-            .header("x-wallet-access-token", "test")
-            .header("x-engine-access-token", TOKEN)
+            .headers(kms_headers())
             .json(&body)
             .send()
             .await
@@ -605,10 +622,7 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
     ]);
     let response = http
         .post(format!("{base_url}/v1/write/transaction"))
-        .header("x-thirdweb-client-id", "test")
-        .header("x-thirdweb-service-key", "test")
-        .header("x-wallet-access-token", "test")
-        .header("x-engine-access-token", TOKEN)
+        .headers(kms_headers())
         .json(&invalid_webhook)
         .send()
         .await
@@ -627,64 +641,22 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
     );
     assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 1);
 
-    // A compact body must not fan out into unbounded signing, ABI or RPC work.
-    // The fixture's provider endpoints are unavailable: reject the whole batch
-    // before dependencies or durable admission, rather than per-item failures.
+    // A compact body must not fan out into unbounded signing or RPC work.
+    // Reject oversized batches (> 100 items) before durable admission.
     let address = "0x1111111111111111111111111111111111111111";
-    let signing = json!({"type":"EOA","from":address});
     let execution =
         json!({"type":"EOA","chainId":31337,"from":address,"idempotencyKey":"oversized-batch"});
-    let call = json!({"contractAddress":address,"method":"balanceOf(address)","params":[address]});
-    let typed = json!({"types":{"EIP712Domain":[],"Message":[{"name":"value","type":"uint256"}]},"domain":{},"primaryType":"Message","message":{"value":1}});
-    for (path, mut body, item) in [
-        (
-            "sign/message",
-            json!({"signingOptions":signing}),
-            json!({"message":"test"}),
-        ),
-        ("sign/typed-data", json!({"signingOptions":signing}), typed),
-        (
-            "encode/contract",
-            json!({"encodeOptions":{"chainId":"31337"}}),
-            call.clone(),
-        ),
-        (
-            "read/contract",
-            json!({"readOptions":{"chainId":"31337"}}),
-            call.clone(),
-        ),
-        (
-            "write/contract",
-            json!({"executionOptions":execution}),
-            call,
-        ),
-        (
-            "write/transaction",
-            json!({"executionOptions":execution}),
-            json!({"to":address}),
-        ),
-    ] {
-        body["params"] = json!(vec![item; 101]);
-        let response = http
-            .post(format!("{base_url}/v1/{path}"))
-            .header("x-thirdweb-client-id", "test")
-            .header("x-thirdweb-service-key", "test")
-            .header("x-wallet-access-token", "test")
-            .header("x-engine-access-token", TOKEN)
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            response.status(),
-            reqwest::StatusCode::BAD_REQUEST,
-            "{path}"
-        );
-        assert!(
-            response.text().await.unwrap().contains("at most 100 items"),
-            "{path}"
-        );
-    }
+    let mut oversized_body = json!({"executionOptions": execution});
+    oversized_body["params"] = json!(vec![json!({"to": address}); 101]);
+    let response = http
+        .post(format!("{base_url}/v1/write/transaction"))
+        .headers(kms_headers())
+        .json(&oversized_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("at most 100 items"));
     assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 1);
     assert!(
         registry
@@ -694,56 +666,27 @@ async fn public_routes_reject_unauthorized_mutations_and_invalid_execution() {
             .is_none()
     );
 
-    // The boundary remains usable. A supplied function signature keeps this
-    // successful 100-item encoding batch independent of external ABI services.
-    let response = http
-        .post(format!("{base_url}/v1/encode/contract"))
-        .json(
-            &json!({"encodeOptions":{"chainId":"31337"},"params":vec![json!({
-            "contractAddress":address,"method":"balanceOf(address)","params":[address]
-        });100]}),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let response: serde_json::Value = response.json().await.unwrap();
-    let results = response["result"].as_array().unwrap();
-    assert_eq!(results.len(), 100);
-    assert!(
-        results
-            .iter()
-            .all(|item| item["result"]["target"] == address)
-    );
-
-    let eip_queue = state.queue_manager.eip7702_send_queue.clone();
+    // Bundled EIP7702 execution mode has been removed and must fail validation.
     let eip_body = json!({
         "executionOptions": {"type":"EIP7702", "chainId":31337,
             "from":"0x1111111111111111111111111111111111111111", "idempotencyKey":"stable-calls"},
         "params": [{"to":"0x1111111111111111111111111111111111111111"}]
     });
-    for _ in 0..2 {
-        let response = http
-            .post(format!("{base_url}/v1/write/transaction"))
-            .header("x-thirdweb-client-id", "test")
-            .header("x-thirdweb-service-key", "test")
-            .header("x-wallet-access-token", "test")
-            .header("x-engine-access-token", TOKEN)
-            .json(&eip_body)
-            .send()
+    let response = http
+        .post(format!("{base_url}/v1/write/transaction"))
+        .headers(kms_headers())
+        .json(&eip_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        registry
+            .get_transaction_queue("stable-calls")
             .await
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-        assert!(
-            response
-                .text()
-                .await
-                .unwrap()
-                .contains("on-chain attribution")
-        );
-    }
-    assert_eq!(eip_queue.count(JobStatus::Pending).await.unwrap(), 0);
-    assert!(eip_queue.get_job("stable-calls").await.unwrap().is_none());
+            .unwrap()
+            .is_none()
+    );
     assert!(
         state
             .queue_manager
@@ -813,12 +756,11 @@ fn configured_signer_routes_authenticate_and_queue_only_public_identity() {
     }
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        use engine_solana_core::transaction::{decode_transaction_wire, encode_transaction_wire};
+        use engine_solana_core::transaction::encode_transaction_wire;
         use solana_hash::Hash;
-use solana_message::Message;
-use solana_message::VersionedMessage;
-use solana_signature::Signature;
-use solana_transaction::versioned::VersionedTransaction;
+        use solana_message::{Message, VersionedMessage};
+        use solana_signature::Signature;
+        use solana_transaction::versioned::VersionedTransaction;
         let (_redis, client) = start_redis().await;
         let config = thirdweb_engine::EvmRpcConfig { endpoints: [("31337".into(), engine_core::chain::RpcEndpointConfig { url: "http://127.0.0.1:1".into(), ..Default::default() })].into(), ..Default::default() };
         let state = state_with_rpc(client.clone(), config).await;
@@ -831,22 +773,19 @@ use solana_transaction::versioned::VersionedTransaction;
         let payer = solana_credentials.solana_keypair().unwrap().pubkey();
         let unsigned = VersionedTransaction { signatures: vec![Signature::default()], message: VersionedMessage::Legacy(Message::new_with_blockhash(&[], Some(&payer), &Hash::new_unique())) };
         let body = json!({"transaction": STANDARD.encode(encode_transaction_wire(&unsigned).unwrap()), "executionOptions": {"signerAddress": payer.to_string(), "chainId":"solana:local"}});
-        for route in ["/v1/solana/sign/transaction", "/v1/solana/transaction"] {
-            for token in [None, Some("wrong-token")] {
-                let mut request = http.post(format!("{url}{route}")).json(&body);
-                if let Some(token) = token { request = request.header("x-engine-signing-token", token); }
-                assert!(request.send().await.unwrap().status().is_client_error());
-            }
+        for token in [None, Some("wrong-token")] {
+            let mut request = http.post(format!("{url}/v1/solana/transaction")).json(&body);
+            if let Some(token) = token { request = request.header("x-engine-signing-token", token); }
+            assert!(request.send().await.unwrap().status().is_client_error());
         }
-        let response = http.post(format!("{url}/v1/solana/sign/transaction"))
-            .header("x-engine-signing-token", "isolated-test-operator-token-with-32-bytes").json(&body).send().await.unwrap();
-        let status = response.status();
-        let response: serde_json::Value = response.json().await.unwrap();
-        assert_eq!(status, reqwest::StatusCode::OK, "serialized signing must work with the RPC unavailable: {response}");
-        let signed = decode_transaction_wire(&STANDARD.decode(response["result"]["signedTransaction"].as_str().unwrap()).unwrap()).unwrap();
-        assert_eq!(signed.message.serialize(), unsigned.message.serialize());
-        assert!(signed.signatures[0].verify(payer.as_ref(), &signed.message.serialize()));
-        assert_eq!(signed.signatures[0].to_string(), response["result"]["signature"]);
+        // Retired stateless signing route must return 404.
+        let retired = http.post(format!("{url}/v1/solana/sign/transaction"))
+            .header("x-engine-signing-token", "isolated-test-operator-token-with-32-bytes")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retired.status(), reqwest::StatusCode::NOT_FOUND);
         let mut queued = body.clone(); queued["idempotencyKey"] = json!("solana-authenticated");
         let mut invalid_webhook = queued.clone();
         invalid_webhook["idempotencyKey"] = json!("solana-invalid-webhook");
@@ -894,10 +833,8 @@ use solana_transaction::versioned::VersionedTransaction;
             let mut invalid = body.clone();
             invalid["idempotencyKey"] = json!("invalid-solana");
             invalid["executionOptions"][field] = if field == "signerAddress" { json!(Keypair::new().pubkey().to_string()) } else { json!(1000) };
-            for route in ["/v1/solana/sign/transaction", "/v1/solana/transaction"] {
-                let response = http.post(format!("{url}{route}")).header("x-engine-signing-token", "isolated-test-operator-token-with-32-bytes").json(&invalid).send().await.unwrap();
-                assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-            }
+            let response = http.post(format!("{url}/v1/solana/transaction")).header("x-engine-signing-token", "isolated-test-operator-token-with-32-bytes").json(&invalid).send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         }
         assert!(state.queue_manager.solana_executor_queue.get_job("invalid-solana").await.unwrap().is_none());
         let mut retry_request = queued.clone();
@@ -917,7 +854,7 @@ use solana_transaction::versioned::VersionedTransaction;
             if let Some(token) = token { request = request.header("x-engine-signing-token", token); }
             assert!(request.send().await.unwrap().status().is_client_error());
         }
-        // Caller-supplied Thirdweb headers cannot select the operator's paid RPC.
+        // Retired Thirdweb RPC / IAW headers must be rejected before admission.
         let response = http.post(format!("{url}/v1/write/transaction"))
             .header("x-thirdweb-client-id", "fake").header("x-thirdweb-service-key", "fake").header("x-wallet-access-token", "fake").header("x-engine-access-token", "isolated-test-access-token-with-32-bytes")
             .json(&evm_body).send().await.unwrap();
@@ -931,28 +868,6 @@ use solana_transaction::versioned::VersionedTransaction;
         assert!(stored_json.contains("Configured"));
         assert!(!stored_json.contains("isolated-test-operator-token-with-32-bytes"));
         assert!(!stored_json.contains(&std::env::var("ENGINE_PRIVATE_KEY").unwrap()));
-        for token in [None, Some("wrong-token")] {
-            let mut request = http.post(format!("{url}/v1/read/contract"))
-                .json(&json!({"readOptions":{"chainId":31337}, "params":[]}));
-            if let Some(token) = token { request = request.header("x-engine-signing-token", token); }
-            let response = request.send().await.unwrap();
-            assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-            assert!(response.text().await.unwrap().contains("Configured RPC access requires"));
-        }
-        // Smart-account signing can query a factory before remote wallet auth.
-        // Reject fake IAW credentials before they can spend the configured RPC quota.
-        for (route, params) in [
-            ("/v1/sign/message", json!([{"message":"test", "format":"text"}])),
-            ("/v1/sign/typed-data", json!([{"types":{"EIP712Domain":[],"Test":[{"name":"value","type":"uint256"}]},"primaryType":"Test","domain":{},"message":{"value":"1"}}])),
-        ] {
-            let response = http.post(format!("{url}{route}"))
-                .header("x-thirdweb-client-id", "fake").header("x-thirdweb-service-key", "fake").header("x-wallet-access-token", "fake").header("x-engine-access-token", "isolated-test-access-token-with-32-bytes")
-                .json(&json!({"signingOptions":{"type":"ERC4337","chainId":31337,"signerAddress":evm_address}, "params":params}))
-                .send().await.unwrap();
-            assert_eq!(response.status(), reqwest::StatusCode::OK);
-            let response = response.text().await.unwrap();
-            assert!(response.contains("Configured RPC access requires"), "{route}: {response}");
-        }
         let mut wrong_chain = evm_body.clone(); wrong_chain["executionOptions"]["chainId"] = json!(1);
         let response = http.post(format!("{url}/v1/write/transaction"))
             .header("x-engine-signing-token", "isolated-test-operator-token-with-32-bytes").json(&wrong_chain).send().await.unwrap();
@@ -1023,8 +938,6 @@ async fn legacy_signers_require_operator_access_before_admission_and_preserve_ba
     let body = json!({"executionOptions":{"type":"ERC4337","chainId":31337,"signerAddress":"0x1111111111111111111111111111111111111111","idempotencyKey":"denied"},"params":[{"to":"0x1111111111111111111111111111111111111111"}]});
     let headers = |backend: &str| {
         let mut h = reqwest::header::HeaderMap::new();
-        h.insert("x-thirdweb-client-id", "test".parse().unwrap());
-        h.insert("x-thirdweb-service-key", "test".parse().unwrap());
         if backend == "iaw" || backend == "mixed" {
             h.insert(
                 "x-wallet-access-token",
@@ -1089,6 +1002,29 @@ async fn legacy_signers_require_operator_access_before_admission_and_preserve_ba
             .status()
             .is_client_error()
     );
+    // Retired IAW and Thirdweb RPC headers must be rejected even with a valid operator token.
+    let retired_iaw = http
+        .post(format!("{base}/v1/write/transaction"))
+        .headers(headers("iaw"))
+        .header("x-engine-access-token", TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retired_iaw.status(), reqwest::StatusCode::BAD_REQUEST);
+    let retired_thirdweb_rpc = http
+        .post(format!("{base}/v1/write/transaction"))
+        .headers(headers("kms"))
+        .header("x-thirdweb-client-id", "test")
+        .header("x-engine-access-token", TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        retired_thirdweb_rpc.status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
     assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 0);
     assert_eq!(RecoveryJournal::status(&path).unwrap().admissions, 0);
     assert!(
@@ -1098,12 +1034,12 @@ async fn legacy_signers_require_operator_access_before_admission_and_preserve_ba
             .unwrap()
             .is_none()
     );
-    for backend in ["iaw", "kms"] {
+    for id in ["kms-attempt", "kms"] {
         let mut body = body.clone();
-        body["executionOptions"]["idempotencyKey"] = json!(backend);
+        body["executionOptions"]["idempotencyKey"] = json!(id);
         let response = http
             .post(format!("{base}/v1/write/transaction"))
-            .headers(headers(backend))
+            .headers(headers("kms"))
             .header(
                 "x-engine-access-token",
                 if mode == "short" { "short" } else { TOKEN },
@@ -1117,18 +1053,15 @@ async fn legacy_signers_require_operator_access_before_admission_and_preserve_ba
             continue;
         }
         assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
-        let job = queue.get_job(backend).await.unwrap().unwrap();
+        let job = queue.get_job(id).await.unwrap().unwrap();
         assert!(
-            matches!(
-                (&job.data.signing_credential, backend),
-                (SigningCredential::Iaw { .. }, "iaw") | (SigningCredential::AwsKms(_), "kms")
-            ),
+            matches!(job.data.signing_credential, SigningCredential::AwsKms(_)),
             "operator access must not select the local signer"
         );
     }
     if mode == "configured" {
         assert_eq!(RecoveryJournal::status(&path).unwrap().admissions, 2);
-        let job = queue.get_job("iaw").await.unwrap().unwrap();
+        let job = queue.get_job("kms-attempt").await.unwrap().unwrap();
         let replay = format!(
             "erc4337:31337:{:#x}:{:#x}:{}",
             job.data
@@ -1139,22 +1072,27 @@ async fn legacy_signers_require_operator_access_before_admission_and_preserve_ba
             job.data.pregenerated_nonce.unwrap()
         );
         journal
-            .before_broadcast("erc4337", "iaw", &replay, json!({"uncertainDispatch":true}))
+            .before_broadcast(
+                "erc4337",
+                "kms-attempt",
+                &replay,
+                json!({"uncertainDispatch":true}),
+            )
             .await
             .unwrap();
         let response = http
-            .post(format!("{base}/v1/transactions/iaw/cancel"))
+            .post(format!("{base}/v1/transactions/kms-attempt/cancel"))
             .header("x-diagnostic-access-password", "test-admin-password")
             .send()
             .await
             .unwrap();
         assert!(response.status().is_success());
         assert!(response.text().await.unwrap().contains("CANNOT_CANCEL"));
-        assert!(queue.get_job("iaw").await.unwrap().is_some());
+        assert!(queue.get_job("kms-attempt").await.unwrap().is_some());
         assert_eq!(queue.count(JobStatus::Pending).await.unwrap(), 2);
         assert_eq!(
             registry
-                .get_transaction_queue("iaw")
+                .get_transaction_queue("kms-attempt")
                 .await
                 .unwrap()
                 .as_deref(),
@@ -1234,12 +1172,7 @@ async fn legacy_signers_require_operator_access_before_admission_and_preserve_ba
 #[ignore = "requires redis-server"]
 async fn eoa_single_transaction_rejects_invalid_chain_config_before_admission() {
     let (_redis, client) = start_redis().await;
-    let state = state_with_rpc_and_fallback_url(
-        client.clone(),
-        thirdweb_engine::EvmRpcConfig::default(),
-        "misconfigured host",
-    )
-    .await;
+    let state = state_with_rpc(client.clone(), thirdweb_engine::EvmRpcConfig::default()).await;
 
     let request: engine_core::execution_options::SendTransactionRequest =
         serde_json::from_value(json!({
@@ -1261,22 +1194,22 @@ async fn eoa_single_transaction_rejects_invalid_chain_config_before_admission() 
         .execution_router
         .execute(
             request,
-            RpcCredentials::Thirdweb(thirdweb_core::auth::ThirdwebAuth::SecretKey("test".into())),
+            RpcCredentials::Configured,
             SigningCredential::Environment {
                 address: alloy::primitives::Address::repeat_byte(0x11),
             },
         )
         .await
-        .expect_err("single-tx EOA must reject invalid fallback RPC before admission");
+        .expect_err("single-tx EOA must reject unconfigured chain before admission");
 
     match err {
-        engine_core::error::EngineError::InternalError { message } => {
+        engine_core::error::EngineError::ValidationError { message } => {
             assert!(
-                message.contains("Failed to get chain: Bad RPC configuration"),
+                message.contains("137"),
                 "unexpected error message: {message}"
             );
         }
-        other => panic!("expected InternalError, got {other:?}"),
+        other => panic!("expected ValidationError, got {other:?}"),
     }
 
     assert!(
@@ -1309,28 +1242,16 @@ async fn eoa_single_transaction_rejects_invalid_chain_config_before_admission() 
 
 #[tokio::test]
 #[ignore = "starts its own disposable loopback redis-server"]
-async fn disabled_bundle_queues_remain_inspectable_and_do_not_consume_jobs() {
+async fn active_queue_manager_starts_five_workers_and_reports_stats() {
     let (_redis, client) = start_redis().await;
     let manager = state(client.clone()).await.queue_manager;
-    let mut conn = client.get_multiplexed_async_connection().await.unwrap();
-    for key in [
-        manager.eip7702_send_queue.pending_list_name(),
-        manager.eip7702_confirm_queue.pending_list_name(),
-    ] {
-        let _: usize = conn
-            .rpush(key, "legacy-manual-reconciliation")
-            .await
-            .unwrap();
-    }
     let workers = manager.start_workers(&queue_config());
     assert_eq!(workers.worker_count(), 5);
     let stats = manager.get_stats().await.unwrap();
-    assert_eq!(stats.eip7702_send.pending, 1);
-    assert_eq!(stats.eip7702_confirm.pending, 1);
     assert_eq!(stats.solana_executor.pending, 0);
     assert_eq!(stats.eoa_executor.pending, 0);
+    assert_eq!(stats.external_bundler_send.pending, 0);
+    assert_eq!(stats.userop_confirm.pending, 0);
+    assert_eq!(stats.webhook.pending, 0);
     workers.shutdown().await.unwrap();
-    let stats = manager.get_stats().await.unwrap();
-    assert_eq!(stats.eip7702_send.pending, 1);
-    assert_eq!(stats.eip7702_confirm.pending, 1);
 }

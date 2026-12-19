@@ -200,13 +200,34 @@ impl RecoveryJournal {
         Ok(page)
     }
 
-    /// Before workers or offline rebuild, require every live pool member
-    /// and its original configured network. A missing endpoint must never
-    /// send an existing operator request through the legacy fallback.
+    /// Before workers start, require every live pool member and configured
+    /// network endpoint for recoverable work (EOA, Solana, and ERC-4337).
     pub async fn check_execution_config(
         &self,
         pools: &crate::pools::SignerPools,
         policies: HashMap<u64, FinalityPolicy>,
+    ) -> Result<()> {
+        self.check_execution_config_mode(pools, policies, false)
+            .await
+    }
+
+    /// Before offline queue rebuild (`--rebuild-queues`), apply the same checks
+    /// except attempted ERC-4337 records, which offline rebuild leaves for
+    /// separate reconciliation rather than re-queuing.
+    pub async fn check_execution_config_for_rebuild(
+        &self,
+        pools: &crate::pools::SignerPools,
+        policies: HashMap<u64, FinalityPolicy>,
+    ) -> Result<()> {
+        self.check_execution_config_mode(pools, policies, true)
+            .await
+    }
+
+    async fn check_execution_config_mode(
+        &self,
+        pools: &crate::pools::SignerPools,
+        policies: HashMap<u64, FinalityPolicy>,
+        offline_rebuild: bool,
     ) -> Result<()> {
         let available = pools.addresses();
         self.db(move |conn| {
@@ -220,13 +241,21 @@ impl RecoveryJournal {
                              THEN payload -> '$.signingCredential' END,
                         payload -> '$.chainId'
                  FROM admissions
-                 WHERE state='admitted' AND kind IN ('eoa','solana') AND (
+                 WHERE state='admitted' AND kind IN ('eoa','erc4337','solana') AND (
                     json_type(payload,'$.signingCredential.EvmPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaPool') IS NOT NULL OR
                     json_type(payload,'$.signingCredential.SolanaEnvironment') IS NOT NULL OR
-                    (kind='eoa' AND json_extract(payload,'$.rpcCredentials')='Configured'))",
+                    (json_type(payload,'$.signingCredential.Iaw') IS NULL AND (
+                        json_extract(payload,'$.rpcCredentials')='Configured' OR
+                        json_type(payload,'$.rpcCredentials.Thirdweb') IS NOT NULL
+                    ) AND (
+                        kind='eoa' OR
+                        (kind='erc4337' AND (?1 = 0 OR NOT EXISTS (
+                            SELECT 1 FROM attempts WHERE attempts.id = admissions.id
+                        )))
+                    )))",
             )?;
-            let mut rows = statement.query([])?;
+            let mut rows = statement.query([i64::from(offline_rebuild)])?;
             let mut fixed_key = None;
             while let Some(row) = rows.next()? {
                 let kind: String = row.get(0)?;
@@ -252,7 +281,7 @@ impl RecoveryJournal {
                         }
                         continue;
                     }
-                    None if kind == "eoa" => None,
+                    None if matches!(kind.as_str(), "eoa" | "erc4337") => None,
                     _ => return Err(RecoveryError::RecoveryRequired(
                         "an active transaction requires a missing pool signer. Restore its original key and pool name",
                     )),
@@ -635,6 +664,239 @@ mod tests {
             )
             .await
             .unwrap();
+        // Retired IAW-signed EOA admissions on unconfigured chains cannot resume signing
+        // and must not block startup for unrelated healthy chains.
+        let retired_iaw = json!({
+            "chainId": 137,
+            "signingCredential": {"Iaw": {"authToken": "retired-token"}},
+            "rpcCredentials": {"Thirdweb": {"SecretKey": "retired-key"}}
+        });
+        let retired_iaw_fp = admission_fingerprint("eoa", &retired_iaw).unwrap();
+        let retired_iaw_encoded = canonical(&retired_iaw).unwrap();
+        journal
+            .db(move |conn| {
+                conn.execute(
+                    "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES('retired-iaw','eoa',?,?,'admitted')",
+                    params![retired_iaw_fp, retired_iaw_encoded],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        journal
+            .check_execution_config(
+                &SignerPools::read(&next).unwrap(),
+                HashMap::from([(1, FinalityPolicy::Finalized)]),
+            )
+            .await
+            .unwrap();
+        // Recoverable AWS KMS EOA admissions with legacy Thirdweb RPC still require
+        // an explicit configured endpoint for their chain before workers start.
+        let legacy_kms = json!({
+            "chainId": 137,
+            "signingCredential": {
+                "AwsKms": {
+                    "awsAccessKeyId": "AKIAEXAMPLE",
+                    "awsSecretAccessKey": "secret",
+                    "keyId": "key-1",
+                    "region": "us-east-1"
+                }
+            },
+            "rpcCredentials": {"Thirdweb": {"SecretKey": "retired-key"}}
+        });
+        let legacy_kms_fp = admission_fingerprint("eoa", &legacy_kms).unwrap();
+        let legacy_kms_encoded = canonical(&legacy_kms).unwrap();
+        journal
+            .db(move |conn| {
+                conn.execute(
+                    "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES('legacy-kms','eoa',?,?,'admitted')",
+                    params![legacy_kms_fp, legacy_kms_encoded],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            journal
+                .check_execution_config(
+                    &SignerPools::read(&next).unwrap(),
+                    HashMap::from([(1, FinalityPolicy::Finalized)]),
+                )
+                .await
+                .is_err()
+        );
+        journal
+            .check_execution_config(
+                &SignerPools::read(&next).unwrap(),
+                HashMap::from([
+                    (1, FinalityPolicy::Finalized),
+                    (137, FinalityPolicy::Finalized),
+                ]),
+            )
+            .await
+            .unwrap();
+        // Retired IAW-signed ERC-4337 admissions on an unconfigured chain also must not
+        // block startup for unrelated healthy chains.
+        let retired_iaw_4337 = json!({
+            "chainId": 8453,
+            "signingCredential": {"Iaw": {"authToken": "retired-4337-token"}},
+            "rpcCredentials": {"Thirdweb": {"SecretKey": "retired-key"}},
+            "pregeneratedNonce": "0x1"
+        });
+        let retired_iaw_4337_fp = admission_fingerprint("erc4337", &retired_iaw_4337).unwrap();
+        let retired_iaw_4337_encoded = canonical(&retired_iaw_4337).unwrap();
+        journal
+            .db(move |conn| {
+                conn.execute(
+                    "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES('retired-iaw-4337','erc4337',?,?,'admitted')",
+                    params![retired_iaw_4337_fp, retired_iaw_4337_encoded],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        journal
+            .check_execution_config(
+                &SignerPools::read(&next).unwrap(),
+                HashMap::from([
+                    (1, FinalityPolicy::Finalized),
+                    (137, FinalityPolicy::Finalized),
+                ]),
+            )
+            .await
+            .unwrap();
+        // Active AWS KMS ERC-4337 user operations (both Configured and legacy Thirdweb RPC)
+        // must surface missing endpoints at startup/repair, pass when restored, and stop
+        // requiring the endpoint once terminal.
+        for (id, rpc_creds) in [
+            ("kms-4337-configured", json!("Configured")),
+            (
+                "kms-4337-legacy",
+                json!({"Thirdweb": {"SecretKey": "retired-key"}}),
+            ),
+        ] {
+            let payload = json!({
+                "chainId": 8453,
+                "signingCredential": {
+                    "AwsKms": {
+                        "awsAccessKeyId": "AKIAEXAMPLE",
+                        "awsSecretAccessKey": "secret",
+                        "keyId": "key-1",
+                        "region": "us-east-1"
+                    }
+                },
+                "rpcCredentials": rpc_creds,
+                "pregeneratedNonce": "0x1"
+            });
+            let fp = admission_fingerprint("erc4337", &payload).unwrap();
+            let encoded = canonical(&payload).unwrap();
+            let id_owned = id.to_string();
+            journal
+                .db(move |conn| {
+                    conn.execute(
+                        "INSERT INTO admissions(id,kind,fingerprint,payload,state) VALUES(?,'erc4337',?,?,'admitted')",
+                        params![id_owned, fp, encoded],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(
+                journal
+                    .check_execution_config(
+                        &SignerPools::read(&next).unwrap(),
+                        HashMap::from([
+                            (1, FinalityPolicy::Finalized),
+                            (137, FinalityPolicy::Finalized),
+                        ]),
+                    )
+                    .await
+                    .is_err(),
+                "unattempted KMS ERC-4337 {id} must require chain 8453 at startup"
+            );
+            assert!(
+                journal
+                    .check_execution_config_for_rebuild(
+                        &SignerPools::read(&next).unwrap(),
+                        HashMap::from([
+                            (1, FinalityPolicy::Finalized),
+                            (137, FinalityPolicy::Finalized),
+                        ]),
+                    )
+                    .await
+                    .is_err(),
+                "unattempted KMS ERC-4337 {id} must require chain 8453 during offline rebuild"
+            );
+            journal
+                .check_execution_config(
+                    &SignerPools::read(&next).unwrap(),
+                    HashMap::from([
+                        (1, FinalityPolicy::Finalized),
+                        (137, FinalityPolicy::Finalized),
+                        (8453, FinalityPolicy::Finalized),
+                    ]),
+                )
+                .await
+                .unwrap();
+            // Once an ERC-4337 operation has a recorded broadcast attempt, worker
+            // startup still requires its endpoint while offline rebuild leaves it
+            // for separate reconciliation instead of blocking unrelated queues.
+            let id_attempt = id.to_string();
+            journal
+                .db(move |conn| {
+                    conn.execute(
+                        "INSERT INTO attempts(id,replay_key,digest,payload) VALUES(?,'erc4337:8453:0x0000000071727de22e5e9d8baf0edac6f37da032:0x1111111111111111111111111111111111111111:1','d1','{}')",
+                        params![id_attempt],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(
+                journal
+                    .check_execution_config(
+                        &SignerPools::read(&next).unwrap(),
+                        HashMap::from([
+                            (1, FinalityPolicy::Finalized),
+                            (137, FinalityPolicy::Finalized),
+                        ]),
+                    )
+                    .await
+                    .is_err(),
+                "attempted KMS ERC-4337 {id} must still require chain 8453 at worker startup"
+            );
+            journal
+                .check_execution_config_for_rebuild(
+                    &SignerPools::read(&next).unwrap(),
+                    HashMap::from([
+                        (1, FinalityPolicy::Finalized),
+                        (137, FinalityPolicy::Finalized),
+                    ]),
+                )
+                .await
+                .unwrap();
+            let id_done = id.to_string();
+            journal
+                .db(move |conn| {
+                    conn.execute(
+                        "UPDATE admissions SET state='terminal' WHERE id=?",
+                        params![id_done],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            journal
+                .check_execution_config(
+                    &SignerPools::read(&next).unwrap(),
+                    HashMap::from([
+                        (1, FinalityPolicy::Finalized),
+                        (137, FinalityPolicy::Finalized),
+                    ]),
+                )
+                .await
+                .unwrap();
+        }
         drop(journal);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(next).unwrap();

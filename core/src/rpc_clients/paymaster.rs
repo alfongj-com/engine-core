@@ -1,4 +1,3 @@
-use alloy::eips::eip1559::Eip1559Estimation;
 use alloy::primitives::{Address, Bytes, U256};
 use alloy::rpc::client::RpcClient;
 use alloy::rpc::types::{PackedUserOperation, UserOperation};
@@ -40,13 +39,6 @@ impl PaymasterClient {
         let client = RpcClient::builder().transport(transport, false);
         client.next_id();
         Self { inner: client }
-    }
-
-    /// Get the user operation gas fees
-    pub async fn get_user_op_gas_fees(&self) -> TransportResult<Eip1559Estimation> {
-        self.inner
-            .request("thirdweb_getUserOperationGasPrice", ())
-            .await
     }
 
     /// Get paymaster and data for a user operation

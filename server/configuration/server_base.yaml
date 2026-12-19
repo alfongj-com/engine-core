@@ -2,16 +2,6 @@ server:
   host: 0.0.0.0
   port: 3069
 
-thirdweb:
-  urls:
-    rpc: rpc.thirdweb-dev.com
-    bundler: bundler.thirdweb-dev.com
-    paymaster: bundler.thirdweb-dev.com
-    abi_service: https://contract.thirdweb.com/abi/
-    iaw_service: https://embedded-wallet.thirdweb-dev.com
-  secret: read_from_env
-  client_id: read_from_env
-
 redis:
   url: redis://localhost:6379
 

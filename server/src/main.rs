@@ -1,13 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
 use engine_core::{credentials::KmsClientCache, signer::EoaSigner, userop::UserOpSigner};
-use engine_executors::{
-    eoa::authorization_cache::EoaAuthorizationCache,
-    metrics::{ExecutorMetrics, initialize_metrics},
-};
-use thirdweb_core::{abi::ThirdwebAbiServiceBuilder, auth::ThirdwebAuth, iaw::IAWClient};
+use engine_executors::metrics::{ExecutorMetrics, initialize_metrics};
 use thirdweb_engine::{
-    chains::ThirdwebChainService,
+    chains::ConfiguredChainService,
     config,
     execution_router::ExecutionRouter,
     http::server::{EngineServer, EngineServerState},
@@ -144,14 +140,17 @@ async fn main() -> anyhow::Result<()> {
         }
         None => engine_core::pools::SignerPools::default(),
     };
-    let chains = Arc::new(ThirdwebChainService::new(
-        &config.thirdweb,
-        &config.evm_rpc,
-    )?);
+    let chains = Arc::new(ConfiguredChainService::new(&config.evm_rpc)?);
 
-    recovery
-        .check_execution_config(&pools, chains.configured_policies())
-        .await?;
+    if rebuild_queues {
+        recovery
+            .check_execution_config_for_rebuild(&pools, chains.configured_policies())
+            .await?;
+    } else {
+        recovery
+            .check_execution_config(&pools, chains.configured_policies())
+            .await?;
+    }
     engine_core::pools::install(pools)?;
     engine_core::recovery::install(recovery.clone())?;
     if std::env::var_os("ENGINE_PRIVATE_KEY").is_some() {
@@ -162,9 +161,6 @@ async fn main() -> anyhow::Result<()> {
         engine_core::credentials::SigningCredential::environment()?;
     }
 
-    let iaw_client = IAWClient::new(&config.thirdweb.urls.iaw_service)?;
-    tracing::info!("IAW client initialized");
-
     let kms_client_cache: KmsClientCache = moka::future::Cache::builder()
         .max_capacity(100) // Limit number of KMS clients cached
         .time_to_live(Duration::from_secs(60 * 60)) // 1 hour TTL
@@ -173,19 +169,9 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("KMS client cache initialized");
 
-    let signer = Arc::new(UserOpSigner {
-        iaw_client: iaw_client.clone(),
-    });
-    let eoa_signer = Arc::new(EoaSigner::new(iaw_client));
+    let signer = Arc::new(UserOpSigner::new());
+    let eoa_signer = Arc::new(EoaSigner::new());
     let redis_client = twmq::redis::Client::open(config.redis.url.as_str())?;
-
-    let authorization_cache = EoaAuthorizationCache::new(
-        moka::future::Cache::builder()
-            .max_capacity(1024 * 1024 * 1024)
-            .time_to_live(Duration::from_secs(60 * 5))
-            .time_to_idle(Duration::from_secs(60))
-            .build(),
-    );
 
     let mut queue_manager = QueueManager::new(
         redis_client.clone(),
@@ -194,7 +180,6 @@ async fn main() -> anyhow::Result<()> {
         chains.clone(),
         signer.clone(),
         eoa_signer.clone(),
-        authorization_cache.clone(),
         kms_client_cache.clone(),
     )
     .await?;
@@ -219,12 +204,6 @@ async fn main() -> anyhow::Result<()> {
 
     let shutdown_signal = shutdown::ShutdownSignal::listen()?;
 
-    let abi_service = ThirdwebAbiServiceBuilder::new(
-        &config.thirdweb.urls.abi_service,
-        ThirdwebAuth::SecretKey(config.thirdweb.secret.clone()),
-    )?
-    .build()?;
-
     let address = format!("{}:{}", config.server.host, config.server.port);
     let listener = tokio::net::TcpListener::bind(&address).await?;
     queue_manager.bind_execution_leases(recovery.worker_session().await?)?;
@@ -232,7 +211,6 @@ async fn main() -> anyhow::Result<()> {
     let execution_router = ExecutionRouter {
         namespace: config.queue.execution_namespace.clone(),
         redis: redis_client.get_connection_manager().await?,
-        authorization_cache,
         webhook_queue: queue_manager.webhook_queue.clone(),
         external_bundler_send_queue: queue_manager.external_bundler_send_queue.clone(),
         eoa_executor_queue: queue_manager.eoa_executor_queue.clone(),
@@ -255,7 +233,6 @@ async fn main() -> anyhow::Result<()> {
             .handler
             .rpc_cache
             .clone(),
-        abi_service: Arc::new(abi_service),
         chains,
         execution_router: Arc::new(execution_router),
         queue_manager: queue_manager.clone(),

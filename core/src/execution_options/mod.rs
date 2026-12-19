@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use crate::transaction::InnerTransaction;
 pub mod aa;
 pub mod auto;
-pub mod eip7702;
 pub mod eoa;
 pub mod solana;
 
@@ -42,9 +41,6 @@ pub enum SpecificExecutionOptions {
     #[serde(rename = "EOA")]
     #[schema(title = "EOA Execution Options")]
     EOA(eoa::EoaExecutionOptions),
-
-    #[schema(title = "EIP-7702 Execution Options")]
-    EIP7702(eip7702::Eip7702ExecutionOptions),
 }
 
 fn deserialize_with_default_auto<'de, D>(
@@ -164,8 +160,6 @@ pub enum ExecutorType {
     Erc4337,
     #[serde(rename = "EOA")]
     Eoa,
-    #[serde(rename = "EIP7702")]
-    Eip7702,
 }
 
 impl ExecutionOptions {
@@ -174,7 +168,6 @@ impl ExecutionOptions {
             SpecificExecutionOptions::ERC4337(_) => ExecutorType::Erc4337,
             SpecificExecutionOptions::Auto(_) => ExecutorType::Erc4337,
             SpecificExecutionOptions::EOA(_) => ExecutorType::Eoa,
-            SpecificExecutionOptions::EIP7702(_) => ExecutorType::Eip7702,
         }
     }
 

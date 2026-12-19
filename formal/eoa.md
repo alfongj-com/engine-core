@@ -351,3 +351,26 @@ tests distinguish the delegate address from the authority, cover chain-zero
 signatures and protect installed keys even while draining. The model assumes
 correct recovery, exclusive control of both managed accounts and no external
 delegation change. It does not enumerate unrelated remote custodians.
+
+## Type-4 send barrier
+
+[Type4Barrier](tla/Type4Barrier.tla) starts with a borrowed type-4 wire, one
+lower gap and a queued transfer. While the reservation is live, only a NOOP
+can fill that gap. A worker restart or a lost request field must leave the
+barrier intact. Once the submission is cleaned up, a fresh `latest` count
+must exceed the reserved nonce. A previous high count can survive a reorg.
+An explicit return to the allocator by rollback or recycling needs no RPC.
+
+Five fault cases drop the reservation on metadata loss or restart, trust
+the cached count, accept equality, or put the queued transfer into the gap.
+Two witnesses reach release after recovery and after recycling. These show
+possible progress under the modeled inputs. A stalled endpoint can still
+block the wallet.
+
+[Kani](rust/src/lib.rs) checks the [production release rule](../executors/src/eoa/nonce.rs)
+over all `u64` nonces, cursors, optional observations and occupancy flags.
+The [Redis test](../executors/src/eoa/worker/send_tests.rs) also removes the
+request field, regresses the RPC count, then advances it beyond the cursor
+and checks the signed follow-up. The model assumes one fenced writer, a
+consistent reservation index and truthful release evidence. It abstracts
+the store operations and does not prove recovery from arbitrary data loss.

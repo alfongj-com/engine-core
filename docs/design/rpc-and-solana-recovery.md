@@ -18,7 +18,17 @@ APP__EVM_RPC__CONNECT_TIMEOUT_MS=5000
 
 Provider headers use `APP__EVM_RPC__ENDPOINTS__<chain>__HEADERS__<name>`; YAML can also hold the endpoint map. Inject secrets at runtime. Clients reuse connections, refuse redirects, cap response bodies at 16 MiB, and redact endpoint URLs, headers and reflected credentials from RPC errors. Restart Engine after changing endpoint configuration.
 
-Requests using configured providers authenticate with `x-engine-signing-token`, matching `ENGINE_SIGNING_TOKEN` (at least 32 bytes). Omit Thirdweb RPC headers. This path selects the local environment signer using `ENGINE_PRIVATE_KEY` before KMS credential extraction; configured-provider signing and EOA submission currently support that local signer only. Contract reads use the same token. KMS remains on legacy routing and is unqualified for configured providers; smart-account execution also rejects. Bundlers and paymasters still have separate configuration and qualification requirements.
+For a local EVM key, send `x-engine-signing-token` matching `ENGINE_SIGNING_TOKEN`
+(at least 32 bytes). For AWS KMS, use the [separate access token and KMS
+headers](confirmation-identity.md#operator-access-and-cancellation). Omit
+Thirdweb RPC headers. The server selects the RPC from the chain configuration.
+
+ERC-4337 supports `BUNDLER_URL` and `PAYMASTER_URL` under the same chain
+prefix. Same-origin endpoints can inherit the RPC headers. For other
+origins configure `BUNDLER_HEADERS` and `PAYMASTER_HEADERS` explicitly.
+EOA and ERC-4337 workers verify the execution RPC's `eth_chainId` before
+processing a job. Successful checks are cached per chain for 60 seconds.
+Keep the endpoint on that network and qualify separate services independently.
 
 Base uses the same canonical `latest` nonce lookup as other EVM chains. Only set `APP__EVM_RPC__ENDPOINTS__<chain>__USE_PENDING_FOR_PRECONFIRMATION=true` after verifying that endpoint's sequencer preconfirmation semantics. A normal mempool `pending` nonce is not evidence of inclusion or finality.
 
@@ -38,7 +48,6 @@ Solana uses a pooled HTTP sender with a 5-second connect timeout, 15-second requ
 - Instruction submission requests build a versioned transaction and add a memo containing the request ID. Execution supports omitted, manual or estimated priority fees.
 - Serialized legacy and v0 transactions retain their message, blockhash and valid existing signatures. The configured signer must be the fee payer; every other required signature must already verify. Malformed wire data, extra bytes and missing signatures reject.
 - Serialized requests must contain their own compute-budget instructions. Overrides reject instead of being silently ignored.
-- Sign-only requests do not broadcast. Serialized sign-only requests need no RPC. Instruction sign-only requests support manual fees; automatic fee estimation is available through submission.
 - Durable nonce submission is explicitly unsupported. Instruction requests do not resolve address lookup tables; serialized v0 requests can carry them.
 
 ## Solana admission and retention

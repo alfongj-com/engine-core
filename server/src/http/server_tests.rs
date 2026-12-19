@@ -28,36 +28,21 @@ fn protect(router: Router, slots: Arc<Semaphore>, gate_calls: Arc<AtomicUsize>) 
 }
 
 #[tokio::test]
-async fn contract_reads_and_encoding_do_not_compete_with_transaction_mutations() {
+async fn mutation_routes_do_not_bypass_limit_or_recovery_gate() {
     let calls = Arc::new(AtomicUsize::new(0));
     let router = protect(
         Router::new().fallback(|| async { StatusCode::OK }),
         Arc::new(Semaphore::new(0)),
         calls.clone(),
     );
-    for path in ["/v1/read/contract", "/v1/encode/contract?format=hex"] {
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .body(Body::empty())
-            .unwrap();
-        assert!(!is_mutation(&request));
-        assert_eq!(
-            router.clone().oneshot(request).await.unwrap().status(),
-            StatusCode::OK
-        );
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
     for (method, path) in [
-        (Method::POST, "/v1/write/contract"),
         (Method::POST, "/v1/write/transaction"),
         (Method::POST, "/v1/solana/transaction"),
-        (Method::POST, "/v1/solana/sign/transaction"),
-        (Method::POST, "/v1/sign/message"),
         (Method::POST, "/v1/transactions/id/cancel"),
         (Method::POST, "/v1/admin/queue/name/empty-idempotency-set"),
-        (Method::POST, "/v1/read/contract/extra"),
-        (Method::DELETE, "/v1/read/contract"),
+        (Method::POST, "/v1/pools/send/statuses"),
+        (Method::POST, "/v1/pools/send/solana/id/reconcile"),
+        (Method::DELETE, "/v1/write/transaction"),
     ] {
         let request = Request::builder()
             .method(method)
@@ -75,7 +60,7 @@ async fn contract_reads_and_encoding_do_not_compete_with_transaction_mutations()
     }
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        2,
+        0,
         "saturated mutations reached the recovery gate"
     );
 }
@@ -359,7 +344,7 @@ async fn only_registered_pooled_submissions_share_the_reservation_fence_and_keep
             .route("/pools/{pool}/evm", handler())
             .route("/pools/{pool}/solana", handler())
             .route("/pools/{pool}/evm/sign", handler())
-            .route("/sign/message", handler()),
+            .route("/write/transaction", handler()),
     );
     for (method, path, expected) in [
         (Method::POST, "/v1/pools/send/evm", StatusCode::ACCEPTED),
@@ -370,7 +355,7 @@ async fn only_registered_pooled_submissions_share_the_reservation_fence_and_keep
         ),
         (Method::PUT, "/v1/pools/send/evm", StatusCode::OK),
         (Method::POST, "/v1/pools/send/evm/sign", StatusCode::OK),
-        (Method::POST, "/v1/sign/message", StatusCode::OK),
+        (Method::POST, "/v1/write/transaction", StatusCode::OK),
     ] {
         let req = || {
             Request::builder()

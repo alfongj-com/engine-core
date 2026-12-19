@@ -494,6 +494,28 @@ mod proofs {
     }
 
     #[kani::proof]
+    fn type4_barrier_requires_release_evidence() {
+        let barrier = nonce::Type4Barrier {
+            nonce: kani::any(),
+            reserved: kani::any(),
+            cursor: kani::any(),
+            recycled: kani::any(),
+        };
+        let latest: Option<u64> = kani::any();
+        let rolled_back = barrier.recycled || barrier.nonce >= barrier.cursor;
+        let advanced = matches!(latest, Some(n) if n > barrier.nonce);
+        let blocked = barrier.blocks(latest);
+        assert!(!barrier.reserved || blocked, "occupied type-4 nonce");
+        if !barrier.reserved {
+            assert!(barrier.needs_latest() != rolled_back, "type-4 latest read");
+            assert!(
+                blocked != (rolled_back || advanced),
+                "type-4 release evidence"
+            );
+        }
+    }
+
+    #[kani::proof]
     fn effective_window_obeys_every_upper_bound() {
         let configured: u64 = kani::any();
         let chain: u64 = kani::any();
@@ -1317,6 +1339,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn type4_release_needs_rollback_or_strict_advance_after_cleanup() {
+        let mut barrier = nonce::Type4Barrier {
+            nonce: 14,
+            cursor: 15,
+            reserved: true,
+            recycled: false,
+        };
+        assert!(!barrier.needs_latest());
+        assert!(barrier.blocks(Some(15)));
+        barrier.reserved = false;
+        assert!(barrier.needs_latest());
+        assert!(barrier.blocks(None));
+        assert!(barrier.blocks(Some(14)));
+        assert!(!barrier.blocks(Some(15)));
+        barrier.recycled = true;
+        assert!(!barrier.blocks(None));
+        barrier.recycled = false;
+        barrier.cursor = 14;
+        assert!(!barrier.blocks(None));
     }
 
     #[test]

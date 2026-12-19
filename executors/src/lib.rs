@@ -1,6 +1,5 @@
 #![recursion_limit = "256"]
 mod clock;
-pub mod eip7702_executor;
 pub mod eoa;
 pub mod external_bundler;
 mod finality;
@@ -16,6 +15,28 @@ use alloy::{
     providers::Provider,
     rpc::json_rpc::{RpcRecv, RpcSend},
 };
+use engine_core::{
+    chain::{Chain, ChainService},
+    error::EngineError,
+};
+
+/// Queue restoration bypasses HTTP admission. Check the execution RPC's
+/// network before consulting it for sends, receipt recovery or finality.
+/// Keep the configured clients intact. Historical RPC fields identify
+/// the admission and never supply headers to these clients.
+async fn verified_chain(
+    service: &impl ChainService,
+    chain_id: u64,
+) -> Result<impl Chain + Clone, EngineError> {
+    service.verify_chain_id(chain_id).await?;
+    let chain = service.get_chain(chain_id)?;
+    if chain.chain_id() != chain_id {
+        return Err(EngineError::RecoveryRequired {
+            message: "Configured chain differs from admission".into(),
+        });
+    }
+    Ok(chain)
+}
 
 /// Extension trait for RpcWithBlock to select the block tag from an explicit endpoint capability
 pub trait FlashblocksSupport {

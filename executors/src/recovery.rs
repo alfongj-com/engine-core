@@ -6,26 +6,9 @@ use alloy::{
     eips::eip2718::Encodable2718,
 };
 use engine_core::{error::EngineError, recovery};
-use serde::Serialize;
 use serde_json::json;
 use std::time::Duration;
 use twmq::job::{JobError, RequeuePosition};
-
-pub(crate) async fn validate<T: Serialize>(
-    kind: &str,
-    id: &str,
-    payload: &T,
-) -> Result<(), EngineError> {
-    if let Some(journal) = recovery::global() {
-        let value =
-            serde_json::to_value(payload).map_err(|_| error("Cannot encode recovery payload"))?;
-        journal
-            .validate_payload(kind, id, &value)
-            .await
-            .map_err(from_journal_error)?;
-    }
-    Ok(())
-}
 
 pub(crate) fn error(message: &str) -> EngineError {
     EngineError::InternalError {

@@ -18,12 +18,12 @@ Sources: verified [0.6 factory bundle](https://etherscan.io/address/0x85e23b94e7
 - Local private keys, environment references and AWS KMS require an exact reviewed factory/version pair. Unknown factories and cross-version combinations fail before obtaining a signing key or calling KMS. There is no request parameter enabling arbitrary raw-hash signing.
 - Hash the chosen UserOperation version with the requested chain ID and EntryPoint, then apply the reviewed EIP-191 bytes32 policy exactly once. Hex-text signing and double-prefix signing produce different, invalid signatures.
 - The builder also checks canonical `createAccount(admin, salt)` calldata and its deterministic account address using the reviewed implementation. A caller-provided `smartAccountAddress` must match. This bounded mode supports the original admin and salt; accounts accessed through additional/session signers require another reviewed profile.
-- IAW retains its existing external signing request and account-policy behavior, including custom factories. Local fixture success does not validate that service's policy.
+- IAW signing has been removed. [Drain or reconcile legacy jobs](../operations.md#upgrading-from-hosted-thirdweb-rpc-or-iaw) before upgrading.
 - These checks apply before new local/KMS UserOperations are signed, including retries of queued jobs. Unknown/custom account jobs now fail explicitly. Existing signed operations are not modified by this change.
 
 ## Evidence and remaining qualification
 
-[Fixtures and independent generator](../../integration-tests/fixtures/userop-signing/fixtures.json) use manually assembled ABI words and PyCryptodome Keccak, without Engine/Alloy hashing helpers. Tests check both contract digests, raw/text/double-prefix rejection, changed chain/EntryPoint, sender mismatch, unsupported factory/version rejection for all local/KMS credential variants, and preserved IAW HTTP payloads. Builder tests reject mismatched account, admin, salt, malformed/noncanonical creation calldata and unknown factories.
+[Fixtures and independent generator](../../integration-tests/fixtures/userop-signing/fixtures.json) use manually assembled ABI words and PyCryptodome Keccak, without Engine/Alloy hashing helpers. Tests check both contract digests, raw/text/double-prefix rejection, changed chain/EntryPoint, sender mismatch and unsupported factory/version rejection for all local/KMS credential variants. Builder tests reject mismatched account, admin, salt, malformed/noncanonical creation calldata and unknown factories.
 
 Validation on 2026-09-15: all nine signing integration tests and the builder profile/address test passed in the non-queue workspace suite. The ignored environment helper is executed by its parent test.
 

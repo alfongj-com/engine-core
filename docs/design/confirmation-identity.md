@@ -16,7 +16,7 @@ is recoverable or that a dishonest RPC provider reports consensus truth.
 | EOA, including direct type-4 transactions | Exact admitted payload, signer, chain, calls and authorization list; recomputed signed-wire hash; durable wallet/nonce reservation | Requested receipt hash must be recorded for this ID. Redis sender/nonce must match the reservation before cleanup. Canonical receipt and configured finality policy still apply. |
 | ERC-4337 | Stable admitted nonce, EntryPoint, account and signed UserOperation; confirmation credentials/webhooks must match admission | Independently derived UserOperation hash must match a recorded operation. Exactly one canonical EntryPoint event binds the hash, sender, paymaster, nonce, success and gas fields. The outer transaction must succeed and pass finality. |
 | Solana | Exact admitted payload; signature and signed bytes recorded externally **before** saving the Redis attempt | Signature must belong to the recorded attempt. Finalized status and transaction receipt must agree on signature, slot and error. |
-| Bundled EIP-7702 | **Disabled** | The current bundler queue-ID-to-transaction-hash reply does not independently prove execution of the admitted UID/calls. New requests fail before admission. Engine leaves existing send and confirm jobs untouched and starts no workers for those queues. |
+| Bundled EIP-7702 | **Removed** | A bundler queue ID and transaction hash cannot independently prove execution of the admitted UID and calls. Reconcile historical jobs separately. |
 
 The journal checks attempt membership again inside the terminal SQLite
 transaction, including chain-halt state. A successful earlier read cannot bypass
@@ -79,7 +79,7 @@ contradictory provider evidence can still require operator reconciliation.
 
 ## Remaining qualification and migration limits
 
-- **Bundled EIP-7702:** enabling it requires a reviewed canonical witness binding
+- Restoring **bundled EIP-7702** would require a reviewed canonical witness binding
   UID, signer/account and admitted calls to execution, plus positive and
   substitution/reorg tests. A configuration override that trusts the bundler
   response would not satisfy this requirement. Direct EOA type-4 execution is a
@@ -100,7 +100,7 @@ contradictory provider evidence can still require operator reconciliation.
 ## Solana endpoint identity
 
 Named devnet/mainnet endpoints must return the expected `getGenesisHash` before
-worker signing/reconciliation or the sign-only route proceeds. Errors and wrong
+worker signing or reconciliation proceeds. Errors and wrong
 clusters stay retryable for queued work and never authorize a new signature.
 Only successful validation is cached, for five minutes, with at most three
 entries keyed by endpoint URL and expected cluster. Errors are not cached;
@@ -128,12 +128,11 @@ window. Stable endpoint routing remains an operator assumption.
 
 ## Operator access and cancellation
 
-Legacy KMS/IAW signer requests now require `x-engine-access-token` matching a
-separate `ENGINE_ACCESS_TOKEN` of at least 32 bytes, in addition to their provider
-credentials. Missing, wrong or short/unconfigured tokens reject before durable
-admission or provider signing. The access token authenticates the Engine caller;
-it does not assert that the supplied KMS/IAW credentials are valid. Those remain
-subject to the selected provider's validation.
+KMS requests require `x-engine-access-token` matching a separate
+`ENGINE_ACCESS_TOKEN` of at least 32 bytes, plus `x-aws-kms-arn`,
+`x-aws-access-key-id` and `x-aws-secret-access-key`. Missing, wrong or
+short operator tokens reject before durable admission or provider signing.
+AWS still validates the supplied credentials. IAW signing has been removed.
 
 The local signer continues to use `ENGINE_SIGNING_TOKEN` and
 `x-engine-signing-token`. Mixed local/KMS/IAW signer headers reject instead of
@@ -161,15 +160,14 @@ conflicting payloads and continuity failures remain fenced for reconciliation.
 
 ## Credentials at rest
 
-Local EVM and Solana jobs store public key references. The legacy KMS and IAW
-modes still serialize supplied credentials into queued requests. The permanent
-journal now retains those same payloads: KMS access/secret keys, IAW authorization
-tokens and some RPC/webhook credentials can therefore outlive Redis job TTLs.
+Local EVM and Solana jobs store public key references. KMS jobs serialize
+supplied credentials into queued requests. The permanent journal retains
+those same payloads. KMS access and secret keys, webhook credentials, and
+historical IAW or Thirdweb tokens can outlive Redis job TTLs.
 Private file permissions and redacted diagnostics do not encrypt these values.
 Backups and recovery exports require the same credential-level protection.
 
-The current configured-provider HTTP mode selects the local environment signer;
-it is not an instance-role KMS implementation. A production KMS redesign should
+Configured RPCs support local and KMS signers. A role-based KMS design should
 store an immutable key identity/reference, obtain short-lived credentials from a
 worker role, and define key-rotation/recovery behavior. Removing old credentials
 from durable history requires an explicit migration that preserves intent and
@@ -188,10 +186,11 @@ Local tests exercise:
 - SQL-before-Redis Solana crash, unbound Redis attempt and different valid signed
   wire substitution causing no RPC/signing; changed counters retaining one
   durable wire record.
-- HTTP rejection of bundled EIP-7702, preservation of both disabled queues through startup and shutdown, and direct handler tests with no RPC.
-- Missing/wrong/unconfigured/short legacy access tokens causing zero journal or
-  queue admissions; authenticated KMS/IAW requests retaining their selected
-  backend; ambiguous reserved-AA cancellation preserving tracking.
+- HTTP rejection of bundled EIP-7702 and IAW signing.
+- Missing, wrong or unconfigured KMS access tokens causing zero journal or
+  queue admissions. Ambiguous reserved-AA cancellation preserves tracking.
+- Wrong execution networks stop ERC-4337 sends and receipt recovery before
+  deployment discovery, signing or settlement.
 - Cancellation before/after enqueue and after journal restart, late Redis work
   completing without RPC, and attempted/mismatched/unhealthy admissions refusing
   cancellation cleanup.

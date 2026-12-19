@@ -344,6 +344,11 @@ pub struct EoaHealth {
     /// Scheduling hint only. Cleared before the next finality check begins.
     #[serde(default)]
     pub fast_finality_poll: bool,
+    /// Nonce of an in-flight or recently finalized EIP-7702 type-4 transaction.
+    /// While set, subsequent nonces wait until the barrier clears and canonical
+    /// `latest` nonce advances past it.
+    #[serde(default)]
+    pub eip7702_barrier_nonce: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -905,6 +910,38 @@ impl EoaExecutorStore {
 
         let transaction_id: Option<String> = conn.get(&hash_to_id_key).await?;
         Ok(transaction_id)
+    }
+
+    /// The worker set this barrier when it reserved a signed type-4 wire.
+    /// Any submission still occupying that nonce keeps it in force, even if
+    /// the request hash is damaged or a replacement added another member.
+    pub(crate) async fn type4_barrier(
+        &self,
+        nonce: u64,
+    ) -> Result<super::nonce::Type4Barrier, TransactionStoreError> {
+        let (submitted, borrowed, cursor, recycled): (u64, u64, Option<u64>, Option<u64>) =
+            twmq::redis::pipe()
+                .atomic()
+                .zcount(self.submitted_transactions_zset_name(), nonce, nonce)
+                .hlen(self.borrowed_transactions_hashmap_name())
+                .get(self.optimistic_transaction_count_key_name())
+                .zscore(self.recycled_nonces_zset_name(), nonce)
+                .query_async(&mut self.redis.clone())
+                .await?;
+        // Borrowed wires are keyed by ID. Only inspect them on the recovery
+        // path when there is no submitted witness at the barrier.
+        let reserved = submitted != 0
+            || (borrowed != 0
+                && self.peek_borrowed_transactions().await?.iter().any(|tx| {
+                    tx.signed_transaction.nonce() <= nonce
+                        && matches!(tx.signed_transaction.tx(), TypedTransaction::Eip7702(_))
+                }));
+        Ok(super::nonce::Type4Barrier {
+            nonce,
+            reserved,
+            cursor: cursor.ok_or_else(|| self.nonce_sync_required_error())?,
+            recycled: recycled == Some(nonce),
+        })
     }
 
     /// Get transaction data by transaction ID

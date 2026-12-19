@@ -44,6 +44,13 @@ pub(crate) async fn rebuild(
             journal.ensure_healthy().await?;
             let queue_name = match record.admission.kind.as_str() {
                 "eoa" => {
+                    if record.admission.payload["signingCredential"]
+                        .get("Iaw")
+                        .is_some()
+                    {
+                        summary.requires_reconciliation += 1;
+                        continue;
+                    }
                     let data: EoaTransactionRequest =
                         serde_json::from_value(record.admission.payload).map_err(|_| {
                             anyhow::anyhow!("Journal payload is incompatible with queue repair")
@@ -137,6 +144,13 @@ pub(crate) async fn rebuild(
                     "solana_executor"
                 }
                 "erc4337" if record.attempts.is_empty() => {
+                    if record.admission.payload["signingCredential"]
+                        .get("Iaw")
+                        .is_some()
+                    {
+                        summary.requires_reconciliation += 1;
+                        continue;
+                    }
                     let data: ExternalBundlerSendJobData =
                         serde_json::from_value(record.admission.payload).map_err(|_| {
                             anyhow::anyhow!("Journal payload is incompatible with queue repair")

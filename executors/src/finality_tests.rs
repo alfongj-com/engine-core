@@ -1,10 +1,6 @@
 //! Local JSON-RPC + Redis tests exercise the actual executor completion boundary.
 use super::*;
 use crate::{
-    eip7702_executor::{
-        confirm::{Eip7702ConfirmationHandler, Eip7702ConfirmationJobData},
-        send::Eip7702Sender,
-    },
     eoa::{
         EoaExecutorStore,
         store::{EoaTransactionRequest, SubmittedTransactionDehydrated},
@@ -81,7 +77,7 @@ impl Chain for TestChain {
         self.paymaster.clone()
     }
     fn with_new_default_headers(&self, _: HeaderMap) -> Self {
-        self.clone()
+        panic!("workers must use the verified clients without reapplying queued credentials")
     }
 }
 #[derive(Clone)]
@@ -372,9 +368,7 @@ async fn submitted_eoa(f: &Fixture) -> (EoaExecutorWorker<TestChain>, EoaTransac
         preparation_concurrency: 32,
         max_recycled_nonces: 50,
         webhook_queue: f.webhooks.clone(),
-        signer: Arc::new(EoaSigner::new(
-            thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-        )),
+        signer: Arc::new(EoaSigner::new()),
         kms_client_cache: moka::future::Cache::new(1),
     };
     let request = EoaTransactionRequest {
@@ -510,103 +504,6 @@ async fn eoa_provisional_revert_or_orphan_retains_nonce_and_sending_capacity_unt
             .await
             .unwrap(),
         "confirmed"
-    );
-    f.cleanup().await;
-}
-
-#[tokio::test]
-#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
-async fn eip7702_unqualified_jobs_park_without_rpc_or_registry_cleanup() {
-    let f = Fixture::new().await;
-    let handler = Eip7702ConfirmationHandler {
-        chain_service: Arc::new(Service(f.chain.clone())),
-        webhook_queue: f.webhooks.clone(),
-        transaction_registry: f.registry.clone(),
-    };
-    let queued = job(Eip7702ConfirmationJobData {
-        transaction_id: "intent".into(),
-        chain_id: 31337,
-        bundler_transaction_id: "bundler-id".into(),
-        sender_details: Eip7702Sender::Owner {
-            eoa_address: Address::ZERO,
-        },
-        rpc_credentials: RpcCredentials::Configured,
-        webhook_options: vec![],
-        original_queued_timestamp: None,
-    });
-    f.registry
-        .set_transaction_queue("intent", "eip7702_confirm")
-        .await
-        .unwrap();
-    f.state.lock().unwrap().receipt = Some(receipt(false));
-    assert_nack(handler.process(&queued).await);
-    {
-        let mut s = f.state.lock().unwrap();
-        s.head = 20;
-        s.block_hash = B256::repeat_byte(99);
-    }
-    assert_nack(handler.process(&queued).await);
-    {
-        let mut s = f.state.lock().unwrap();
-        s.block_hash = B256::repeat_byte(10);
-        s.unsupported = true;
-    }
-    assert_nack(handler.process(&queued).await);
-    f.state.lock().unwrap().unsupported = false;
-    assert_nack(handler.process(&queued).await);
-    assert!(
-        f.state.lock().unwrap().calls.is_empty(),
-        "unqualified execution must not query or broadcast"
-    );
-    assert_eq!(
-        f.registry
-            .get_transaction_queue("intent")
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("eip7702_confirm"),
-        "process does not clean before durable queue commit"
-    );
-    let confirm_queue = Arc::new(
-        Queue::builder()
-            .redis_connection_manager(f.redis.clone(), f.client.clone())
-            .name(format!("{}:disabled-eip-confirm", f.namespace))
-            .handler(handler)
-            .build()
-            .await
-            .unwrap(),
-    );
-    let sender = crate::eip7702_executor::send::Eip7702SendHandler {
-        chain_service: Arc::new(Service(f.chain.clone())),
-        eoa_signer: Arc::new(EoaSigner::new(
-            thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-        )),
-        webhook_queue: f.webhooks.clone(),
-        confirm_queue,
-        transaction_registry: f.registry.clone(),
-        delegation_contract_cache:
-            crate::eip7702_executor::delegation_cache::DelegationContractCache::new(
-                moka::future::Cache::new(1),
-            ),
-    };
-    for nonce in [None, Some(U256::from(123))] {
-        let send_job = job(crate::eip7702_executor::send::Eip7702SendJobData {
-            transaction_id: "intent".into(),
-            chain_id: 31337,
-            transactions: vec![],
-            execution_options: serde_json::from_value(json!({"from":Address::ZERO})).unwrap(),
-            signing_credential: SigningCredential::Environment {
-                address: Address::ZERO,
-            },
-            webhook_options: vec![],
-            rpc_credentials: RpcCredentials::Configured,
-            nonce,
-        });
-        assert_nack(sender.process(&send_job).await);
-    }
-    assert!(
-        f.state.lock().unwrap().calls.is_empty(),
-        "legacy send must park without signing or RPC"
     );
     f.cleanup().await;
 }
@@ -956,9 +853,7 @@ async fn active_poll_detects_checkpoint_rollback_without_new_receipt() {
                 preparation_concurrency: 32,
                 max_recycled_nonces: 50,
                 webhook_queue: f.webhooks.clone(),
-                signer: Arc::new(EoaSigner::new(
-                    thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-                )),
+                signer: Arc::new(EoaSigner::new()),
                 kms_client_cache: moka::future::Cache::new(1),
             };
             assert_eq!(
@@ -998,25 +893,6 @@ async fn active_poll_detects_checkpoint_rollback_without_new_receipt() {
                 original_queued_timestamp: None,
             });
             seed_userop_journal(&journal, &mut queued.job.data).await;
-            assert_nack(handler.process(&queued).await);
-        }
-        "eip7702" => {
-            let handler = Eip7702ConfirmationHandler {
-                chain_service: Arc::new(Service(f.chain.clone())),
-                webhook_queue: f.webhooks.clone(),
-                transaction_registry: f.registry.clone(),
-            };
-            let queued = job(Eip7702ConfirmationJobData {
-                transaction_id: "intent".into(),
-                chain_id: 31337,
-                bundler_transaction_id: "bundler-id".into(),
-                sender_details: Eip7702Sender::Owner {
-                    eoa_address: Address::ZERO,
-                },
-                rpc_credentials: RpcCredentials::Configured,
-                webhook_options: vec![],
-                original_queued_timestamp: None,
-            });
             assert_nack(handler.process(&queued).await);
         }
         "pending" => {
@@ -1196,14 +1072,24 @@ async fn userop_confirmation_rejects_projection_substitution_before_rpc() {
         "unchanged identity reaches normal reconciliation"
     );
 
-    // Configuration can disappear after an earlier accepted/unknown send.
-    // It must not convert that already reserved operation into queue failure.
+    // The configured endpoint can disappear or switch networks after a lost
+    // send response. Both workers must park the operation before reading the
+    // wrong network, even when the configured chain ID still matches the job.
     #[derive(Clone)]
-    struct OfflineService(TestChain);
+    struct OfflineService(Option<TestChain>);
     impl ChainService for OfflineService {
+        async fn verify_chain_id(&self, chain_id: u64) -> Result<(), EngineError> {
+            assert_eq!(chain_id, 31337);
+            if self.0.is_some() {
+                return Err(EngineError::RecoveryRequired {
+                    message: "configured RPC serves another chain".into(),
+                });
+            }
+            Ok(())
+        }
+
         fn get_chain(&self, _: u64) -> Result<impl Chain + Clone, EngineError> {
-            let _ = &self.0;
-            Err::<TestChain, _>(EngineError::ValidationError {
+            self.0.clone().ok_or_else(|| EngineError::ValidationError {
                 message: "chain configuration unavailable".into(),
             })
         }
@@ -1211,39 +1097,53 @@ async fn userop_confirmation_rejects_projection_substitution_before_rpc() {
     use crate::external_bundler::{
         deployment::RedisDeploymentCache, send::ExternalBundlerSendHandler,
     };
-    let service = Arc::new(OfflineService(f.chain.clone()));
-    let confirm = Arc::new(
-        Queue::builder()
-            .redis_connection_manager(f.redis.clone(), f.client.clone())
-            .name(format!("{}:confirm", f.namespace))
-            .handler(UserOpConfirmationHandler::new(
-                service.clone(),
-                RedisDeploymentLock::new(f.client.clone()).await.unwrap(),
-                f.webhooks.clone(),
-                f.registry.clone(),
-            ))
-            .build()
-            .await
-            .unwrap(),
-    );
-    let sender = ExternalBundlerSendHandler {
-        chain_service: service,
-        userop_signer: Arc::new(engine_core::userop::UserOpSigner {
-            iaw_client: thirdweb_core::iaw::IAWClient::new("http://127.0.0.1:1").unwrap(),
-        }),
-        deployment_cache: RedisDeploymentCache::new(f.client.clone()).await.unwrap(),
-        deployment_lock: RedisDeploymentLock::new(f.client.clone()).await.unwrap(),
-        webhook_queue: f.webhooks.clone(),
-        confirm_queue: confirm,
-        transaction_registry: f.registry.clone(),
-    };
-    let mut send_job = job(admitted);
-    assert_nack(sender.process(&send_job).await); // old age also parks
-    send_job.job.created_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    assert_nack(sender.process(&send_job).await); // later deterministic setup error preserves unknown outcome
+    f.state.lock().unwrap().calls.clear();
+    for chain in [None, Some(f.chain.clone())] {
+        let service = Arc::new(OfflineService(chain));
+        let confirm = Arc::new(
+            Queue::builder()
+                .redis_connection_manager(f.redis.clone(), f.client.clone())
+                .name(format!("{}:confirm", f.namespace))
+                .handler(UserOpConfirmationHandler::new(
+                    service.clone(),
+                    RedisDeploymentLock::new(f.client.clone()).await.unwrap(),
+                    f.webhooks.clone(),
+                    f.registry.clone(),
+                ))
+                .build()
+                .await
+                .unwrap(),
+        );
+        let sender = ExternalBundlerSendHandler {
+            chain_service: service,
+            userop_signer: Arc::new(engine_core::userop::UserOpSigner::new()),
+            deployment_cache: RedisDeploymentCache::new(f.client.clone()).await.unwrap(),
+            deployment_lock: RedisDeploymentLock::new(f.client.clone()).await.unwrap(),
+            webhook_queue: f.webhooks.clone(),
+            confirm_queue: confirm,
+            transaction_registry: f.registry.clone(),
+        };
+        assert_nack(sender.confirm_queue.handler.process(&queued).await);
+        assert!(
+            f.state.lock().unwrap().calls.is_empty(),
+            "confirmation used an unverified RPC"
+        );
+        let mut send_job = job(admitted.clone());
+        assert_nack(sender.process(&send_job).await); // old age also parks
+        assert!(
+            f.state.lock().unwrap().calls.is_empty(),
+            "recovery used an unverified RPC"
+        );
+        send_job.job.created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_nack(sender.process(&send_job).await); // later deterministic setup error preserves unknown outcome
+        assert!(
+            f.state.lock().unwrap().calls.is_empty(),
+            "unverified network reached the bundler"
+        );
+    }
     assert_eq!(
         journal
             .admission("erc4337", "intent")

@@ -12,12 +12,8 @@ use engine_core::{
     },
     transaction::InnerTransaction,
 };
-use engine_eip7702_core::delegated_account::DelegatedAccount;
 use engine_executors::{
-    eoa::{
-        EoaExecutorJobHandler, EoaExecutorStore, EoaTransactionRequest,
-        authorization_cache::EoaAuthorizationCache,
-    },
+    eoa::{EoaExecutorJobHandler, EoaExecutorStore, EoaTransactionRequest},
     external_bundler::send::{ExternalBundlerSendHandler, ExternalBundlerSendJobData},
     solana_executor::worker::{SolanaExecutorJobData, SolanaExecutorJobHandler},
     transaction_registry::TransactionRegistry,
@@ -25,18 +21,17 @@ use engine_executors::{
 };
 use twmq::{Queue, error::TwmqError, redis::aio::ConnectionManager};
 
-use crate::chains::ThirdwebChainService;
+use crate::chains::ConfiguredChainService;
 
 pub struct ExecutionRouter {
     pub redis: ConnectionManager,
     pub namespace: Option<String>,
     pub webhook_queue: Arc<Queue<WebhookJobHandler>>,
-    pub external_bundler_send_queue: Arc<Queue<ExternalBundlerSendHandler<ThirdwebChainService>>>,
-    pub eoa_executor_queue: Arc<Queue<EoaExecutorJobHandler<ThirdwebChainService>>>,
+    pub external_bundler_send_queue: Arc<Queue<ExternalBundlerSendHandler<ConfiguredChainService>>>,
+    pub eoa_executor_queue: Arc<Queue<EoaExecutorJobHandler<ConfiguredChainService>>>,
     pub solana_executor_queue: Arc<Queue<SolanaExecutorJobHandler>>,
     pub transaction_registry: Arc<TransactionRegistry>,
-    pub chains: Arc<ThirdwebChainService>,
-    pub authorization_cache: EoaAuthorizationCache,
+    pub chains: Arc<ConfiguredChainService>,
 }
 
 impl ExecutionRouter {
@@ -78,20 +73,23 @@ impl ExecutionRouter {
         let route = validate_execution_request(&execution_options, &params)?;
         self.validate_webhooks(&webhook_options)?;
         let base = &execution_options.base;
-        let configured = self.chains.is_configured(base.chain_id);
-        let operator_rpc = matches!(rpc_credentials, RpcCredentials::Configured);
-        if configured && !operator_rpc {
+        if !matches!(rpc_credentials, RpcCredentials::Configured) {
             return Err(EngineError::ValidationError {
-                message: "Configured RPC access requires x-engine-signing-token without Thirdweb RPC headers".into()
+                message: "Configured RPC credentials are required; Thirdweb RPC headers have been removed".into(),
             });
         }
+        let configured = self.chains.is_configured(base.chain_id);
         // Only a single pool request may be a read-only retry of a
         // retired chain. execute_eoa checks its complete fingerprint.
-        let pool_retry =
-            matches!(signing_credential, SigningCredential::EvmPool { .. }) && params.len() == 1;
-        if operator_rpc && ((!configured && !pool_retry) || !matches!(route, Route::Eoa(_))) {
+        let pool_retry = matches!(signing_credential, SigningCredential::EvmPool { .. })
+            && matches!(route, Route::Eoa(_))
+            && params.len() == 1;
+        if !configured && !pool_retry {
             return Err(EngineError::ValidationError {
-                message: "Configured RPC credentials require an explicitly configured chain and EOA execution".into()
+                message: format!(
+                    "Chain {} is not configured in evm_rpc.endpoints; configure an explicit RPC URL",
+                    base.chain_id
+                ),
             });
         }
 
@@ -228,35 +226,12 @@ impl ExecutionRouter {
                 })
         };
         let transaction = if transactions.len() > 1 {
-            let delegated_account = DelegatedAccount::new(eoa_execution_options.from, chain()?);
-            let is_minimal_account = self
-                .authorization_cache
-                .is_minimal_account(&delegated_account, None)
-                .await
-                .map_err(|e| EngineError::InternalError {
-                    message: format!("Failed to check 7702 delegation: {e:?}"),
-                })?;
-
-            if !is_minimal_account {
-                return Err(EngineError::ValidationError {
-                    message: "EOA is not a 7702 delegated account. Batching transactions requires 7702 delegation. Configure delegation independently before starting the sender.".to_string(),
-                });
-            }
-
-            let calldata = delegated_account
-                .owner_transaction(transactions)
-                .calldata_for_self_execution();
-
-            InnerTransaction {
-                to: Some(eoa_execution_options.from),
-                data: calldata.into(),
-                gas_limit: None,
-                transaction_type_data: None,
-                value: U256::ZERO,
-            }
+            return Err(EngineError::ValidationError {
+                message: "EOA execution supports a single transaction per request; multi-transaction EOA batching (7702 MinimalAccount delegation) has been removed.".to_string(),
+            });
         } else {
-            // Validate fallback RPC configuration before any new admission.
-            // Only an archived pool lookup must skip provider construction.
+            // Validate configured RPC before any new admission.
+            // Only an archived pool lookup must skip provider lookup.
             if !retired {
                 chain()?;
             }
@@ -556,13 +531,9 @@ fn validate_execution_request<'a>(
         SpecificExecutionOptions::ERC4337(options) => Route::Bundler(options),
         SpecificExecutionOptions::Auto(_) => {
             return Err(EngineError::ValidationError {
-                message: "Automatic execution is not implemented. Choose EOA or ERC4337 explicitly. Bundled EIP7702 is disabled pending on-chain attribution qualification.".into(),
-            });
-        }
-        SpecificExecutionOptions::EIP7702(_) => {
-            return Err(EngineError::ValidationError {
-                message: engine_executors::eip7702_executor::BUNDLED_EXECUTION_DISABLED_REASON
-                    .into(),
+                message:
+                    "Automatic execution is not implemented. Choose EOA or ERC4337 explicitly."
+                        .into(),
             });
         }
     };
@@ -730,6 +701,16 @@ mod request_validation_tests {
     fn contract_creation_requires_single_eoa_transaction() {
         assert!(validate(Some("EOA"), json!([{"to": null}])).is_ok());
         assert!(validate(Some("EOA"), json!([{"to": null}, {"to": null}])).is_err());
-        assert!(validate(Some("EIP7702"), json!([{"to": null}])).is_err());
+        assert!(
+            serde_json::from_value::<SendTransactionRequest>(json!({
+                "executionOptions": {
+                    "type": "EIP7702",
+                    "chainId": 31337,
+                    "from": "0x1111111111111111111111111111111111111111"
+                },
+                "params": [{"to": null}]
+            }))
+            .is_err()
+        );
     }
 }

@@ -1,13 +1,15 @@
 use super::dispatch;
 use super::fee_reads::FeeReads;
 use alloy::{
-    consensus::{Signed, TxEnvelope, TypedTransaction},
+    consensus::{Signed, Transaction, TxEnvelope, TypedTransaction},
     eips::eip2718::Encodable2718,
     primitives::B256,
     providers::Provider,
     transports::{TransportErrorKind, TransportResult},
 };
-use engine_core::{chain::Chain, error::AlloyRpcErrorToEngineError};
+use engine_core::{
+    chain::Chain, error::AlloyRpcErrorToEngineError, transaction::TransactionTypeData,
+};
 use futures::StreamExt;
 
 use crate::{
@@ -24,6 +26,13 @@ use crate::{
     },
     metrics::{ExecutorOperation, measure_eoa},
 };
+
+fn is_eip7702_request(tx: &crate::eoa::EoaTransactionRequest) -> bool {
+    matches!(
+        tx.transaction_type_data,
+        Some(TransactionTypeData::Eip7702(_))
+    )
+}
 
 // Bound a worker cycle independently from the larger mempool window. A slow
 // durable store must not defer receipt polling behind thousands of signatures.
@@ -262,9 +271,53 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
         }
 
-        let (sent, recycled_empty) = self.process_recycled_nonces_with_status().await?;
+        // 2. Reconcile a type-4 reservation before assigning fresh nonces.
+        let mut active_barrier = health.eip7702_barrier_nonce;
+        if let Some(nonce) = active_barrier {
+            let barrier = self.store.type4_barrier(nonce).await?;
+            let latest = if barrier.needs_latest() {
+                // A previous count remains an allocator floor across rollbacks.
+                // Only a fresh latest observation can release a cleaned-up slot.
+                let observed = self
+                    .chain
+                    .provider()
+                    .get_transaction_count(self.eoa)
+                    .latest()
+                    .await
+                    .map_err(|e| {
+                        let inner_error = e.to_engine_error(&self.chain);
+                        EoaExecutorWorkerError::RpcError {
+                            message: format!("Failed to reconcile EIP-7702 nonce: {inner_error}"),
+                            inner_error,
+                        }
+                    })?;
+                if observed > self.store.get_cached_transaction_count().await? {
+                    self.store.update_cached_transaction_count(observed).await?;
+                    health = self.get_eoa_health().await?;
+                }
+                Some(observed)
+            } else {
+                None
+            };
+            if !barrier.blocks(latest) {
+                active_barrier = None;
+                health.eip7702_barrier_nonce = None;
+                self.store.update_health_data(&health).await?;
+            }
+        }
 
-        // 3. Only proceed to new nonces if we successfully used all recycled nonces
+        // 3. Process recycled nonces first. Even when an EIP-7702 barrier is active,
+        // recycled gaps strictly below `barrier_nonce` must still be NOOP-filled so
+        // the barriered type-4 transaction is not permanently blocked by a lower gap.
+        let (sent, recycled_empty) = self
+            .process_recycled_nonces_with_status(active_barrier)
+            .await?;
+
+        if active_barrier.is_some() {
+            return Ok((sent, false));
+        }
+
+        // 4. Only proceed to new nonces if we successfully used all recycled nonces
         let remaining_recycled = if recycled_empty {
             0
         } else {
@@ -290,16 +343,37 @@ impl<C: Chain> EoaExecutorWorker<C> {
 
     #[cfg(test)]
     async fn process_recycled_nonces(&self) -> Result<u32, EoaExecutorWorkerError> {
-        self.process_recycled_nonces_with_status()
+        self.process_recycled_nonces_with_status(None)
             .await
             .map(|(sent, _)| sent)
     }
 
     async fn process_recycled_nonces_with_status(
         &self,
+        active_barrier: Option<u64>,
     ) -> Result<(u32, bool), EoaExecutorWorkerError> {
         let mut total_sent: usize = 0;
-        let mut is_pending_empty = false;
+
+        // While an EIP-7702 barrier is active, never assign pending user transactions
+        // into recycled slots ahead of the barriered transaction, and never fill slots
+        // at or above the barrier. Only NOOP-fill gaps strictly below `barrier_nonce`
+        // so the barriered transaction can execute and settle on-chain.
+        if let Some(barrier_nonce) = active_barrier {
+            let recycled_nonces = self.store.clean_and_get_recycled_nonces().await?;
+            for nonce in recycled_nonces
+                .into_iter()
+                .filter(|&nonce| nonce < barrier_nonce)
+            {
+                if let Err(error) = self.send_noop_transaction(nonce).await {
+                    tracing::warn!(nonce, "NOOP gap fill stopped before higher nonces");
+                    return Err(error);
+                }
+                total_sent += 1;
+            }
+            return Ok((total_sent as u32, false));
+        }
+
+        let mut needs_noop_fill = false;
 
         // Loop to handle preparation failures and refill with new transactions
         for _ in 0..10 {
@@ -315,12 +389,22 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 .peek_pending_transactions(recycled_nonces.len() as u64)
                 .await?;
 
-            is_pending_empty = pending_txs.len() < recycled_nonces.len();
-            if pending_txs.is_empty() {
+            // Never assign a recycled gap nonce (below already-submitted higher nonces)
+            // to an EIP-7702 type-4 transaction or reorder later pending transactions
+            // ahead of it. Any recycled slots left uncovered by the eligible non-7702
+            // prefix fall through to the ordinary NOOP gap filler below.
+            let eligible_len = pending_txs
+                .iter()
+                .position(|tx| is_eip7702_request(&tx.user_request))
+                .unwrap_or(pending_txs.len());
+            let eligible_pending = &pending_txs[..eligible_len];
+
+            needs_noop_fill = eligible_pending.len() < recycled_nonces.len();
+            if eligible_pending.is_empty() {
                 break;
             }
             let (cleaned_results, retryable_failure) = self
-                .prepare_batch(&pending_txs, recycled_nonces.iter().copied(), false)
+                .prepare_batch(eligible_pending, recycled_nonces.iter().copied(), false)
                 .await?;
 
             if cleaned_results.is_empty() {
@@ -374,7 +458,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
             }
         }
 
-        if is_pending_empty {
+        if needs_noop_fill {
             let recycled_nonces = self.store.clean_and_get_recycled_nonces().await?;
             if recycled_nonces.is_empty() {
                 return Ok((total_sent as u32, true));
@@ -386,6 +470,7 @@ impl<C: Chain> EoaExecutorWorker<C> {
                     tracing::warn!(nonce, "NOOP gap fill stopped before higher nonces");
                     return Err(error);
                 }
+                total_sent += 1;
             }
         }
 
@@ -516,7 +601,17 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 .peek_pending_transactions_with_optimistic_nonce(remaining_budget)
                 .await?;
 
-            let batch_size = pending_txs.len().min(remaining_budget as usize);
+            let mut batch_size = pending_txs.len().min(remaining_budget as usize);
+            // Treat any EIP-7702 type-4 transaction as a send barrier: never
+            // assign consecutive nonces to subsequent transactions in the same
+            // batch because a type-4 authorization changes account state/nonces.
+            if let Some(eip7702_idx) = pending_txs
+                .iter()
+                .take(batch_size)
+                .position(|tx| is_eip7702_request(&tx.user_request))
+            {
+                batch_size = eip7702_idx + 1;
+            }
 
             if pending_txs.is_empty() {
                 break;
@@ -550,6 +645,12 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 continue;
             }
 
+            let eip7702_barrier_nonce = cleaned_results
+                .iter()
+                .filter(|borrowed| is_eip7702_request(&borrowed.user_request))
+                .map(|borrowed| borrowed.signed_transaction.tx().nonce())
+                .max();
+
             // Move prepared transactions to borrowed state with incremented nonces
             self.store
                 .atomic_move_pending_to_borrowed_with_incremented_nonces(
@@ -559,6 +660,23 @@ impl<C: Chain> EoaExecutorWorker<C> {
                         .collect::<Vec<_>>(),
                 )
                 .await?;
+
+            // Persist the barrier only after the durable borrowed reservation commits
+            // (a crash between move and health update is covered by recover_borrowed_state,
+            // which persists the barrier before promoting any borrowed type-4 tx).
+            let mut previous_barrier = None;
+            let mut updated_barrier = None;
+            if let Some(barrier_nonce) = eip7702_barrier_nonce {
+                let mut health = self.get_eoa_health().await?;
+                previous_barrier = health.eip7702_barrier_nonce;
+                let updated =
+                    previous_barrier.map_or(barrier_nonce, |existing| existing.max(barrier_nonce));
+                if previous_barrier != Some(updated) {
+                    health.eip7702_barrier_nonce = Some(updated);
+                    self.store.update_health_data(&health).await?;
+                    updated_barrier = Some(updated);
+                }
+            }
 
             // Authorize ranges in order and preserve the order of the results,
             // even if later RPCs finish before earlier ones.
@@ -579,6 +697,21 @@ impl<C: Chain> EoaExecutorWorker<C> {
                 (processing_report.moved_to_submitted + processing_report.retained_uncertain)
                     as u64,
             );
+
+            if let Some(barrier_nonce) = updated_barrier {
+                if processing_report.retained_uncertain > 0
+                    || self.store.type4_barrier(barrier_nonce).await?.reserved
+                {
+                    break;
+                }
+                let mut health = self.get_eoa_health().await?;
+                if health.eip7702_barrier_nonce == Some(barrier_nonce) {
+                    health.eip7702_barrier_nonce = previous_barrier;
+                    self.store.update_health_data(&health).await?;
+                }
+            } else if eip7702_barrier_nonce.is_some() {
+                break;
+            }
 
             if retryable_failure {
                 break; // The valid prefix was sent; retain/yield its unsigned suffix.
