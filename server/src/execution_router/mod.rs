@@ -440,16 +440,14 @@ impl ExecutionRouter {
                 SigningCredential::SolanaEnvironment { .. }
             )
         {
-            engine_executors::solana_executor::worker::instruction_transaction(
+            engine_executors::solana_executor::preflight_instructions(
                 &input.instructions,
                 &transaction_id,
+                signer_address,
                 request.execution_options.compute_unit_limit,
-                request.execution_options.priority_fee.as_ref().map(|_| 0),
+                request.execution_options.priority_fee,
             )
-            .to_versioned_transaction(signer_address, solana_hash::Hash::default())
-            .map_err(|error| EngineError::ValidationError {
-                message: error.to_string(),
-            })?;
+            .map_err(|message| EngineError::ValidationError { message })?;
         }
 
         let transaction = SolanaTransactionOptions {

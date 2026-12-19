@@ -7,7 +7,7 @@ use engine_core::{
         SolanaPriorityFee,
     },
 };
-use engine_executors::solana_executor::worker::instruction_transaction;
+use engine_executors::solana_executor::preflight_instructions;
 use engine_solana_core::transaction::{
     InstructionDataEncoding, SolanaAccountMeta, SolanaInstructionData, SolanaTransactionInput,
 };
@@ -23,8 +23,11 @@ pub struct SolanaPoolRequest {
     pub idempotency_key: String,
     transfer: Option<NativeTransfer>,
     instructions: Option<Vec<PoolInstruction>>,
+    /// Omit for automatic sizing with adaptive pricing.
     compute_unit_limit: Option<u32>,
+    /// Legacy fixed CU price. Mutually exclusive with priorityFee.
     micro_lamports_per_unit: Option<u64>,
+    priority_fee: Option<SolanaPriorityFee>,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -120,6 +123,15 @@ impl SolanaPoolRequest {
         if self.compute_unit_limit == Some(0) {
             return Err(invalid("computeUnitLimit must be positive"));
         }
+        let priority_fee = match (self.priority_fee, self.micro_lamports_per_unit) {
+            (Some(_), Some(_)) => {
+                return Err(invalid("Use either priorityFee or microLamportsPerUnit"));
+            }
+            (None, Some(micro_lamports_per_unit)) => Some(SolanaPriorityFee::Manual {
+                micro_lamports_per_unit,
+            }),
+            (fee, None) => fee,
+        };
         let instructions = match (self.transfer, self.instructions) {
             (Some(transfer), None) => vec![transfer.resolve(payer)?],
             (None, Some(items)) if !items.is_empty() => items
@@ -134,14 +146,14 @@ impl SolanaPoolRequest {
         };
         // Compile the same message shape, including the engine memo. A dummy
         // blockhash and signature have their final wire sizes. No signing occurs.
-        let tx = instruction_transaction(
+        let tx = preflight_instructions(
             &instructions,
             &self.idempotency_key,
+            payer,
             self.compute_unit_limit,
-            self.micro_lamports_per_unit,
+            priority_fee,
         )
-        .to_versioned_transaction(payer, solana_hash::Hash::default())
-        .map_err(|_| invalid("Invalid Solana instructions, durable nonce or packet over 1232 bytes including the ID memo"))?;
+        .map_err(|message| invalid(&message))?;
         if tx.signatures.len() != 1 {
             return Err(invalid("Pools require one payer and a recent blockhash"));
         }
@@ -153,11 +165,7 @@ impl SolanaPoolRequest {
                 chain_id: self.chain_id,
                 max_blockhash_retries: 0,
                 commitment: CommitmentLevel::Finalized,
-                priority_fee: self.micro_lamports_per_unit.map(|micro_lamports_per_unit| {
-                    SolanaPriorityFee::Manual {
-                        micro_lamports_per_unit,
-                    }
-                }),
+                priority_fee,
                 compute_unit_limit: self.compute_unit_limit,
             },
             webhook_options: vec![],

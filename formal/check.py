@@ -100,6 +100,7 @@ PROTOCOL_ROOTS = {
     "executors/src/finality_observations.rs",
     "executors/src/finality_tests.rs",
     "executors/src/lib.rs",
+    "executors/src/metrics.rs",
     "executors/src/metrics/operations.rs",
     "executors/src/receipt_poll_tests.rs",
     "executors/src/recovery.rs",

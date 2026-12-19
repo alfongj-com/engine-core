@@ -2706,6 +2706,7 @@ dependencies = [
  "serde_with",
  "sha2 0.10.9",
  "solana-commitment-config",
+ "solana-compute-budget-interface",
  "solana-hash 3.1.0",
  "solana-keypair",
  "solana-message",

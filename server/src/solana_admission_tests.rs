@@ -429,3 +429,46 @@ async fn aborted_terminal_commit_wrong_identity_and_existing_attempt_cannot_expi
     assert!((1..=60).contains(&f.redis.clone().ttl::<_, i64>(&admission).await.unwrap()));
     f.cleanup().await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable Redis in TEST_REDIS_URL"]
+async fn adaptive_pool_admission_pins_cap_target_and_payer_before_quoting() {
+    use engine_core::execution_options::solana::SolanaPriorityFee;
+    let f = Fixture::new().await;
+    let mut data = f.data.clone();
+    data.signing_credential = SigningCredential::SolanaPool {
+        pool: "payments".into(),
+        public_key: data.transaction.execution_options.signer_address,
+    };
+    let fee = |target_slots, max_lamports| {
+        Some(SolanaPriorityFee::Adaptive {
+            target_slots,
+            max_lamports,
+        })
+    };
+    data.transaction.execution_options.priority_fee = fee(2, u64::MAX);
+    f.admit(&data).await.unwrap();
+    let encoded = serde_json::to_vec(&data).unwrap();
+    let retry = serde_json::from_slice(&encoded).unwrap();
+    f.admit(&retry).await.unwrap();
+    for changed_fee in [
+        fee(2, u64::MAX - 1),
+        fee(3, u64::MAX),
+        Some(SolanaPriorityFee::Auto),
+        None,
+    ] {
+        let mut changed = data.clone();
+        changed.transaction.execution_options.priority_fee = changed_fee;
+        assert!(f.admit(&changed).await.is_err());
+    }
+    let mut changed = data.clone();
+    let public_key = Pubkey::new_unique();
+    changed.signing_credential = SigningCredential::SolanaPool {
+        pool: "payments".into(),
+        public_key,
+    };
+    changed.transaction.execution_options.signer_address = public_key;
+    assert!(f.admit(&changed).await.is_err());
+    assert_eq!(f.queue.count(JobStatus::Pending).await.unwrap(), 1);
+    f.cleanup().await;
+}
