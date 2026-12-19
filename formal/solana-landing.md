@@ -80,6 +80,26 @@ cover the following decisions.
   keeps its initial estimate. The RPC adapter enforces unique slots and
   sorts samples before applying these rules.
 
+### Exact cap arithmetic for all inputs
+
+The [integer specification](solana-quote.smt2) checks the division identity
+independently of Rust. It ranges over every legal limit and all unsigned
+64-bit caps, desired prices and alternative prices. For a positive divisor
+and a nonnegative numerator, SMT integer division has the same floor
+semantics as the unsigned division in `unit_ceiling`.
+
+Z3 checks that the intermediate values fit, the wire inequality is
+equivalent to rounding the charge up to whole lamports, the quotient is
+the floor and the clipped price fits. No larger affordable price can be
+at or below the desired bid. At 1,400,000 CU and a cap of one lamport,
+for example, the highest affordable price is zero.
+
+This is a theorem about clipping **a given bid**. The choice of bid can
+still be too high or too low for the market. The SMT file defines its own
+formula. Kani checks the production operands, clipping and signed cap guard.
+The link between the two assumes Rust's unsigned division semantics and
+manual correspondence of the one-line division with the formula.
+
 ## Concrete evidence and limits
 
 The [worker](../executors/src/solana_executor/worker.rs) validates the actual
@@ -119,6 +139,18 @@ cargo test --locked --manifest-path formal/rust/Cargo.toml every_solana_limit
 cargo test --locked -p engine-executors --lib solana_executor::landing::tests
 cargo test --locked -p thirdweb-engine --lib http::routes::pools::tests
 ```
+
+The supplementary integer check runs separately with Z3 (tested with
+4.13.4 and 5.5.0). From the repository root run
+
+```sh
+z3 -T:30 formal/solana-quote.smt2
+```
+
+Expect five named `unsat` results followed by four `sat` results. The
+latter include two boundary witnesses and counterexamples to rounding
+the ceiling up and lowering the price by one. Treat any other result,
+timeout or solver error as a failure.
 
 For live loopback checks, use the [fault scenarios](../LOCAL_TESTING.md#fault-scenarios)
 and the [congestion benchmark](../docs/benchmarks/solana-landing.md).

@@ -64,7 +64,7 @@ and local chains.
 | ERC-4337 receipts | A lost send response or accepted replacement cannot change the winning hash or turn a revert into success. | [UserOpReceipt and the Rust event check](user-operations.md#useropreceipt) |
 | EVM recovery | One intent per active nonce; crash retains attempts; absent receipts cannot cause a second execution; reverted receipt is failure | [EVM model](eoa.md) |
 | EVM allocator cleanup | Old retained receipts cannot rewind allocation below observed consumed count; outstanding reservations stay below the next nonce | [Allocator model](nonce-allocator.md) |
-| Solana adaptive pricing | Payer isolation, rounded priority cap, immutable dispatch and bounded feedback | [SolanaLanding and Rust proofs](solana-landing.md) |
+| Solana adaptive pricing | Payer isolation, rounded priority cap, immutable dispatch and bounded feedback | [SolanaLanding, Rust proofs and integer specification](solana-landing.md) |
 | Solana preparation | Both fresh input forms must fit one packet and use a recent blockhash. Missing keys park unsigned jobs until restoration. | [Preparation model](solana.md#before-signing) |
 | Solana recovery | Persist before send; retries keep signed identity; expiry/absence preserves evidence; fenced cleanup; exact journal-wire restoration with cumulative recovery grants | [Solana worker model](solana.md), [retained-attempt model](retained-solana.md) |
 | Solana progress | A signed job settles or parks under fair scheduling. A crash on the last read can prevent settlement. | [Assumptions and counterexamples](solana.md#conditional-progress) |
@@ -106,8 +106,9 @@ a TPS target or composes automatically into a whole-service proof.
 Use Python 3.9+ and Java 11+ for TLC, Kani 0.68.0 for the Rust proofs and
 [the Rust toolchain and Redis](../LOCAL_TESTING.md#tools) for model replay.
 Install the verifier once with `cargo install --locked kani-verifier --version 0.68.0`
-and `cargo kani setup`. From the repository root, run `just verify` for all
-the checks or use the commands below.
+and `cargo kani setup`. From the repository root, run `just verify` for the
+standard suite or use the commands below. The [supplementary Solana
+integer proof](solana-landing.md#reproduce) uses Z3 separately.
 
 The runner downloads TLC 1.7.4 from its official release. Set `JAVA` or
 `TLA_JAR` to use existing installations. Both paths enforce the pinned jar digest.
