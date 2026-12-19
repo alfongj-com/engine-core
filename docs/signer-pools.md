@@ -224,8 +224,15 @@ This is the same System Program transfer encoded as an instruction.
 ```
 
 Only `$payer` may sign. Use literal public keys for non-signers. Encodings
-are `hex` or `base64`. Optional top-level `computeUnitLimit` and
-`microLamportsPerUnit` set the compute budget. Engine compiles a recent-blockhash
+are `hex` or `base64`.
+
+For [automatic sizing and a capped priority fee](solana-landing.md), add
+`"priorityFee": {"type":"adaptive","targetSlots":2,"maxLamports":5000}`
+at the top level of either body. Use `maxLamports: 0` for sizing alone.
+An explicit `computeUnitLimit` skips simulation. To set a fixed bid, use
+`microLamportsPerUnit` in place of `priorityFee`.
+
+Engine compiles a recent-blockhash
 transaction and adds a public memo containing the ID. Keep IDs free of
 personal information and secrets. The entire signed message including the
 memo must fit in 1,232 bytes. Precompiled transactions, extra signers and

@@ -1,5 +1,8 @@
 # Production fee arithmetic proofs
 
+This page covers EVM fees. See [Solana pricing and caps](solana-landing.md)
+for adaptive priority fees.
+
 ## Scope and code connection
 
 [Transaction construction](../executors/src/eoa/worker/transaction.rs)
@@ -96,8 +99,8 @@ python3 formal/rust/check.py --output-dir formal/rust/results
 ```
 
 The [runner](rust/check.py) pins the verifier and checks the full harness
-inventory, including all eight fee proofs. It records source hashes, commands,
-checks and timings. It defaults to three parallel harnesses with a 300-second
+inventory, including EVM and Solana fee proofs. It records source hashes,
+commands, checks and timings. It defaults to two parallel harnesses with a 300-second
 timeout per harness. Generated logs, results and build products are ignored.
 
 Two arithmetic controls remove a cap and replace saturating multiplication

@@ -85,6 +85,19 @@ Only a chain-ID check may reach that endpoint. Restoring the right RPC must
 let the original work finish without another client submission. Use
 `just recovery` to run this case on both chains.
 
+## Solana landing under congestion
+
+With the [local tools](#tools), run a short comparison of a transfer's
+inclusion slot and actual fee with and without adaptive pricing.
+
+```sh
+just landing --members 5 --arms default sized adaptive --slots 12 --batch 6
+```
+
+Each trial starts a disposable validator and shares the recipient with a
+competing workload. See [the full comparison](docs/benchmarks/solana-landing.md)
+to change the workload, try a burst of higher prices or compare builds.
+
 ## Tools
 
 The [chain tuner](docs/tuning.md) uses the same local tools as the demo.
@@ -164,9 +177,11 @@ python3 scripts/local_eoa_reorg.py --report "$out/reorg.json"
 python3 scripts/local_redis_disaster.py --loss flush --report "$out/loss.json"
 python3 scripts/local_redis_disaster.py --loss rollback --report "$out/rollback.json"
 python3 scripts/local_solana_recovery.py --solana-bin-dir "$SOLANA_BIN_DIR" --report "$out/solana.json"
+python3 scripts/local_solana_recovery.py --solana-bin-dir "$SOLANA_BIN_DIR" --adaptive \
+  --transactions 8 --drop-attempts-on-restart --rebuild-queues --report "$out/adaptive.json"
 ```
 
-Set `SOLANA_BIN_DIR` to the Agave binary directory for the last command. If
+Set `SOLANA_BIN_DIR` to the Agave binary directory for the Solana commands. If
 a harness reports unresolved state, preserve its artifacts and logs for
 diagnosis. Never clear a safety fence to make a scenario pass.
 

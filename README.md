@@ -76,6 +76,16 @@ median time to settle the same 6,000 transfers fell by **57% on EVM**
 and **71% on Solana** on the original single-signer routes.
 [Reproduce the trials](docs/benchmarks/README.md)
 
+### What happens when Solana is congested?
+
+On a local validator with one, five and ten payers writing to a busy
+recipient, automatic sizing landed **6,912 of 6,912** simple transfers
+within two slots at 16 requests per slot. The default landed 150 at
+the same fee. At **48 requests per slot**, sizing alone landed 897 of
+5,184 on time. Adding capped priority bids landed **5,184 of 5,184**.
+[Compare landing rates and costs](docs/benchmarks/solana-landing.md) ·
+[Choose a fee policy](docs/solana-landing.md)
+
 ## Size a pool for your chain
 
 With the [local tools](LOCAL_TESTING.md#tools) installed, pick a chain ID
@@ -152,7 +162,10 @@ HTTP `202` returns the transaction ID and selected sender. Poll
 `GET /v1/pools/payments/transactions/invoice-1042` with the same header
 for the outcome. For higher volume, [check up to 32 IDs together](docs/signer-pools.md#read-several-results-together).
 [Solana transfers and instructions](docs/signer-pools.md#solana) use the
-same workflow.
+same workflow. For automatic compute sizing and a two-slot target, add
+`"priorityFee": {"type":"adaptive","targetSlots":2,"maxLamports":5000}`
+to the request. Use `maxLamports: 0` to size without paying a priority fee.
+[Solana request examples](docs/solana-landing.md#send-through-a-pool)
 
 ## What survives a crash?
 

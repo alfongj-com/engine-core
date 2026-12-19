@@ -15,6 +15,7 @@
 | Configure endpoints, understand the other API routes or tune workers | [Operations](operations.md) · [Network requirements](design/chain-compatibility.md) |
 | Upgrade an existing journal and keep fixed signers | [Upgrade steps](operations.md#upgrade-an-existing-journal) · [Rust callers](operations.md#rust-integration-compatibility) |
 | Upgrade a deployment that predates the journal | [Legacy upgrade](upgrade-from-legacy.md) · [Replay identity migration](replay-migration.md) |
+| Cap Solana priority fees and choose a target in slots | [Landing guide](solana-landing.md) · [Congestion results](benchmarks/solana-landing.md) |
 | Compare one signer with a pool | [Measured throughput](performance.md) · [Benchmark design](design/testing-and-benchmarks.md) |
 | Choose the number of signers, EVM window or Solana workers for a target rate | [Tune a chain](tuning.md) |
 

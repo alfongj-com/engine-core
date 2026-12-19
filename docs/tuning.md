@@ -101,6 +101,27 @@ confirmation polling can matter more than payer count. All tests use
 controls the expected genesis for calibration. Without calibration the
 three labels run the same local workload.
 
+### Tune a Solana priority budget
+
+After choosing a pool size, hold the workload steady and compare inclusion
+and cost under contention. This example uses five payers, six requests
+per slot, a transfer plus a 240-byte memo and a two-slot target.
+
+```sh
+just landing --members 5 --arms sized adaptive --batch 6 --slots 48 \
+  --target 2 --cap 50000 --work-bytes 240
+```
+
+`sized` spends zero on priority. `adaptive` can spend up to 50,000 lamports
+per transaction here. Try lower caps with the same offered load and compare
+the fraction on time and fees per success. Include late and failed sends
+in the denominator for the on-time rate. If neither meets the target, check
+queue delay and account contention before increasing the budget. Change
+`--work-bytes` to `0` for a plain transfer. Add `--price 125000 --surge 400000`
+to change competitors’ bids in the middle third. These are local scenarios.
+Validate the [fee settings](solana-landing.md) on your own workload before
+relying on a [measured rate](benchmarks/solana-landing.md).
+
 ## Use your RPC
 
 Set `ENGINE_TUNE_RPC_URL` through your secret manager and opt in explicitly.
