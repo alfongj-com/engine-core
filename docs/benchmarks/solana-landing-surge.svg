@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 528" width="960" height="528" role="img" aria-labelledby="title desc">
+<title id="title">Solana transfers landing within two slots during a price surge</title>
+<desc>Five local payers. Each bar shows timely inclusion for one scheduled batch across three trials. Starting bid landed 761 of 1,296 on time at an average cost of 19,500 lamports per success. Full budget landed 1,296 of 1,296 on time at an average cost of 55,000 lamports per success. Adaptive landed 1,265 of 1,296 on time at an average cost of 32,147 lamports per success.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+.paper{fill:#f9faf8}.ink{fill:#132c38}.quiet{fill:#435b6a}.base{fill:#7f92a3}.primary{fill:#057864}.track{fill:#e2e9ec}.peak{fill:#f4e5ce}.peaktext{fill:#90511a}
+@media(prefers-color-scheme:dark){.paper{fill:#12212b}.ink{fill:#ecf3f7}.quiet{fill:#b4c6d2}.base{fill:#a7baca}.primary{fill:#5eddb4}.track{fill:#253a49}.peak{fill:#4b3925}.peaktext{fill:#ffca89}}
+</style>
+<rect width="960" height="528" rx="16" class="paper"/>
+<text x="26" y="44" class="ink" font-size="29" font-weight="650" text-anchor="start">Solana transfers landing within two slots</text>
+<text x="26" y="76" class="quiet" font-size="18" font-weight="400" text-anchor="start">Five payers · Six requests per slot · Three runs · 1,296 transfers per policy</text>
+<text x="26" y="120" class="ink" font-size="16" font-weight="600" text-anchor="start">Competing bid</text>
+<text x="26" y="141" class="quiet" font-size="15" font-weight="400" text-anchor="start">µ-lamports / CU</text>
+<text x="916" y="120" class="ink" font-size="16" font-weight="600" text-anchor="end">Overall</text>
+<text x="916" y="141" class="quiet" font-size="15" font-weight="400" text-anchor="end">Fee / success</text>
+<rect x="193" y="99" width="192" height="48" rx="5" class="track"/>
+<text x="289" y="129" class="ink" font-size="19" font-weight="600" text-anchor="middle">125,000</text>
+<rect x="389" y="99" width="192" height="48" rx="5" class="peak"/>
+<text x="485" y="129" class="peaktext" font-size="19" font-weight="600" text-anchor="middle">400,000</text>
+<rect x="585" y="99" width="192" height="48" rx="5" class="track"/>
+<text x="681" y="129" class="ink" font-size="19" font-weight="600" text-anchor="middle">125,000</text>
+<text x="26" y="190" class="ink" font-size="20" font-weight="650" text-anchor="start">Starting bid</text>
+<text x="26" y="213" class="quiet" font-size="15" font-weight="400" text-anchor="start">Main · 125k / CU</text>
+<text x="916" y="193" class="ink" font-size="24" font-weight="650" text-anchor="end">58.7%</text>
+<text x="916" y="216" class="quiet" font-size="17" font-weight="500" text-anchor="end">19,500</text>
+<rect x="193" y="166" width="192" height="56" class="track"/>
+<path class="base" d="M193.5 222v-56.000h7v56.000zM201.5 222v-56.000h7v56.000zM209.5 222v-56.000h7v56.000zM217.5 222v-56.000h7v56.000zM225.5 222v-56.000h7v56.000zM233.5 222v-56.000h7v56.000zM241.5 222v-56.000h7v56.000zM249.5 222v-56.000h7v56.000zM257.5 222v-56.000h7v56.000zM265.5 222v-56.000h7v56.000zM273.5 222v-56.000h7v56.000zM281.5 222v-56.000h7v56.000zM289.5 222v-56.000h7v56.000zM297.5 222v-56.000h7v56.000zM305.5 222v-56.000h7v56.000zM313.5 222v-56.000h7v56.000zM321.5 222v-56.000h7v56.000zM329.5 222v-56.000h7v56.000zM337.5 222v-56.000h7v56.000zM345.5 222v-56.000h7v56.000zM353.5 222v-56.000h7v56.000zM361.5 222v-56.000h7v56.000zM369.5 222v-56.000h7v56.000zM377.5 222v-37.333h7v37.333z"><title>Starting bid · 426 of 432 on time</title></path>
+<text x="289" y="245" class="ink" font-size="17" font-weight="600" text-anchor="middle">98.6%</text>
+<rect x="389" y="166" width="192" height="56" class="track"/>
+<path class="base" d="M389.5 222v-18.667h7v18.667zM397.5 222v-0.000h7v0.000zM405.5 222v-18.667h7v18.667zM413.5 222v-28.000h7v28.000zM421.5 222v-12.444h7v12.444zM429.5 222v-3.111h7v3.111zM437.5 222v-3.111h7v3.111zM445.5 222v-24.889h7v24.889zM453.5 222v-0.000h7v0.000zM461.5 222v-3.111h7v3.111zM469.5 222v-6.222h7v6.222zM477.5 222v-15.556h7v15.556zM485.5 222v-6.222h7v6.222zM493.5 222v-0.000h7v0.000zM501.5 222v-3.111h7v3.111zM509.5 222v-6.222h7v6.222zM517.5 222v-6.222h7v6.222zM525.5 222v-3.111h7v3.111zM533.5 222v-0.000h7v0.000zM541.5 222v-0.000h7v0.000zM549.5 222v-3.111h7v3.111zM557.5 222v-3.111h7v3.111zM565.5 222v-0.000h7v0.000zM573.5 222v-6.222h7v6.222z"><title>Starting bid · 55 of 432 on time</title></path>
+<text x="485" y="245" class="ink" font-size="17" font-weight="600" text-anchor="middle">12.7%</text>
+<rect x="585" y="166" width="192" height="56" class="track"/>
+<path class="base" d="M585.5 222v-3.111h7v3.111zM593.5 222v-6.222h7v6.222zM601.5 222v-0.000h7v0.000zM609.5 222v-6.222h7v6.222zM617.5 222v-3.111h7v3.111zM625.5 222v-3.111h7v3.111zM633.5 222v-9.333h7v9.333zM641.5 222v-0.000h7v0.000zM649.5 222v-0.000h7v0.000zM657.5 222v-56.000h7v56.000zM665.5 222v-56.000h7v56.000zM673.5 222v-56.000h7v56.000zM681.5 222v-56.000h7v56.000zM689.5 222v-56.000h7v56.000zM697.5 222v-56.000h7v56.000zM705.5 222v-56.000h7v56.000zM713.5 222v-56.000h7v56.000zM721.5 222v-56.000h7v56.000zM729.5 222v-56.000h7v56.000zM737.5 222v-56.000h7v56.000zM745.5 222v-56.000h7v56.000zM753.5 222v-56.000h7v56.000zM761.5 222v-56.000h7v56.000zM769.5 222v-56.000h7v56.000z"><title>Starting bid · 280 of 432 on time</title></path>
+<text x="681" y="245" class="ink" font-size="17" font-weight="600" text-anchor="middle">64.8%</text>
+<text x="26" y="291" class="ink" font-size="20" font-weight="650" text-anchor="start">Full budget</text>
+<text x="26" y="314" class="quiet" font-size="15" font-weight="400" text-anchor="start">Main · 50k cap</text>
+<text x="916" y="294" class="ink" font-size="24" font-weight="650" text-anchor="end">100%</text>
+<text x="916" y="317" class="quiet" font-size="17" font-weight="500" text-anchor="end">55,000</text>
+<rect x="193" y="267" width="192" height="56" class="track"/>
+<path class="base" d="M193.5 323v-56.000h7v56.000zM201.5 323v-56.000h7v56.000zM209.5 323v-56.000h7v56.000zM217.5 323v-56.000h7v56.000zM225.5 323v-56.000h7v56.000zM233.5 323v-56.000h7v56.000zM241.5 323v-56.000h7v56.000zM249.5 323v-56.000h7v56.000zM257.5 323v-56.000h7v56.000zM265.5 323v-56.000h7v56.000zM273.5 323v-56.000h7v56.000zM281.5 323v-56.000h7v56.000zM289.5 323v-56.000h7v56.000zM297.5 323v-56.000h7v56.000zM305.5 323v-56.000h7v56.000zM313.5 323v-56.000h7v56.000zM321.5 323v-56.000h7v56.000zM329.5 323v-56.000h7v56.000zM337.5 323v-56.000h7v56.000zM345.5 323v-56.000h7v56.000zM353.5 323v-56.000h7v56.000zM361.5 323v-56.000h7v56.000zM369.5 323v-56.000h7v56.000zM377.5 323v-56.000h7v56.000z"><title>Full budget · 432 of 432 on time</title></path>
+<text x="289" y="346" class="ink" font-size="17" font-weight="600" text-anchor="middle">100%</text>
+<rect x="389" y="267" width="192" height="56" class="track"/>
+<path class="base" d="M389.5 323v-56.000h7v56.000zM397.5 323v-56.000h7v56.000zM405.5 323v-56.000h7v56.000zM413.5 323v-56.000h7v56.000zM421.5 323v-56.000h7v56.000zM429.5 323v-56.000h7v56.000zM437.5 323v-56.000h7v56.000zM445.5 323v-56.000h7v56.000zM453.5 323v-56.000h7v56.000zM461.5 323v-56.000h7v56.000zM469.5 323v-56.000h7v56.000zM477.5 323v-56.000h7v56.000zM485.5 323v-56.000h7v56.000zM493.5 323v-56.000h7v56.000zM501.5 323v-56.000h7v56.000zM509.5 323v-56.000h7v56.000zM517.5 323v-56.000h7v56.000zM525.5 323v-56.000h7v56.000zM533.5 323v-56.000h7v56.000zM541.5 323v-56.000h7v56.000zM549.5 323v-56.000h7v56.000zM557.5 323v-56.000h7v56.000zM565.5 323v-56.000h7v56.000zM573.5 323v-56.000h7v56.000z"><title>Full budget · 432 of 432 on time</title></path>
+<text x="485" y="346" class="ink" font-size="17" font-weight="600" text-anchor="middle">100%</text>
+<rect x="585" y="267" width="192" height="56" class="track"/>
+<path class="base" d="M585.5 323v-56.000h7v56.000zM593.5 323v-56.000h7v56.000zM601.5 323v-56.000h7v56.000zM609.5 323v-56.000h7v56.000zM617.5 323v-56.000h7v56.000zM625.5 323v-56.000h7v56.000zM633.5 323v-56.000h7v56.000zM641.5 323v-56.000h7v56.000zM649.5 323v-56.000h7v56.000zM657.5 323v-56.000h7v56.000zM665.5 323v-56.000h7v56.000zM673.5 323v-56.000h7v56.000zM681.5 323v-56.000h7v56.000zM689.5 323v-56.000h7v56.000zM697.5 323v-56.000h7v56.000zM705.5 323v-56.000h7v56.000zM713.5 323v-56.000h7v56.000zM721.5 323v-56.000h7v56.000zM729.5 323v-56.000h7v56.000zM737.5 323v-56.000h7v56.000zM745.5 323v-56.000h7v56.000zM753.5 323v-56.000h7v56.000zM761.5 323v-56.000h7v56.000zM769.5 323v-56.000h7v56.000z"><title>Full budget · 432 of 432 on time</title></path>
+<text x="681" y="346" class="ink" font-size="17" font-weight="600" text-anchor="middle">100%</text>
+<text x="26" y="392" class="primary" font-size="20" font-weight="650" text-anchor="start">Adaptive</text>
+<text x="26" y="415" class="quiet" font-size="15" font-weight="400" text-anchor="start">Automatic bid</text>
+<text x="916" y="395" class="primary" font-size="24" font-weight="650" text-anchor="end">97.6%</text>
+<text x="916" y="418" class="quiet" font-size="17" font-weight="500" text-anchor="end">32,147</text>
+<rect x="193" y="368" width="192" height="56" class="track"/>
+<path class="primary" d="M193.5 424v-56.000h7v56.000zM201.5 424v-56.000h7v56.000zM209.5 424v-56.000h7v56.000zM217.5 424v-56.000h7v56.000zM225.5 424v-56.000h7v56.000zM233.5 424v-56.000h7v56.000zM241.5 424v-56.000h7v56.000zM249.5 424v-56.000h7v56.000zM257.5 424v-56.000h7v56.000zM265.5 424v-56.000h7v56.000zM273.5 424v-56.000h7v56.000zM281.5 424v-56.000h7v56.000zM289.5 424v-56.000h7v56.000zM297.5 424v-56.000h7v56.000zM305.5 424v-56.000h7v56.000zM313.5 424v-56.000h7v56.000zM321.5 424v-56.000h7v56.000zM329.5 424v-56.000h7v56.000zM337.5 424v-56.000h7v56.000zM345.5 424v-56.000h7v56.000zM353.5 424v-56.000h7v56.000zM361.5 424v-56.000h7v56.000zM369.5 424v-56.000h7v56.000zM377.5 424v-37.333h7v37.333z"><title>Adaptive · 426 of 432 on time</title></path>
+<text x="289" y="447" class="primary" font-size="17" font-weight="600" text-anchor="middle">98.6%</text>
+<rect x="389" y="368" width="192" height="56" class="track"/>
+<path class="primary" d="M389.5 424v-18.667h7v18.667zM397.5 424v-15.556h7v15.556zM405.5 424v-56.000h7v56.000zM413.5 424v-56.000h7v56.000zM421.5 424v-56.000h7v56.000zM429.5 424v-56.000h7v56.000zM437.5 424v-56.000h7v56.000zM445.5 424v-56.000h7v56.000zM453.5 424v-56.000h7v56.000zM461.5 424v-56.000h7v56.000zM469.5 424v-56.000h7v56.000zM477.5 424v-56.000h7v56.000zM485.5 424v-56.000h7v56.000zM493.5 424v-56.000h7v56.000zM501.5 424v-56.000h7v56.000zM509.5 424v-56.000h7v56.000zM517.5 424v-56.000h7v56.000zM525.5 424v-56.000h7v56.000zM533.5 424v-56.000h7v56.000zM541.5 424v-56.000h7v56.000zM549.5 424v-56.000h7v56.000zM557.5 424v-56.000h7v56.000zM565.5 424v-56.000h7v56.000zM573.5 424v-56.000h7v56.000z"><title>Adaptive · 407 of 432 on time</title></path>
+<text x="485" y="447" class="primary" font-size="17" font-weight="600" text-anchor="middle">94.2%</text>
+<rect x="585" y="368" width="192" height="56" class="track"/>
+<path class="primary" d="M585.5 424v-56.000h7v56.000zM593.5 424v-56.000h7v56.000zM601.5 424v-56.000h7v56.000zM609.5 424v-56.000h7v56.000zM617.5 424v-56.000h7v56.000zM625.5 424v-56.000h7v56.000zM633.5 424v-56.000h7v56.000zM641.5 424v-56.000h7v56.000zM649.5 424v-56.000h7v56.000zM657.5 424v-56.000h7v56.000zM665.5 424v-56.000h7v56.000zM673.5 424v-56.000h7v56.000zM681.5 424v-56.000h7v56.000zM689.5 424v-56.000h7v56.000zM697.5 424v-56.000h7v56.000zM705.5 424v-56.000h7v56.000zM713.5 424v-56.000h7v56.000zM721.5 424v-56.000h7v56.000zM729.5 424v-56.000h7v56.000zM737.5 424v-56.000h7v56.000zM745.5 424v-56.000h7v56.000zM753.5 424v-56.000h7v56.000zM761.5 424v-56.000h7v56.000zM769.5 424v-56.000h7v56.000z"><title>Adaptive · 432 of 432 on time</title></path>
+<text x="681" y="447" class="primary" font-size="17" font-weight="600" text-anchor="middle">100%</text>
+<text x="26" y="485" class="quiet" font-size="16" font-weight="400" text-anchor="start">Each bar shows 18 transfers on a 0–100% scale. Values below the bars cover each 24-slot phase.</text>
+<text x="26" y="509" class="quiet" font-size="16" font-weight="400" text-anchor="start">Fees include signatures, in lamports. Runs used Agave 4.2.2 on loopback with one shared recipient.</text>
+</svg>

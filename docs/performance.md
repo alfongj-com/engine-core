@@ -9,6 +9,7 @@ printed HTML path. The report works offline with JavaScript disabled.
 | --- | --- |
 | What improved over the previous server? | [Same endpoint and client on both builds](#single-signer-comparison) |
 | How many addresses should I use? | [1, 5, 10 and 256 signers](#throughput-by-signer-count) · [Earlier pool sizes](benchmarks/earlier-pools.md#same-work-different-numbers-of-addresses) |
+| Which Solana bid reduces time to inclusion and what does it cost? | [Landing under congestion](benchmarks/solana-landing.md) · [Request options](solana-landing.md) |
 | Which settings fit my chain and target rate? | [Run the tuner](tuning.md) |
 | Does the server keep up as traffic grows? | [Offers with four passes](#which-offers-passed-four-checks) · [Two minutes](#what-rate-passed-three-times) · [Five minutes](#what-held-for-five-minutes) |
 | Can EVM and Solana share one server? | [Mixed tests and one-hour run](#both-chains-on-one-server) |

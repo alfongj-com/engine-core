@@ -53,12 +53,14 @@ pub enum ExecutorOperation {
     RedisCommit,
     RedisBackoff,
     RedisCounts,
+    RpcGetSignaturesForAddress,
     RpcGetSignatureStatuses,
     StatusLogicalPoll,
     StatusCoordinatorWait,
     RpcGetTransaction,
     RpcGetBlockHeight,
     RpcGetLatestBlockhash,
+    RpcGetSlot,
     RpcIsBlockhashValid,
     RpcGetRecentPrioritizationFees,
     RpcSendTransaction,
@@ -88,12 +90,14 @@ impl ExecutorOperation {
             Self::RedisCommit => "redis_commit",
             Self::RedisBackoff => "redis_backoff",
             Self::RedisCounts => "redis_counts",
+            Self::RpcGetSignaturesForAddress => "rpc_get_signatures_for_address",
             Self::RpcGetSignatureStatuses => "rpc_get_signature_statuses",
             Self::StatusLogicalPoll => "status_logical_poll",
             Self::StatusCoordinatorWait => "status_coordinator_wait",
             Self::RpcGetTransaction => "rpc_get_transaction",
             Self::RpcGetBlockHeight => "rpc_get_block_height",
             Self::RpcGetLatestBlockhash => "rpc_get_latest_blockhash",
+            Self::RpcGetSlot => "rpc_get_slot",
             Self::RpcIsBlockhashValid => "rpc_is_blockhash_valid",
             Self::RpcGetRecentPrioritizationFees => "rpc_get_recent_prioritization_fees",
             Self::RpcSendTransaction => "rpc_send_transaction",
@@ -141,6 +145,8 @@ impl ChainLabel {
 pub(super) struct OperationMetrics {
     duration: HistogramVec,
     status_signatures: HistogramVec,
+    landing_slots: HistogramVec,
+    landing_fees: IntCounterVec,
     backlog: HistogramVec,
     progress: IntCounterVec,
     evm_chains: RwLock<Vec<(u64, Arc<str>)>>,
@@ -163,6 +169,21 @@ impl OperationMetrics {
             ),
             &["chain_id", "transition"],
         )?;
+        let landing_slots = HistogramVec::new(
+            HistogramOpts::new("tw_engine_executor_solana_adaptive_landing_slots",
+                "Processed quote slot to finalized inclusion slot for observed adaptive transactions")
+                .buckets(vec![0., 1., 2., 3., 4., 8., 16., 32., 64., 128.]),
+            &["chain_id", "outcome"],
+        )?;
+        let landing_fees = IntCounterVec::new(
+            Opts::new(
+                "tw_engine_executor_solana_adaptive_fee_lamports_total",
+                "Receipt fees including base fees for observed adaptive transactions",
+            ),
+            &["chain_id", "outcome"],
+        )?;
+        registry.register(Box::new(landing_slots.clone()))?;
+        registry.register(Box::new(landing_fees.clone()))?;
         registry.register(Box::new(duration.clone()))?;
         registry.register(Box::new(status_signatures.clone()))?;
         registry.register(Box::new(backlog.clone()))?;
@@ -170,6 +191,8 @@ impl OperationMetrics {
         Ok(Self {
             duration,
             status_signatures,
+            landing_slots,
+            landing_fees,
             backlog,
             progress,
             evm_chains: RwLock::new(Vec::new()),
@@ -283,6 +306,29 @@ pub fn record_status_request_signatures(chain: MetricChain, count: usize) {
         .status_signatures
         .with_label_values(&[chain.as_str()])
         .observe(count as f64);
+}
+
+pub(crate) fn record_adaptive_landing(
+    chain: SolanaChainId,
+    delay: u64,
+    target: u8,
+    success: bool,
+    fee: u64,
+) {
+    let metrics = super::get_operation_metrics();
+    let outcome = if !success {
+        "reverted"
+    } else if delay <= u64::from(target) {
+        "on_target"
+    } else {
+        "late"
+    };
+    let labels = &[chain.as_str(), outcome];
+    metrics
+        .landing_slots
+        .with_label_values(labels)
+        .observe(delay as f64);
+    metrics.landing_fees.with_label_values(labels).inc_by(fee);
 }
 
 pub(crate) fn record_eoa_cycle(chain: u64, result: &crate::eoa::worker::EoaExecutorWorkerResult) {

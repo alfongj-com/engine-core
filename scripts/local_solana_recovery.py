@@ -108,7 +108,9 @@ def stop(proc, crash=False):
 
 
 class FaultProxy:
-    def __init__(self, upstream, rpc_port):
+    def __init__(self, upstream, rpc_port, adaptive=False):
+        self.quotes = 0
+        self.simulations = 0
         self.upstream = upstream
         self.lock = threading.Lock()
         self.hide_statuses = True
@@ -128,7 +130,19 @@ class FaultProxy:
                     assert 0 < length <= 65536
                     body = json.loads(self.rfile.read(length))
                     method = body["method"]
-                    if method == "getSignatureStatuses":
+                    if adaptive and method in ("getRecentPrioritizationFees", "simulateTransaction"):
+                        with owner.lock:
+                            assert owner.drop_responses, "Recovery tried to reprice or resimulate"
+                            owner.quotes += method == "getRecentPrioritizationFees"
+                            owner.simulations += method == "simulateTransaction"
+                    if adaptive and method == "getRecentPrioritizationFees":
+                        # Force clipping of a wildly overpriced quote. The actual
+                        # simulation, signature, preflight and receipt use Agave.
+                        _, slot = request(owner.upstream, {"id": 1, "jsonrpc": "2.0",
+                            "method": "getSlot", "params": [{"commitment": "processed"}]})
+                        response = {"jsonrpc": "2.0", "id": body["id"], "result": [
+                            {"slot": slot["result"] - 1, "prioritizationFee": 2**64 - 1}]}
+                    elif method == "getSignatureStatuses":
                         assert body["params"][1]["searchTransactionHistory"] is True
                         with owner.lock:
                             hide = owner.hide_statuses
@@ -185,6 +199,7 @@ class FaultProxy:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transactions", type=int, default=12)
+    parser.add_argument("--adaptive", action="store_true", help="Clip an extreme quote, crash, and forbid repricing")
     parser.add_argument("--rebuild-queues", action="store_true", help="Delete stopped queue/admission/attempt projections and rebuild twice from retained journal")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--rust-log", default="info", help="Engine log filter; use debug to verify credential redaction")
@@ -265,7 +280,7 @@ def run_scenario(args):
                   label="local faucet finalization")
         initial_payer = rpc("getBalance", [payer, {"commitment": "finalized"}])["value"]
         initial_recipient = rpc("getBalance", [recipient, {"commitment": "finalized"}])["value"]
-        proxy = FaultProxy(upstream, proxy_port)
+        proxy = FaultProxy(upstream, proxy_port, args.adaptive)
         token = uuid.uuid4().hex + uuid.uuid4().hex
         sentinel = "LOCAL_RPC_SECRET_" + uuid.uuid4().hex
         env = os.environ.copy()
@@ -295,6 +310,9 @@ def run_scenario(args):
             "data": base64.b64encode(struct.pack("<IQ", 2, lamports)).decode(), "encoding": "base64"}],
             "executionOptions": {"signerAddress": payer, "chainId": "solana:local", "commitment": "finalized"}}
             for i in range(args.transactions)]
+        if args.adaptive:
+            for payload in payloads:
+                payload["executionOptions"]["priorityFee"] = {"type": "adaptive", "maxLamports": 713, "targetSlots": 2}
         def send(payload):
             status, body = request(base + "/v1/solana/transaction", payload, {"x-engine-signing-token": token})
             assert status == 202, body
@@ -381,6 +399,8 @@ def run_scenario(args):
             assert receipt["meta"]["err"] is None
             index = receipt["transaction"]["message"]["accountKeys"].index(recipient)
             assert receipt["meta"]["postBalances"][index] - receipt["meta"]["preBalances"][index] == lamports
+            if args.adaptive:
+                assert receipt["meta"]["fee"] == 5_713, "Adaptive priority ceiling was not applied"
             fees += receipt["meta"]["fee"]
         # Duplicate HTTP admission must preserve terminal deduplication and wire identity.
         with proxy.lock:
@@ -405,6 +425,10 @@ def run_scenario(args):
         assert rpc("getBalance", [payer, {"commitment": "finalized"}])["value"] == initial_payer - args.transactions * lamports - fees
         with proxy.lock:
             assert not proxy.errors, proxy.errors
+            if args.adaptive:
+                assert proxy.quotes > 0 and proxy.simulations > 0
+                report.update({"priority_cap": 713, "quotes": proxy.quotes, "simulations": proxy.simulations,
+                               "post_crash_repricing": 0})
             assert sum(item["calls"] for item in proxy.messages.values()) == sends_before_duplicate
             replay_count = sum(item["calls"] - 1 for item in proxy.messages.values())
         stop(process)

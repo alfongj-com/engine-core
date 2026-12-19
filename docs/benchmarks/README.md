@@ -19,6 +19,9 @@ For a quick test of your own machine, run `just benchmark` from the repository r
 [Receipt checks](#evm-receipt-polling-under-load) ·
 [Build identity and checks](#builds-and-verification)
 
+For time to inclusion and actual fees under Solana congestion, see the
+[landing comparison](solana-landing.md) and its [CSV](solana-landing.csv).
+
 ## Read the data
 
 - [single.csv](single.csv) has one row for each build, family and repetition.

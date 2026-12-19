@@ -27,6 +27,7 @@ prometheus = { workspace = true }
 lazy_static = { workspace = true }
 engine-solana-core = { version = "0.1.0", path = "../solana-core" }
 solana-hash = { workspace = true }
+solana-compute-budget-interface = { workspace = true }
 solana-message = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-signature = { workspace = true }

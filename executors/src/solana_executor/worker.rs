@@ -1,5 +1,6 @@
 use super::claim::{self, Action};
 use super::counters::MAX_BROADCASTS_PER_ATTEMPT;
+use super::landing::{self, QuoteError};
 use base64::Engine;
 use engine_core::{
     credentials::SigningCredential,
@@ -84,12 +85,38 @@ pub fn instruction_transaction(
     compute_unit_limit: Option<u32>,
     compute_unit_price: Option<u64>,
 ) -> SolanaTransaction {
-    let mut resolved = Vec::with_capacity(instructions.len() + 1);
+    transaction_with_memo(
+        instructions,
+        format!("thirdweb-engine:{id}"),
+        None,
+        compute_unit_limit,
+        compute_unit_price,
+    )
+}
+
+pub(super) fn transaction_with_memo(
+    instructions: &[SolanaInstructionData],
+    memo: String,
+    loaded_data_limit: Option<u32>,
+    compute_unit_limit: Option<u32>,
+    compute_unit_price: Option<u64>,
+) -> SolanaTransaction {
+    let mut resolved =
+        Vec::with_capacity(instructions.len() + 1 + usize::from(loaded_data_limit.is_some()));
+    if let Some(bytes) = loaded_data_limit {
+        let ix = solana_compute_budget_interface::ComputeBudgetInstruction::set_loaded_accounts_data_size_limit(bytes);
+        resolved.push(SolanaInstructionData {
+            program_id: ix.program_id,
+            accounts: vec![],
+            data: base64::engine::general_purpose::STANDARD.encode(ix.data),
+            encoding: InstructionDataEncoding::Base64,
+        });
+    }
     resolved.extend_from_slice(instructions);
     resolved.push(SolanaInstructionData {
         program_id: spl_memo_interface::v3::id(),
         accounts: vec![],
-        data: base64::engine::general_purpose::STANDARD.encode(format!("thirdweb-engine:{id}")),
+        data: base64::engine::general_purpose::STANDARD.encode(memo),
         encoding: InstructionDataEncoding::Base64,
     });
     SolanaTransaction {
@@ -151,6 +178,9 @@ pub enum SolanaExecutorError {
     #[error("RPC error: {inner_error}")]
     #[serde(rename_all = "camelCase")]
     RpcError { inner_error: EngineError },
+
+    #[error("Adaptive Solana quote unavailable: {reason}")]
+    AdaptiveQuoteUnavailable { reason: String },
 
     #[error("Failed to get priority fees: {inner_error}")]
     #[serde(rename_all = "camelCase")]
@@ -626,35 +656,6 @@ impl SolanaExecutorJobHandler {
             .collect()
     }
 
-    async fn get_compute_unit_price(
-        &self,
-        priority_fee: &SolanaPriorityFee,
-        instructions: &[SolanaInstructionData],
-        rpc_client: &RpcClient,
-        chain_id: &str,
-    ) -> JobResult<u64, SolanaExecutorError> {
-        let writable_accounts = Self::get_writable_accounts(instructions);
-
-        match priority_fee {
-            SolanaPriorityFee::Auto => {
-                self.get_percentile_compute_unit_price(rpc_client, &writable_accounts, 75, chain_id)
-                    .await
-            }
-            SolanaPriorityFee::Manual {
-                micro_lamports_per_unit,
-            } => Ok(*micro_lamports_per_unit),
-            SolanaPriorityFee::Percentile { percentile } => {
-                self.get_percentile_compute_unit_price(
-                    rpc_client,
-                    &writable_accounts,
-                    *percentile,
-                    chain_id,
-                )
-                .await
-            }
-        }
-    }
-
     /// Validate the queue payload once, after acquiring its exact processing
     /// lock. A takeover may have bound a signature while this job waited.
     /// The subsequent broadcast and terminal writes check authority again.
@@ -754,7 +755,8 @@ impl SolanaExecutorJobHandler {
                         && matches!(
                             &result,
                             Err(JobError::Nack {
-                                error: SolanaExecutorError::BlockhashNotVisible,
+                                error: SolanaExecutorError::BlockhashNotVisible
+                                    | SolanaExecutorError::AdaptiveQuoteUnavailable { .. },
                                 ..
                             })
                         )
@@ -958,46 +960,76 @@ impl SolanaExecutorJobHandler {
             SolanaTransactionInput::Serialized(_) => (solana_hash::Hash::default(), None),
         };
 
-        // Build transaction - handle execution options differently for instructions vs serialized
+        let options = &job_data.transaction.execution_options;
+        let mut observation = None;
         let versioned_tx = match &job_data.transaction.input {
-            engine_solana_core::transaction::SolanaTransactionInput::Instructions(i) => {
-                // For instruction-based transactions: calculate priority fees and apply execution options
-                let compute_unit_price = if let Some(priority_fee) =
-                    &job_data.transaction.execution_options.priority_fee
-                {
-                    Some(
-                        self.get_compute_unit_price(
-                            priority_fee,
-                            &i.instructions,
-                            rpc_client,
-                            chain_id_str.as_str(),
-                        )
-                        .await?,
+            SolanaTransactionInput::Instructions(i) => {
+                let build = |compute_unit_price| {
+                    instruction_transaction(
+                        &i.instructions,
+                        transaction_id,
+                        options.compute_unit_limit,
+                        compute_unit_price,
                     )
-                } else {
-                    None
+                    .to_versioned_transaction(signer_address, recent_blockhash)
                 };
-
-                instruction_transaction(
-                    &i.instructions,
-                    transaction_id,
-                    job_data.transaction.execution_options.compute_unit_limit,
-                    compute_unit_price,
-                )
-                .to_versioned_transaction(signer_address, recent_blockhash)
+                let percentile_price = async |percentile| {
+                    self.get_percentile_compute_unit_price(
+                        rpc_client,
+                        &Self::get_writable_accounts(&i.instructions),
+                        percentile,
+                        chain_id_str.as_str(),
+                    )
+                    .await
+                };
+                match options.priority_fee {
+                    None => build(None),
+                    Some(SolanaPriorityFee::Manual {
+                        micro_lamports_per_unit,
+                    }) => build(Some(micro_lamports_per_unit)),
+                    Some(SolanaPriorityFee::Auto) => build(Some(percentile_price(75).await?)),
+                    Some(SolanaPriorityFee::Percentile { percentile }) => {
+                        build(Some(percentile_price(percentile).await?))
+                    }
+                    Some(SolanaPriorityFee::Adaptive { .. }) => {
+                        let (tx, sample) = self
+                            .rpc_cache
+                            .landing
+                            .prepare(rpc_client, job_data, &i.instructions, recent_blockhash)
+                            .await
+                            .map_err(|err| match err {
+                                QuoteError::Invalid(inner_error) => {
+                                    SolanaExecutorError::TransactionBuildFailed { inner_error }
+                                        .fail()
+                                }
+                                QuoteError::Unavailable(reason) => {
+                                    SolanaExecutorError::AdaptiveQuoteUnavailable {
+                                        reason: reason.into(),
+                                    }
+                                    .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last)
+                                }
+                            })?;
+                        observation = sample;
+                        Ok(tx)
+                    }
+                }
                 .map_err(|e| {
-                    error!(
-                        transaction_id = %transaction_id,
-                        error = %e,
-                        "Failed to build transaction from instructions"
-                    );
                     SolanaExecutorError::TransactionBuildFailed {
                         inner_error: e.to_string(),
                     }
                     .fail()
                 })?
             }
-            engine_solana_core::transaction::SolanaTransactionInput::Serialized { .. } => {
+            SolanaTransactionInput::Serialized(_) => {
+                if matches!(
+                    options.priority_fee,
+                    Some(SolanaPriorityFee::Adaptive { .. })
+                ) {
+                    return Err(SolanaExecutorError::TransactionBuildFailed {
+                        inner_error: "Serialized transactions cannot use adaptive pricing".into(),
+                    }
+                    .fail());
+                }
                 // For serialized transactions: ignore execution options to avoid invalidating signatures
                 let solana_tx = SolanaTransaction {
                     input: job_data.transaction.input.clone(),
@@ -1100,6 +1132,12 @@ impl SolanaExecutorJobHandler {
                 SolanaExecutorError::LockLost.nack(Some(LOCK_RETRY_DELAY), RequeuePosition::Last)
             );
         }
+        if let Some(sample) = observation {
+            self.rpc_cache
+                .landing
+                .track(options.chain_id, signature, sample)
+                .await;
+        }
         self.dispatch_persisted(
             rpc_client,
             job_data,
@@ -1152,6 +1190,19 @@ impl SolanaExecutorJobHandler {
             .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last));
         }
         let Some(status) = &statuses.value[0] else {
+            let options = &job_data.transaction.execution_options;
+            if matches!(
+                options.priority_fee,
+                Some(SolanaPriorityFee::Adaptive {
+                    max_lamports: 1..,
+                    ..
+                })
+            ) {
+                self.rpc_cache
+                    .landing
+                    .missing(options.chain_id, attempt.signature, statuses.context.slot)
+                    .await;
+            }
             return Ok(None);
         };
         use super::finality::{Status, receipt_matches, status as classify};
@@ -1236,6 +1287,22 @@ impl SolanaExecutorJobHandler {
         )
         .await
         .map_err(Self::recovery_nack)?;
+        if matches!(
+            job_data.transaction.execution_options.priority_fee,
+            Some(SolanaPriorityFee::Adaptive { .. })
+        ) && let Some(meta) = &details.transaction.meta
+        {
+            self.rpc_cache
+                .landing
+                .finalized(
+                    job_data.transaction.execution_options.chain_id,
+                    attempt.signature,
+                    details.slot,
+                    status.err.is_none(),
+                    meta.fee,
+                )
+                .await;
+        }
         if let Some(error) = &status.err {
             return Ok(Some(Err(SolanaExecutorError::TransactionFailed {
                 reason: format!("{error:?}"),
@@ -1428,6 +1495,7 @@ impl SolanaExecutorJobHandler {
             || decoded.message.static_account_keys().first()
                 != Some(&job_data.transaction.execution_options.signer_address)
             || decoded.uses_durable_nonce()
+            || !landing::matches_request(job_data, &decoded)
             || decoded.verify_and_hash_message().is_err()
             || encode_transaction_wire(&decoded).ok().as_deref() != Some(bytes.as_slice())
         {

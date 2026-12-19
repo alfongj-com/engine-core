@@ -206,3 +206,113 @@ async fn disconnected_status_reads_hold_the_shared_get_and_page_budget() {
     drop((held, released));
     assert_eq!(STATUS_READERS.available_permits(), 8);
 }
+
+#[test]
+fn adaptive_fee_is_pinned_to_resolved_payer_and_strictly_validated() {
+    use engine_core::execution_options::solana::SolanaPriorityFee;
+    let payer = Pubkey::new_unique();
+    let receiver = Pubkey::new_unique().to_string();
+    let transfer = json!({"to":receiver,"lamports":10});
+    let fee = json!({"type":"adaptive","targetSlots":2,"maxLamports":750});
+    let base = json!({"transfer":transfer,"priorityFee":fee});
+    let resolved = solana(base.clone()).unwrap().resolve(payer).unwrap();
+    assert_eq!(resolved.execution_options.signer_address, payer);
+    assert!(resolved.execution_options.compute_unit_limit.is_none());
+    assert!(matches!(
+        resolved.execution_options.priority_fee,
+        Some(SolanaPriorityFee::Adaptive {
+            target_slots: 2,
+            max_lamports: 750
+        })
+    ));
+    assert_eq!(
+        serde_json::to_value(&resolved).unwrap()["executionOptions"]["priorityFee"],
+        fee
+    );
+    for bad in [
+        json!({"type":"adaptive","maxLamports":750}),
+        json!({"type":"adaptive","targetSlots":2}),
+        json!({"type":"adaptive","targetSlots":2,"maxLamports":-1}),
+        json!({"type":"adaptive","targetSlots":2,"maxLamports":750,"price":1}),
+        json!({"type":"auto","maxLamports":750}),
+        json!({"type":"percentile","percentile":50,"maxLamports":750}),
+    ] {
+        assert!(
+            solana(json!({"transfer":transfer,"priorityFee":bad})).is_err(),
+            "{bad}"
+        );
+    }
+    for patch in [
+        json!({"priorityFee":{"type":"adaptive","targetSlots":0,"maxLamports":1}}),
+        json!({"priorityFee":{"type":"adaptive","targetSlots":33,"maxLamports":1}}),
+        json!({"priorityFee":{"type":"percentile","percentile":101}}),
+        json!({"microLamportsPerUnit":1}),
+        json!({"computeUnitLimit":1_400_001}),
+        json!({"transfer":null,"instructions":[{
+            "programId":"ComputeBudget111111111111111111111111111111",
+            "accounts":[],"data":"03ffffffffffffffff","encoding":"hex"
+        }]}),
+    ] {
+        let mut body = base.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(solana(body).unwrap().resolve(payer).is_err(), "{patch}");
+    }
+}
+
+#[test]
+fn preflight_accounts_for_auto_limit_and_price_before_admission() {
+    let payer = Pubkey::new_unique();
+    let program = Pubkey::new_unique();
+    let mut found_boundary = false;
+    for bytes in 880..1100 {
+        let mut body = json!({"instructions":[{
+            "programId":program.to_string(),"accounts":[],"encoding":"hex","data":"00".repeat(bytes)
+        }]});
+        if solana(body.clone()).unwrap().resolve(payer).is_ok() {
+            body["priorityFee"] = json!({"type":"adaptive","targetSlots":2,"maxLamports":1});
+            if solana(body).unwrap().resolve(payer).is_err() {
+                found_boundary = true;
+                break;
+            }
+        }
+    }
+    assert!(found_boundary);
+}
+
+#[test]
+fn solana_pool_fee_modes_round_trip_without_changing_legacy_prices() {
+    use engine_core::execution_options::solana::SolanaPriorityFee;
+    let payer = Pubkey::new_unique();
+    let to = Pubkey::new_unique().to_string();
+    let transfer = json!({"to":to,"lamports":10});
+    for fee in [
+        json!({"type":"auto"}),
+        json!({"type":"percentile","percentile":0}),
+        json!({"type":"percentile","percentile":100}),
+        json!({"type":"manual","microLamportsPerUnit":u64::MAX}),
+        json!({"type":"adaptive","targetSlots":1,"maxLamports":0}),
+        json!({"type":"adaptive","targetSlots":32,"maxLamports":u64::MAX}),
+    ] {
+        let req = solana(json!({"transfer":transfer,"priorityFee":fee,"computeUnitLimit":42_000}))
+            .unwrap()
+            .resolve(payer)
+            .unwrap();
+        assert_eq!(req.execution_options.compute_unit_limit, Some(42_000));
+        assert_eq!(
+            serde_json::to_value(req.execution_options.priority_fee).unwrap(),
+            fee
+        );
+    }
+    let request = solana(json!({"transfer":transfer,"microLamportsPerUnit":4000}))
+        .unwrap()
+        .resolve(payer)
+        .unwrap();
+    assert_eq!(
+        request.execution_options.priority_fee,
+        Some(SolanaPriorityFee::Manual {
+            micro_lamports_per_unit: 4000
+        })
+    );
+}

@@ -3,6 +3,10 @@
 To choose a configuration for a chain and rate, run
 `just tune evm 8453 --target-tps 100` or see the [tuning guide](../../docs/tuning.md).
 
+For Solana priority fees, run `just landing --members 5 --slots 12`.
+The [landing benchmark](../../docs/benchmarks/solana-landing.md) records
+inclusion slots and charged fees under competing traffic.
+
 **[View the chart](../../docs/benchmarks/repeat.svg)** for a comparison
 of 1, 5, 10 and 256 signers. No setup required.
 

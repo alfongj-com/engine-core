@@ -74,10 +74,12 @@ impl BoundedRpcSender {
 
     fn metric_operation(request: &RpcRequest) -> ExecutorOperation {
         match request {
+            RpcRequest::GetSignaturesForAddress => ExecutorOperation::RpcGetSignaturesForAddress,
             RpcRequest::GetSignatureStatuses => ExecutorOperation::RpcGetSignatureStatuses,
             RpcRequest::GetTransaction => ExecutorOperation::RpcGetTransaction,
             RpcRequest::GetBlockHeight => ExecutorOperation::RpcGetBlockHeight,
             RpcRequest::GetLatestBlockhash => ExecutorOperation::RpcGetLatestBlockhash,
+            RpcRequest::GetSlot => ExecutorOperation::RpcGetSlot,
             RpcRequest::IsBlockhashValid => ExecutorOperation::RpcIsBlockhashValid,
             RpcRequest::GetRecentPrioritizationFees => {
                 ExecutorOperation::RpcGetRecentPrioritizationFees
@@ -219,6 +221,7 @@ pub struct SolanaRpcCache {
     verified_clusters: Cache<RpcCacheKey, ()>,
     urls: SolanaRpcUrls,
     status_window: Option<StatusBatchWindow>,
+    pub(super) landing: super::landing::Landing,
 }
 
 #[derive(Clone)]
@@ -248,6 +251,7 @@ impl SolanaRpcCache {
     ) -> Self {
         Self {
             cache: Cache::new(3),
+            landing: super::landing::Landing::new(),
             urls,
             status_window,
             verified_clusters: Cache::builder()
