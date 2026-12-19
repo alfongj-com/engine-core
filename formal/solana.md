@@ -1,5 +1,9 @@
 # Solana recovery model
 
+[Adaptive landing](solana-landing.md) covers pre-signing quotes, the cap on
+signed budgets and feedback after inclusion. The recovery rules below apply
+to every fee policy.
+
 ## Before signing
 
 [SolanaPreparation](tla/SolanaPreparation.tla) covers two input forms, the packet

@@ -766,7 +766,7 @@ def b58encode(value):
     return "1" * (len(value) - len(value.lstrip(b"\0"))) + encoded
 
 
-def decode_solana_wire(encoded, expected_txid=None):
+def decode_solana_wire(encoded, expected_txid=None, *, decode_budget=False, adaptive=False, work_bytes=0):
     """Decode this fixture's v0 System instructions and unique Engine memo.
 
     This checks message intent independently; signature cryptography is verified
@@ -809,15 +809,34 @@ def decode_solana_wire(encoded, expected_txid=None):
     accounts = [b58encode(take(32)) for _ in range(count)]
     blockhash = b58encode(take(32))
     instructions, memo, invalid = [], None, False
+    budget = {}
+    extra_work = False
     for _ in range(shortvec()):
         program = take(1)[0]
         indices, data = list(take(shortvec())), take(shortvec())
         require(program < count and all(index < count for index in indices), "invalid account index")
+        if decode_budget and accounts[program] == "ComputeBudget111111111111111111111111111111":
+            require(not instructions and memo is None and not indices, "unexpected budget position")
+            if data[:1] == b"\x02" and len(data) == 5:
+                require(not budget, "duplicate or misplaced limit")
+                budget["units"] = int.from_bytes(data[1:], "little")
+            elif data[:1] == b"\x04" and len(data) == 5:
+                require(set(budget) == {"units", "price"}, "misplaced account size limit")
+                budget["data_limit"] = int.from_bytes(data[1:], "little")
+            else:
+                require(data[:1] == b"\x03" and len(data) == 9 and "price" not in budget,
+                        "unexpected budget instruction")
+                budget["price"] = int.from_bytes(data[1:], "little")
+            continue
         if accounts[program] == MEMO_PROGRAM:
-            require(memo is None and not indices, "unexpected memo accounts or extra memo")
+            if work_bytes and not extra_work:
+                require(not indices and len(instructions) == 1 and data == b"x" * work_bytes, "wrong compute load")
+                extra_work = True
+                continue
+            require(memo is None and instructions and not indices, "unexpected memo accounts or extra memo")
             memo = data.decode("utf-8")
             continue
-        require(accounts[program] == SYSTEM_PROGRAM and indices == [0, 1], "unexpected fixture instruction")
+        require(memo is None and accounts[program] == SYSTEM_PROGRAM and indices == [0, 1], "unexpected fixture instruction")
         this_invalid = data == struct.pack("<I", 0xFFFFFFFF)
         invalid |= this_invalid
         require(this_invalid or (len(data) == 12 and data[:4] == struct.pack("<I", 2)), "unexpected System instruction")
@@ -826,11 +845,15 @@ def decode_solana_wire(encoded, expected_txid=None):
              "isWritable": index < signers - readonly_signed if index < signers else index < count - readonly_unsigned}
             for index in indices], "data": base64.b64encode(data).decode(), "encoding": "base64"})
     require((version < 128 or shortvec() == 0) and offset == len(wire), "lookup tables or trailing bytes forbidden")
-    require(memo is not None and memo.startswith("thirdweb-engine:") and instructions, "missing unique Engine memo/instructions")
-    identity = memo.removeprefix("thirdweb-engine:")
+    require(not work_bytes or extra_work, "missing compute load")
+    prefix = "ec:" if adaptive else "thirdweb-engine:"
+    require(memo is not None and memo.startswith(prefix) and instructions, "missing unique Engine memo/instructions")
+    identity = memo.removeprefix(prefix)
     require(bool(identity), "empty fixture ID")
     require(expected_txid is None or identity == expected_txid, "signed memo does not match admitted ID")
     fields = {"chain": "solana:local", "payer": accounts[0], "instructions": instructions}
+    if decode_budget:
+        fields["budget"] = budget
     return {"id": identity, "signature": signature, "blockhash": blockhash,
             "intent_fields": fields, "intent_digest": digest(fields),
             "wire_digest": hashlib.sha256(wire).hexdigest(), "has_invalid_instruction": invalid}

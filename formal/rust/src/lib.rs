@@ -10,6 +10,9 @@ mod dispatch;
 mod evm_finality;
 #[path = "../../../executors/src/eoa/worker/fee_math.rs"]
 mod fee_math;
+#[cfg_attr(not(kani), allow(dead_code))]
+#[path = "../../../executors/src/solana_executor/landing_policy.rs"]
+mod landing;
 #[path = "../../../executors/src/eoa/nonce.rs"]
 mod nonce;
 #[path = "../../../core/src/recovery/policy.rs"]
@@ -320,6 +323,466 @@ mod proofs {
             }
         };
         assert!(valid, "checkpoint decision");
+    }
+
+    #[kani::proof]
+    fn solana_signed_budget_preserves_cap_and_limit() {
+        let (units, price, cap, limit): (u32, u64, u64, Option<u32>) = kani::any();
+        // ceil(n/d) <= k iff n <= k*d for natural n,k and positive d.
+        let allowed = units != 0
+            && units <= 1_400_000
+            && limit.unwrap_or(units) == units
+            && (units as u128) * (price as u128) <= (cap as u128) * 1_000_000;
+        assert!(
+            landing::permitted(units, price, cap, limit) == allowed,
+            "signed Solana budget"
+        );
+    }
+
+    // Check native division for *every* CU limit and the three TLA+ caps.
+    // Rounding up can make an affordable quote fail the final guard.
+    #[kani::proof]
+    fn solana_unit_ceiling_floors_every_limit_at_model_caps() {
+        let units: u32 = kani::any();
+        kani::assume((1..=1_400_000).contains(&units));
+        let cap: u8 = kani::any();
+        kani::assume(cap <= 2);
+        let scaled = u128::from(cap) * 1_000_000;
+        let price = landing::unit_ceiling(scaled, units);
+        let product = price * u128::from(units);
+        assert!(
+            product <= scaled && product + u128::from(units) > scaled,
+            "floor the micro-lamport ceiling"
+        );
+    }
+
+    // Record inputs and an arbitrary division result. Even an incorrect
+    // quotient must never allow an excessive charge through the wire guard.
+    thread_local! {
+        static SOLANA_DIVISION: std::cell::Cell<Option<(u128, u32, u128)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    fn arbitrary_ceiling(budget: u128, units: u32) -> u128 {
+        assert!(units > 0, "nonzero divisor");
+        let quotient = kani::any();
+        SOLANA_DIVISION.with(|slot| {
+            assert!(slot.replace(Some((budget, units, quotient))).is_none());
+        });
+        quotient
+    }
+
+    #[kani::proof]
+    #[kani::stub(landing::unit_ceiling, arbitrary_ceiling)]
+    fn solana_quote_uses_lamports_and_requested_units() {
+        let (units, wanted, cap): (u32, u64, u64) = kani::any();
+        let actual = landing::quote(units, wanted, cap);
+        let call = SOLANA_DIVISION.with(|slot| slot.take());
+        if units == 0 || units > 1_400_000 {
+            assert!(
+                actual.is_none() && call.is_none(),
+                "invalid limits never divide"
+            );
+            return;
+        }
+        let (numerator, divisor, quotient) = call.unwrap();
+        assert!(
+            numerator == 1_000_000 * u128::from(cap) && divisor == units,
+            "priority cap conversion"
+        );
+        let expected = if quotient < u128::from(wanted) {
+            quotient as u64
+        } else {
+            wanted
+        };
+        assert!(
+            actual == landing::permitted(units, expected, cap, None).then_some(expected),
+            "clip requested price to ceiling"
+        );
+    }
+
+    #[kani::proof]
+    #[kani::stub(landing::unit_ceiling, arbitrary_ceiling)]
+    fn solana_quote_cannot_exceed_wanted_or_cap() {
+        let (units, wanted, cap): (u32, u64, u64) = kani::any();
+        if let Some(price) = landing::quote(units, wanted, cap) {
+            assert!(
+                units > 0 && units <= 1_400_000 && price <= wanted,
+                "bounded suggestion"
+            );
+            assert!(
+                (units as u128) * (price as u128) <= (cap as u128) * 1_000_000,
+                "Solana quote cap"
+            );
+        }
+    }
+
+    #[kani::proof]
+    fn solana_simulation_has_exact_headroom() {
+        let consumed: u64 = kani::any();
+        match landing::simulation_limit(consumed) {
+            None => assert!(
+                consumed == 0 || consumed > 1_400_000,
+                "reject unusable simulations"
+            ),
+            Some(limit) => {
+                let n = u64::from(limit);
+                assert!(
+                    consumed > 0 && consumed <= n && n <= 1_400_000,
+                    "bounded simulation"
+                );
+                assert!(
+                    (n == 1_400_000 || 10 * n >= 11 * consumed) && 10 * n < 11 * consumed + 10,
+                    "ten percent headroom"
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn solana_account_data_limit_preserves_headroom_and_explicit_budgets() {
+        let (loaded, requested): (Option<u32>, Option<u32>) = kani::any();
+        let probe = landing::Budget::probe(requested);
+        assert!(
+            probe.units == requested.unwrap_or(1_400_000),
+            "probe compute limit"
+        );
+        assert!(
+            probe.valid_data(requested) && probe.data == requested.is_none().then_some(67_108_864),
+            "probe data limit"
+        );
+        let budget = landing::Budget {
+            units: 1,
+            data: loaded,
+        };
+        let valid = match requested {
+            Some(_) => loaded.is_none(),
+            None => loaded.is_some_and(|n| n >= 1_048_576 && n <= 67_108_864),
+        };
+        assert!(budget.valid_data(requested) == valid, "signed data limit");
+        let result = landing::Budget::simulated(100, loaded);
+        if loaded.is_some_and(|n| n > 67_108_864) {
+            assert!(result.is_none(), "oversized data measurement");
+            return;
+        }
+        let actual = result.unwrap();
+        let bytes = u64::from(actual.data.unwrap());
+        assert!(
+            actual.units == 110 && actual.valid_data(None),
+            "simulated wire limits"
+        );
+        match loaded {
+            None | Some(0) => assert!(bytes == 67_108_864, "use network limit if unknown"),
+            Some(n) => assert!(
+                bytes == (2 * u64::from(n)).clamp(1_048_576, 67_108_864),
+                "account data headroom"
+            ),
+        }
+    }
+
+    #[kani::proof]
+    fn solana_history_filters_stale_and_future_prices() {
+        let (slot, observed, count, target): (u64, u64, usize, u8) = kani::any();
+        assert!(
+            landing::fresh(slot, observed)
+                == (observed <= slot && observed >= slot.saturating_sub(19)),
+            "fresh slots only"
+        );
+        match landing::index(count, target, landing::Feedback::default()) {
+            None => assert!(count == 0 || count > 20, "reject unbounded history"),
+            Some(i) => {
+                let pct = if target == 1 {
+                    95
+                } else if target == 2 {
+                    90
+                } else if (3..=4).contains(&target) {
+                    75
+                } else {
+                    50
+                };
+                assert!(
+                    i < count
+                        && count <= 20
+                        && 100 * i < count * pct
+                        && count * pct <= 100 * (i + 1),
+                    "nearest rank"
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn solana_feedback_ignores_stale_or_duplicate_observations() {
+        let (sent, included, other, target): (u64, u64, u64, u8) = kani::any();
+        let before = landing::Feedback {
+            slot: kani::any(),
+            previous: kani::any(),
+            level: kani::any(),
+        };
+        kani::assume((-8..=8).contains(&before.level) && (-8..=8).contains(&before.previous));
+        let mut after = before;
+        after.observe(sent, included, target);
+        assert!(
+            (-8..=8).contains(&after.level) && (-8..=8).contains(&after.previous),
+            "bounded feedback"
+        );
+        if sent > included || before.slot.is_some_and(|last| sent < last) {
+            assert!(after == before, "ignore stale observations");
+        } else {
+            assert!(
+                after.slot == Some(sent)
+                    && (before.slot == Some(sent) || after.previous == before.level),
+                "newest feedback slot"
+            );
+            let delay = included - sent;
+            if delay > u64::from(target) {
+                assert!(
+                    after.level >= (after.previous + 3).min(8),
+                    "respond to missed target"
+                );
+            } else if delay < u64::from(target) && before.slot != Some(sent) {
+                assert!(
+                    after.level == (before.level - 1).max(-8),
+                    "reduce early bids"
+                );
+            }
+        }
+        let mut twice = after;
+        twice.observe(sent, included, target);
+        assert!(twice == after, "duplicate feedback");
+        let mut reversed = before;
+        reversed.observe(sent, other, target);
+        reversed.observe(sent, included, target);
+        after.observe(sent, other, target);
+        assert!(after == reversed, "worst observation in a burst");
+    }
+
+    #[kani::proof]
+    fn solana_price_feedback_preserves_direction() {
+        let level: i8 = kani::any();
+        kani::assume((-8..=8).contains(&level));
+        let state = landing::Feedback {
+            level,
+            ..Default::default()
+        };
+        let (count, target): (usize, u8) = kani::any();
+        kani::assume((1..=20).contains(&count) && (1..=32).contains(&target));
+        let nominal = landing::index(count, target, Default::default()).unwrap();
+        let bid = landing::index(count, target, state).unwrap();
+        assert!(
+            (level > 0 || bid <= nominal) && (level < 0 || bid >= nominal),
+            "feedback bid direction"
+        );
+        assert!(bid < count, "only observed prices");
+        let base = if target == 1 {
+            95
+        } else if target == 2 {
+            90
+        } else if target <= 4 {
+            75
+        } else {
+            50
+        };
+        let adjusted = (base + 3 * i32::from(level)).min(100) as usize;
+        assert!(
+            100 * bid < count * adjusted && count * adjusted <= 100 * (bid + 1),
+            "adjusted nearest rank"
+        );
+        if target > 1 {
+            let faster = landing::index(count, target - 1, state).unwrap();
+            assert!(faster >= bid, "shorter target cannot select a lower rank");
+        }
+    }
+
+    #[kani::proof]
+    fn solana_pressure_is_temporary_and_does_not_treat_zero_as_a_bid() {
+        use landing::Pressure;
+        let (sent, seen, target, price, now, floor): (u64, u64, u8, u64, u64, u64) = kani::any();
+        let data = Pressure { sent, seen, price };
+        let prior: Option<(u64, u64, u64)> = kani::any();
+        let previous = prior.map(|(sent, seen, price)| Pressure { sent, seen, price });
+        let actual = Pressure::update(previous, sent, seen, target, price);
+        let deadline = u128::from(sent) + u128::from(target);
+        let qualifies = price > 0
+            && deadline <= u128::from(seen)
+            && u128::from(seen) <= deadline + 4
+            && previous.is_none_or(|p| (sent, price) > (p.sent, p.price));
+        assert!(
+            actual == if qualifies { Some(data) } else { previous },
+            "only recent stalled quotes"
+        );
+        assert!(
+            Pressure::update(actual, sent, seen, target, price) == actual,
+            "duplicate absence"
+        );
+        if qualifies {
+            let twice = (u128::from(price) * 2).min(u128::from(u64::MAX)) as u64;
+            let active = data.active(now, target, floor);
+            assert!(
+                active
+                    == (now >= seen
+                        && u128::from(now) <= deadline + 10
+                        && floor > 0
+                        && floor < twice),
+                "ignore stale pressure or zero market"
+            );
+            if active {
+                let peer: u64 = kani::any();
+                let bid = data.suggest(floor, peer);
+                if peer <= price {
+                    assert!(bid == twice, "bounded pressure hint");
+                } else {
+                    let expected = u128::from(peer).min(4 * u128::from(price));
+                    assert!(
+                        u128::from(bid) == u128::from(floor).max(expected),
+                        "bounded verified step"
+                    );
+                }
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn solana_zero_floor_requires_a_recent_miss_and_fresh_zero() {
+        let (prev, sent, seen, target, price): (Option<u64>, u64, u64, u8, u64) = kani::any();
+        let (now, zero, floor): (u64, Option<u64>, u64) = kani::any();
+        let deadline = u128::from(sent) + u128::from(target);
+        let update = price == 0 && (deadline..=deadline + 4).contains(&u128::from(seen));
+        let expected = if update && prev.is_none_or(|prior| seen > prior) {
+            Some(seen)
+        } else {
+            prev
+        };
+        let miss = landing::zero_miss(prev, sent, seen, target, price);
+        assert!(
+            miss == expected,
+            "only absent zero bids can enable a lookup"
+        );
+        let fresh =
+            |slot: u64, count: u128| slot <= now && u128::from(now) < u128::from(slot) + count;
+        assert!(
+            landing::check_zero_floor(now, miss, zero, floor)
+                == (floor == 0
+                    && expected.is_some_and(|s| fresh(s, 12))
+                    && zero.is_some_and(|s| fresh(s, 8))),
+            "recent stall and live zero floor"
+        );
+    }
+
+    #[kani::proof]
+    fn solana_confirmed_hint_needs_two_recent_positive_prices() {
+        let (now, slot_a, price_a, slot_b, price_b): (u64, u64, u64, u64, u64) = kani::any();
+        let hint = landing::confirmed_hint(now, (slot_a, price_a), (slot_b, price_b));
+        let fresh = |slot: u64| slot <= now && u128::from(now) <= u128::from(slot) + 3;
+        if fresh(slot_a) && fresh(slot_b) {
+            assert!(
+                hint <= price_a && hint <= price_b && (hint == price_a || hint == price_b),
+                "smaller confirmed bid"
+            );
+        } else {
+            assert!(hint == 0, "do not bid on stale peer receipts");
+        }
+    }
+
+    #[kani::proof]
+    fn solana_pool_alert_only_invites_bounded_verified_prices() {
+        use landing::{Pressure, Stalls};
+        let (sent, seen, target, paid): (u64, u64, u8, u64) = kani::any();
+        let (now, zero, floor, peer): (u64, Option<u64>, u64, u64) = kani::any();
+        let prior: Option<(u64, u64, u64)> = kani::any();
+        let initial = Stalls {
+            paid: prior.map(|(sent, seen, price)| Pressure { sent, seen, price }),
+            zero: kani::any(),
+        };
+        let mut alerts = initial;
+        alerts.observe(sent, seen, target, paid);
+        let expected = if floor == 0 {
+            let last = landing::zero_miss(initial.zero, sent, seen, target, paid);
+            landing::check_zero_floor(now, last, zero, floor)
+        } else {
+            Pressure::update(initial.paid, sent, seen, target, paid)
+                .is_some_and(|p| p.active(now, target, floor))
+        };
+        assert!(
+            alerts.probe(now, target, floor, zero) == expected,
+            "pool alert lifetime"
+        );
+        let offer = landing::shared_bid(floor, peer);
+        if peer <= floor {
+            assert!(offer == floor, "no speculative pool increase");
+        } else {
+            let step = if floor == 0 {
+                u128::from(peer)
+            } else {
+                4 * u128::from(floor)
+            };
+            assert!(
+                u128::from(offer) == step.min(u128::from(peer)),
+                "bounded pool step"
+            );
+        }
+    }
+
+    #[kani::proof]
+    fn solana_payer_bid_memory_cannot_cross_its_history_window() {
+        use landing::RecentBid;
+        let (old_slot, old_price, slot, price, units, now, sample): (
+            u64,
+            u64,
+            u64,
+            u64,
+            u32,
+            u64,
+            u64,
+        ) = kani::any();
+        let previous = kani::any::<bool>().then_some(RecentBid {
+            slot: old_slot,
+            price: old_price,
+        });
+        let actual = RecentBid::record(previous, slot, price, units);
+        if units == 0 || units > 1_400_000 || price == 0 || (previous.is_some() && slot < old_slot)
+        {
+            assert!(actual == previous, "ignore invalid or late payer bids");
+            return;
+        }
+        let bid = actual.unwrap();
+        assert!(
+            bid.price >= price && bid.slot <= slot && slot - bid.slot < 20,
+            "keep only recent payer bids"
+        );
+        assert!(
+            bid.may_include(now, sample)
+                == (sample > 0
+                    && sample <= bid.price
+                    && bid.slot <= now
+                    && u128::from(bid.slot) + 20 > u128::from(now)),
+            "payer bid freshness"
+        );
+    }
+
+    #[kani::proof]
+    fn solana_shared_accounts_require_four_fresh_slots_to_discount() {
+        let (count, peak, now, slot, price, full): (u8, u64, u64, u64, u64, u64) = kani::any();
+        kani::assume(count <= 4);
+        let mut history = landing::SharedWindow { count, peak };
+        history.add(now, slot, price);
+        let fresh = count != 4 && slot <= now && u128::from(slot) + 8 > u128::from(now);
+        let high = if fresh && price > peak { price } else { peak };
+        assert!(
+            history.peak == high && history.count == count + u8::from(fresh),
+            "fresh shared prices only"
+        );
+        let offer = history.select(full);
+        assert!(
+            offer <= full
+                && offer
+                    == if history.count < 4 || high >= full {
+                        full
+                    } else {
+                        high
+                    },
+            "conservative shared account estimate"
+        );
     }
 
     #[kani::proof]
@@ -1188,6 +1651,21 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Run the real u128 division, min and wire guard at every legal CU
+    // limit. The largest u64 bid must either fit or round to the greatest
+    // price whose whole-lamport charge fits, including at the cap extremes.
+    #[test]
+    fn every_solana_limit_at_model_benchmark_and_integer_boundaries() {
+        for cap in [0, 1, 2, 713, 5_000, 50_000, u64::MAX / 1_000_000, u64::MAX] {
+            for units in 1..=1_400_000 {
+                let price = landing::quote(units, u64::MAX, cap).unwrap();
+                let charge = |bid: u64| (u128::from(bid) * u128::from(units)).div_ceil(1_000_000);
+                assert!(charge(price) <= u128::from(cap));
+                assert!(price == u64::MAX || charge(price + 1) > u128::from(cap));
+            }
+        }
+    }
 
     #[test]
     fn userop_event_rejects_each_changed_byte() {

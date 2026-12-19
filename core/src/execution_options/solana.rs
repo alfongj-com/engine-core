@@ -62,11 +62,10 @@ impl SolanaChainId {
 /// - Arbitrary instruction composition
 ///
 /// ### Features
-/// - Versioned transactions with address lookup tables
+/// - Serialized transactions and instruction-built v0 messages
 /// - Priority fee configuration for faster inclusion
 /// - Compute budget optimization
-/// - Configurable commitment levels
-/// - Blockhash retry mechanism
+/// - Finalized settlement and identical-byte recovery
 #[serde_as]
 #[derive(Deserialize, Serialize, Debug, Clone, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -80,9 +79,7 @@ pub struct SolanaExecutionOptions {
     /// Solana chain to use
     pub chain_id: SolanaChainId,
 
-    /// Maximum number of times to retry fetching a new blockhash if transaction fails
-    /// Default: 0 (fail fast)
-    /// Max: 1000
+    /// Must be zero. An ambiguous submission cannot be signed again with a different blockhash.
     #[serde(default)]
     pub max_blockhash_retries: u32,
 
@@ -92,26 +89,48 @@ pub struct SolanaExecutionOptions {
     #[serde(default)]
     pub commitment: CommitmentLevel,
 
-    /// Priority fee for the transaction. If omitted, no priority fee will be used. If provided, engine will add the compute budget instruction to the transaction.
+    /// Optional price policy for instruction submissions. Only adaptive pricing enforces a per-transaction priority cap.
     #[serde(default)]
     pub priority_fee: Option<SolanaPriorityFee>,
 
-    /// Compute unit limit for the transaction. If omitted, the transaction will use the default compute unit limit. If provided, engine will add the compute budget instruction to the transaction.
+    /// An explicit CU limit. Omit to simulate with adaptive pricing or use the network default otherwise.
     #[serde(default)]
     pub compute_unit_limit: Option<u32>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema, Copy)]
+#[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema, Copy, Eq, PartialEq, Hash)]
 #[schema(title = "Solana Priority Fee")]
-#[serde(rename_all = "camelCase", tag = "type")]
+#[serde(rename_all = "camelCase", tag = "type", deny_unknown_fields)]
 pub enum SolanaPriorityFee {
-    /// Auto-select the priority fee based on the current network conditions
+    /// Uncapped legacy 75th percentile. Use adaptive for a spending limit.
+    #[serde(deserialize_with = "strict_auto")]
     Auto,
     /// Manually set the priority fee
     #[serde(rename_all = "camelCase")]
     Manual { micro_lamports_per_unit: u64 },
     /// Select the priority fee based on the current network conditions
-    Percentile { percentile: u8 },
+    Percentile {
+        #[schema(maximum = 100)]
+        percentile: u8,
+    },
+    /// Bid on recent writable-account prices and finalized feedback under a hard priority cap.
+    #[serde(rename_all = "camelCase")]
+    Adaptive {
+        /// Desired delay from quote to inclusion in slots. Actual inclusion depends on the network.
+        #[schema(minimum = 1, maximum = 32)]
+        target_slots: u8,
+        /// Maximum priority lamports per transaction. Excludes the signature fee.
+        max_lamports: u64,
+    },
+}
+
+// Serde's internally tagged unit visitor otherwise discards extra keys,
+// including a caller's maxLamports, even with deny_unknown_fields on the enum.
+fn strict_auto<'de, D: serde::Deserializer<'de>>(de: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(de).map(|_| ())
 }
 
 #[derive(Serialize, Deserialize, Clone, utoipa::ToSchema, Default, Debug)]

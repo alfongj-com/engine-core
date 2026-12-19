@@ -45,7 +45,7 @@ Solana uses a pooled HTTP sender with a 5-second connect timeout, 15-second requ
 
 ## Solana signing contract
 
-- Instruction submission requests build a versioned transaction and add a memo containing the request ID. Execution supports omitted, manual or estimated priority fees.
+- Instruction submission requests build a versioned transaction and add a memo containing the request ID. [Adaptive fees](../solana-landing.md) size compute and loaded data before signing and check the priority cap again on retained bytes. Existing omitted, manual and legacy estimated prices keep their original behavior.
 - Serialized legacy and v0 transactions retain their message, blockhash and valid existing signatures. The configured signer must be the fee payer; every other required signature must already verify. Malformed wire data, extra bytes and missing signatures reject.
 - Serialized requests must contain their own compute-budget instructions. Overrides reject instead of being silently ignored.
 - Durable nonce submission is explicitly unsupported. Instruction requests do not resolve address lookup tables; serialized v0 requests can carry them.

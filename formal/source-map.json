@@ -11,10 +11,11 @@
     },
     {
       "path": "core/src/execution_options/solana.rs",
-      "sha256": "22e39d50d0f770eec38b8d3ea66e1ab3893e883d6de1a4aefed2a62ca813f2ec",
+      "sha256": "27a776e61e632534d6ee04a0cba838e28526497ddaa81ba147840941774427e3",
       "models": [
         "SolanaRecovery",
-        "JournalPeers"
+        "JournalPeers",
+        "SolanaLanding"
       ]
     },
     {
@@ -467,9 +468,10 @@
       "path": "executors/src/solana_executor/rpc_cache.rs",
       "models": [
         "SolanaRecovery",
-        "StatusFanout"
+        "StatusFanout",
+        "SolanaLanding"
       ],
-      "sha256": "acc3963a3a3390a18a4f21a8b543ad6d557427a76c2e7a73d70621e4da94dd78"
+      "sha256": "9102ad0d1c02e9e6e054a8a7fe636b9224613a3def48456cc480da45a36334d1"
     },
     {
       "path": "executors/src/solana_executor/rpc_cache_tests.rs",
@@ -493,7 +495,7 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "48afbebc83f4683ac039007ffbcb4cd60ddbc42f75d933f908ba2d9bd2735cf5",
+      "sha256": "dbf3e131a87eb4eebf162f8623aa807e8540c2381fb9df85aa6aa39b3b6e1615",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -507,16 +509,18 @@
         "QueueDeadline",
         "SolanaAttemptCAS",
         "ReceiptProbe",
-        "SolanaPreparation"
+        "SolanaPreparation",
+        "SolanaLanding"
       ]
     },
     {
       "path": "scripts/capacity_faults.py",
-      "sha256": "d11cd13836d29370012491f8a6655a696b11001412c4080b27cbd392fe19d9f3",
+      "sha256": "980aa7f747ca074ec94141f49eb6f8b4374a1b44b4578137739d9b0135446cca",
       "models": [
         "Finality",
         "EoaRecovery",
-        "DisasterRecovery"
+        "DisasterRecovery",
+        "SolanaLanding"
       ]
     },
     {
@@ -545,11 +549,12 @@
     },
     {
       "path": "scripts/local_solana_recovery.py",
-      "sha256": "efc0922fdbe51f4c3b8dc3b46719f11c51e5e64498c6a20989785a678cf0ac5c",
+      "sha256": "b194087015db48f032d95144bf4bcebed3935606e4ee670a7c61b4f9cf5292b6",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
-        "SolanaRetainedAttempt"
+        "SolanaRetainedAttempt",
+        "SolanaLanding"
       ]
     },
     {
@@ -600,7 +605,7 @@
     },
     {
       "path": "server/src/execution_router/mod.rs",
-      "sha256": "b5ad91f9fbb994b73efda5c04942de691ca02dec2cce1dfdaa2811c66f99b977",
+      "sha256": "6c81751e01a217fad5a6ec67ffdf0d660538eb5ad2b5fbb7e9817a6271526306",
       "models": [
         "Admission",
         "DisasterRecovery",
@@ -609,7 +614,8 @@
         "PoolAssignment",
         "PoolRetry",
         "AuthorizationNonce",
-        "SolanaPreparation"
+        "SolanaPreparation",
+        "SolanaLanding"
       ]
     },
     {
@@ -706,9 +712,10 @@
     },
     {
       "path": "server/src/solana_admission_tests.rs",
-      "sha256": "e15810d4ec75fc2acbe30280082d4b7ecf6f23b0fb21c6611aa9c4ad46c5d429",
+      "sha256": "b203592b610d851102a64055945e316e1ba92a24f818908dade5f83207527935",
       "models": [
-        "Admission"
+        "Admission",
+        "SolanaLanding"
       ]
     },
     {
@@ -1300,10 +1307,11 @@
     },
     {
       "path": "server/src/http/routes/pools/solana.rs",
-      "sha256": "73a2e972d957a077be487b69d498154f38fcd1c22ea7e96f7a1423e7af40464b",
+      "sha256": "8c317cb3fd7751c1a47fb33473824368596c51d2220fb86b4b4097077db8bc16",
       "models": [
         "PoolAssignment",
-        "SolanaPreparation"
+        "SolanaPreparation",
+        "SolanaLanding"
       ]
     },
     {
@@ -1322,10 +1330,11 @@
     },
     {
       "path": "server/src/http/routes/pools/tests.rs",
-      "sha256": "91af5c145640727d84d449857dbbd8e17e5f5789a4ad3d9d9cc2c37d114ecc38",
+      "sha256": "231fa8e72ddd9bfad6327bdb1c563011a3f912b65513864fe0d6d3b62e85f244",
       "models": [
         "PoolAssignment",
-        "PooledExecution"
+        "PooledExecution",
+        "SolanaLanding"
       ]
     },
     {
@@ -1352,7 +1361,7 @@
     },
     {
       "path": "scripts/local_pool.py",
-      "sha256": "b1f0429f7737b2af803ce614a99a6dd0dee06f03fed947cc908943bc796dee67",
+      "sha256": "132bacd969af107371492cfdbacb6b9d839b57f4846570e83870c7d8b7dbcd5c",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1368,12 +1377,13 @@
         "PoolRotation",
         "WorkerGeneration",
         "PoolAuthority",
-        "PoolStatusPage"
+        "PoolStatusPage",
+        "SolanaLanding"
       ]
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "c5874a6d75912256c10e25b654fea0f09764344c321f634d410c3e9a04f955ff",
+      "sha256": "4d6f1768092ca632ee2afd86cb161c3849e6295dbb9c83a3385d25313b7fe5ea",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1381,7 +1391,8 @@
         "SolanaRecovery",
         "PoolRotation",
         "StatusFanout",
-        "EoaDispatch"
+        "EoaDispatch",
+        "SolanaLanding"
       ]
     },
     {
@@ -1444,13 +1455,14 @@
     },
     {
       "path": "executors/src/solana_executor/mod.rs",
-      "sha256": "b681119f408ad8f880799eb02d48c545975ac7d57ff2b6dc7f09011120610823",
+      "sha256": "42c5244f2b94308ad9d629cc31f02b7e4fce126abafa15ad5bec04b80f873449",
       "models": [
         "SharedRead",
         "SolanaRecovery",
         "Finality",
         "SolanaAttemptCAS",
-        "StatusFanout"
+        "StatusFanout",
+        "SolanaLanding"
       ]
     },
     {
@@ -1888,9 +1900,10 @@
     },
     {
       "path": "executors/src/metrics/operations.rs",
-      "sha256": "c130e2e35dac222c76175b3dd2c49284d1620744fd042d992af89f6042f49f0e",
+      "sha256": "541a0e4a76bac3000655e6890e6d781637ae0bf5a634bc4c6e3857694af67827",
       "models": [
-        "EoaPoll"
+        "EoaPoll",
+        "SolanaLanding"
       ]
     },
     {
@@ -1929,6 +1942,69 @@
         "QueueLease",
         "HookCommit",
         "PendingRemoval"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/landing.rs",
+      "sha256": "a26f38d663eb35696355c094542056bd6d18ec572c433a141f0d5dffc5293e89",
+      "models": [
+        "SolanaLanding"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/landing_policy.rs",
+      "sha256": "bb3fb977231db5a90ac09666d92718a6a94cff08695d6ce5527a9e77b853a3cf",
+      "models": [
+        "SolanaLanding"
+      ]
+    },
+    {
+      "path": "scripts/solana_landing.py",
+      "sha256": "e84e47e48bd2f2a12ef0be47ab12dadd64ee8d5d65ef114f6ef93293c6bbc086",
+      "models": [
+        "SolanaLanding"
+      ]
+    },
+    {
+      "path": "solana-core/examples/solana_pressure.rs",
+      "sha256": "2727cd8f28496f6c8a338e8e4c91d2d53cdbfa6c55c27324f6fb7e302e2245e2",
+      "models": [
+        "SolanaLanding"
+      ]
+    },
+    {
+      "path": "executors/src/metrics.rs",
+      "sha256": "9e92186e20bfeb1916ff43b778b41974b3c1f4ece31d6f07a030f24b0f4fb87b",
+      "models": [
+        "SolanaLanding"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/landing_tests.rs",
+      "sha256": "d7dd95326ed66597975f73cca12f0407dd4b7536a04d612eb1a164fbcc505583",
+      "models": [
+        "SolanaLanding"
+      ]
+    },
+    {
+      "path": "scripts/test_solana_landing.py",
+      "sha256": "617a6bff0ccaac71ea054e65d0afdb27ffcdd32f579a9a62c77bd9783bbf87cf",
+      "models": [
+        "SolanaLanding"
+      ]
+    },
+    {
+      "path": "scripts/benchmarks/landing_csv.py",
+      "sha256": "8723115ccd96d56cd7148b99140b41603b71738affcc4a646e036b29421d84f1",
+      "models": [
+        "SolanaLanding"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/landing_samples.rs",
+      "sha256": "66d43349b2dcde075f302843b0fe18fbc482f9f3db1a388a6310c1f342cfdb87",
+      "models": [
+        "SolanaLanding"
       ]
     }
   ],
@@ -2254,6 +2330,7 @@
     "pool_rotation_and_receipts": "PoolRotation models active and proposed key sets separately. A stopped process loses outstanding proposals. Startup rejects missing live signers. Fresh IDs index only eligible keys and retries validate the full roster. CLI-only changes do not replace journal checks. ReceiptProbe covers one operator observation of existing Solana evidence racing an ordinary worker. The probe has no grant, lease reset or signing path. Authentication, private file handling, cancellation, timing and signature validation remain implementation checks.",
     "confirmed_polling": "A provider count on a confirmed signature may extend the base interval up to 16 seconds. This replaces the ten-second estimate in the earlier polling review. The Kani reference works in half seconds and checks every input, including arbitrary fractional base intervals. Pending or absent history, recovery counters and the requirement for finalized status plus a matching finalized receipt remain separate.",
     "pool_tuning": "The optional local RPC meter counts individual methods and delays a request before the existing forwarder. Fault injection and custody checks are unchanged. The local EVM fixture binds the same configurable numeric ID to Anvil, requests, assignment, checked transaction and replay key. Solana stays on its local genesis. The tuner uses the existing journal and settlement audit. formal/test_tuning.py exhausts the selection policy over a bounded grid. No protocol transition, timing or service capacity claim follows from that check.",
-    "direct_type4_and_configured_rpc": "Type4Barrier models reservation, gap filling, projection damage, cleanup and release. Kani checks the production decision. The Redis worker test covers skipped request reads, stale allocator counts and a new floor. EVM workers share the network identity check represented by PoolNetwork's Probe and Cycle. ERC-4337 tests cover send and receipt recovery, without extending the pool policy theorem to bundler service identity."
+    "direct_type4_and_configured_rpc": "Type4Barrier models reservation, gap filling, projection damage, cleanup and release. Kani checks the production decision. The Redis worker test covers skipped request reads, stale allocator counts and a new floor. EVM workers share the network identity check represented by PoolNetwork's Probe and Cycle. ERC-4337 tests cover send and receipt recovery, without extending the pool policy theorem to bundler service identity.",
+    "solana_landing": "SolanaLanding tracks competing pre-signature quotes, one pinned payer and immutable reservation, Redis loss, replay, provisional misses and finalized learning. Its arithmetic maps one model unit to 100,000 CU. Kani checks the production limits, pricing, peer freshness and feedback rules. Deserialization, signed peer receipt validation, RPC coalescing, program execution, packet compilation and the receipt-based local benchmark remain executable checks. No model predicts performance or network behavior."
   }
 }
