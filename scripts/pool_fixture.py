@@ -128,6 +128,7 @@ class Fixture:
         self.preparation_concurrency = preparation_concurrency
         self.status_batch_ms = status_batch_ms
         self.recipient_count = solana_recipients
+        self.adaptive_ids = frozenset()
         self.redis_port = port()
         self.http = Client(port())
         self.evm = Client(port())
@@ -318,8 +319,11 @@ class Fixture:
         if family == "evm":
             return {"chainId": self.evm_chain_id, "idempotencyKey": identifier,
                     "transaction": {"to": EVM_RECIPIENT, "value": "0x1", "gasLimit": 21000}}
-        return {"chainId": "solana:local", "idempotencyKey": identifier,
+        body = {"chainId": "solana:local", "idempotencyKey": identifier,
                 "transfer": {"to": self.sol_destination(identifier), "lamports": SOL_AMOUNT}}
+        if identifier in self.adaptive_ids:
+            body["priorityFee"] = {"type": "adaptive", "targetSlots": 2, "maxLamports": 713}
+        return body
 
     def submit(self, family, identifier, *, archived_signer=None):
         code, data = self.http.request(f"{PREFIX}/{family}", self.body(family, identifier), self.auth)
@@ -408,13 +412,14 @@ def expected_member(original, family, identifier, evm_chain_id=DEFAULT_EVM_ID):
     return members[(number * len(members)) // 2**64]
 
 
-def check_sol_wire(wire, identifier, signature, wallet, recipient):
+def check_sol_wire(wire, identifier, signature, wallet, recipient, *, decode_budget=False, adaptive=False, work_bytes=0):
     """Decode the original transaction independently of the Engine signer and journal."""
     import base64
     import struct
     from capacity_faults import FaultError, decode_solana_wire
     try:
-        decoded = decode_solana_wire(wire, expected_txid=identifier)
+        decoded = decode_solana_wire(wire, expected_txid=identifier, decode_budget=decode_budget,
+                                     adaptive=adaptive, work_bytes=work_bytes)
     except (FaultError, ValueError) as error:
         raise AssertionError("Malformed Solana wire or wrong signed memo") from error
     expected = {
@@ -429,9 +434,10 @@ def check_sol_wire(wire, identifier, signature, wallet, recipient):
     require(decoded["signature"] == signature and decoded["intent_fields"]["payer"] == wallet
             and decoded["intent_fields"]["instructions"] == [expected],
             "Solana signed instructions differ from the scheduled transfer")
+    return decoded["intent_fields"].get("budget")
 
 
-def settlement_rows(fixture, assignments, all_statuses):
+def settlement_rows(fixture, assignments, all_statuses, *, allow_solana_reverts=False):
     """Stream a consistent journal snapshot, retaining one intent's attempts at a time."""
     count = len(assignments)
     with fixture.read() as db:
@@ -463,7 +469,9 @@ def settlement_rows(fixture, assignments, all_statuses):
                                       else wire["attempt"]["signed_transaction"])
             wallet = assignments[identifier]
             proof = json.loads(evidence)
-            require(proof["outcome"] == "success", "Unexpected terminal failure")
+            require(proof["outcome"] == "success"
+                    or (allow_solana_reverts and kind == "solana" and proof["outcome"] == "reverted"),
+                    "Unexpected terminal failure")
             require(kind in ("eoa", "solana"), "Unexpected admission family")
             family = "evm" if kind == "eoa" else "solana"
             require(wallet == expected_member(fixture.funded, family, identifier, fixture.evm_chain_id),
@@ -477,7 +485,7 @@ def settlement_rows(fixture, assignments, all_statuses):
             if all_statuses or wallet not in checked:
                 status = fixture.status(identifier)
                 require(status["transactionId"] == identifier and status["signerAddress"] == wallet
-                        and status["state"] == "terminal" and status["outcome"] == "success"
+                        and status["state"] == "terminal" and status["outcome"] == proof["outcome"]
                         and status.get("transactionHash", status.get("signature")) == identity,
                         "Status endpoint disagrees with durable settlement")
                 checked.add(wallet)
@@ -485,7 +493,7 @@ def settlement_rows(fixture, assignments, all_statuses):
         require(seen == count, "Missing terminal evidence")
 
 
-def verify_transfers(fixture, assignments, *, all_statuses=False):
+def verify_transfers(fixture, assignments, *, all_statuses=False, adaptive_ids=frozenset()):
     """Bind every ID to its replay key, signed attempt, receipt and actual debits after timing."""
     from collections import Counter, defaultdict
 
@@ -508,13 +516,20 @@ def verify_transfers(fixture, assignments, *, all_statuses=False):
                     and int(result["blockNumber"], 16) == proof["finality"]["blockNumber"],
                     "Invalid EVM receipt, amount, nonce or sender")
             return family, wallet, nonce, 1 + int(result["gasUsed"], 16) * int(result["effectiveGasPrice"], 16)
-        check_sol_wire(wire, identifier, identity, wallet, fixture.sol_destination(identifier))
+        adaptive = identifier in adaptive_ids
+        budget = check_sol_wire(wire, identifier, identity, wallet, fixture.sol_destination(identifier),
+                                decode_budget=adaptive, adaptive=adaptive)
         result = fixture.sol.rpc("getTransaction", [identity, {
             "commitment": "finalized", "maxSupportedTransactionVersion": 0, "encoding": "base64"}])
         require(isinstance(result, dict) and isinstance(result.get("meta"), dict),
                 f"Missing finalized Solana history for {identifier} at slot {proof['slot']}. "
                 "Check validator retention before repeating the trial.")
         meta = result["meta"]
+        if adaptive:
+            require(set(budget) == {"units", "price", "data_limit"} and 0 < budget["units"] <= 1_400_000
+                    and 1 << 20 <= budget["data_limit"] <= 64 << 20
+                    and meta["fee"] - 5_000 == (budget["units"] * budget["price"] + 999_999) // 1_000_000 <= 713,
+                    "Rebuilt Solana budget differs from its admitted cap or receipt")
         # The independent decoder fixes the signer and destination at indexes 0 and 1.
         require(result["transaction"] == [wire, "base64"] and result["slot"] == proof["slot"]
                 and meta["err"] is None

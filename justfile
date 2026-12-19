@@ -20,6 +20,10 @@ batch chain="evm" transfers="3200":
 tune chain chain_id *options:
     @chain="$1"; id="$2"; shift 2; python3 scripts/tune.py --chain "$chain" --chain-id "$id" "$@"
 
+# Compare landing delays and actual fees on isolated Solana validators.
+landing *options:
+    @dir="$(mktemp -d "${TMPDIR:-/tmp}/engine-landing.XXXXXXXX")"; echo "Report will be written to $dir/report.json"; python3 scripts/solana_landing.py --report "$dir/report.json" "$@"
+
 # Render the checked-in benchmark results as an offline HTML file.
 report:
     @python3 scripts/benchmarks/report.py

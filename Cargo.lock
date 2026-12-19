@@ -2755,7 +2755,9 @@ dependencies = [
  "solana-pubkey 4.4.0",
  "solana-signature",
  "solana-signer 4.0.0",
+ "solana-system-interface",
  "solana-transaction",
+ "spl-memo-interface",
  "thiserror 2.0.21",
  "utoipa",
 ]

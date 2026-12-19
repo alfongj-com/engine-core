@@ -28,6 +28,15 @@ def rejection_checks(f):
                  "/v1/pools/{pool}/transactions/{id}/reconcile-solana"]:
         require(path in schema["paths"], f"Undocumented pool route {path}")
     definitions = schema["components"]["schemas"]
+    policies = definitions["SolanaPriorityFee"]["oneOf"]
+    adaptive = [p for p in policies if p.get("properties", {}).get("type", {}).get("enum") == ["adaptive"]]
+    require(len(adaptive) == 1 and set(adaptive[0]["required"]) == {"type", "targetSlots", "maxLamports"}
+            and adaptive[0]["properties"]["targetSlots"]["maximum"] == 32
+            and adaptive[0]["properties"]["targetSlots"]["minimum"] == 1, "Incomplete adaptive fee schema")
+    for route in ("SolanaPoolRequest", "SolanaExecutionOptions"):
+        fields = definitions[route]["properties"]["priorityFee"]["oneOf"]
+        require(any(item.get("$ref") == "#/components/schemas/SolanaPriorityFee" for item in fields),
+                f"Missing Solana pricing on {route}")
     roster = definitions["PoolAddresses"]
     require(set(roster["properties"]) == {"name", "evm", "solana", "draining"}
             and set(roster["required"]) == {"name", "evm", "solana"}, "Unexpected public roster type")
@@ -48,7 +57,10 @@ def rejection_checks(f):
             invalid += [dict(body, chainId=111), dict(body, transaction={**body["transaction"], "nonce": 1})]
         else:
             invalid += [dict(body, transaction="AQ=="), dict(body, instructions=[]),
-                        dict(body, transfer={"to": "not-a-key", "lamports": 1})]
+                        dict(body, transfer={"to": "not-a-key", "lamports": 1}),
+                        dict(body, priorityFee={"type": "adaptive", "targetSlots": 0, "maxLamports": 1}),
+                        dict(body, priorityFee={"type": "adaptive", "targetSlots": 2, "maxLamports": 1},
+                             microLamportsPerUnit=10)]
         for item in invalid:
             require(f.http.request(path, item, f.auth)[0] == 400, "Invalid payload accepted")
     require(f.counts() == (0, 0, 0), "Rejected requests created durable work")
@@ -421,6 +433,10 @@ def check_outcomes(f):
 
 def run(f, args):
     rejection_checks(f)
+    if args.check_rebuild and "solana" in f.families:
+        # Exercise both memo formats, including the ID raced, retrieved after
+        # payer retirement, and checked via the operator receipt endpoint.
+        f.adaptive_ids = frozenset(f"solana-{i}" for i in range(0, args.count, 2))
     jobs = [(family, f"{family}-{i}") for i in range(args.count) for family in f.families]
     with ThreadPoolExecutor(max_workers=16) as pool:
         # Same-ID races in addition to independent submissions.
@@ -434,6 +450,12 @@ def run(f, args):
         if family == "evm":
             body["transaction"]["value"] = "0x2"
         else:
+            if "priorityFee" in body:
+                for field in ("targetSlots", "maxLamports"):
+                    changed = dict(body["priorityFee"])
+                    changed[field] += 1
+                    require(f.http.request(f"{PREFIX}/solana", dict(body, priorityFee=changed), f.auth)[0] == 400,
+                            "An existing Solana ID accepted different pricing")
             body["transfer"]["lamports"] += 1
         require(f.http.request(f"{PREFIX}/{family}", body, f.auth)[0] == 400, "Conflicting ID accepted")
     if len(f.families) == 2:
@@ -445,7 +467,7 @@ def run(f, args):
     for family in f.families:
         identifier = f"{family}-0"
         require(f.submit(family, identifier) == assignments[identifier], "Terminal retry moved the transaction")
-    settled = verify_transfers(f, assignments, all_statuses=True)
+    settled = verify_transfers(f, assignments, all_statuses=True, adaptive_ids=f.adaptive_ids)
     # Check the full public JSON, order and repetitions, including IDs from
     # both families when running the mixed demo.
     ids = list(assignments)[:30] + ["missing", jobs[0][1]]
