@@ -6,6 +6,9 @@ printed HTML path to explore the recorded data offline.
 For a quick test of your own machine, run `just benchmark` from the repository root.
 [Other local commands](../../scripts/benchmarks/README.md)
 
+For Solana, compare [priority fee policies](solana-landing.md) and
+[direct leader delivery](solana-delivery.md) under competing traffic.
+
 [Measurements](#what-the-pool-benchmark-measures) ·
 [Rate criteria](#when-a-rate-qualifies) ·
 [Signer count comparison](#compare-one-signer-with-5-10-or-256) ·

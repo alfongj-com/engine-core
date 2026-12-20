@@ -81,10 +81,14 @@ The first admission initializes schema marker `twmq:{queue_name}:solana_admissio
 | Redis attempt missing, exact signed attempt retained in healthy journal | Restore under the storage lock and reconcile the same signature with a durable recovery-send budget. |
 | Redis attempt conflicts with the retained journal identity | Block; do not overwrite it or sign again. |
 
-The original attempt permits at most 20 broadcasts, spaced by at least two seconds.
+The original Redis counter permits 20 broadcast rounds, spaced by at least
+two seconds. Rollback of that counter can break the original limit.
 If its Redis projection is lost, schema 3 permits at most 20 additional recovery
-broadcasts for that identity, durably counted across all restorations. The original
-authorization path cannot bypass recovery mode. See [retained-attempt recovery](retained-solana-recovery.md).
+rounds for that identity, durably counted across all restorations. The original
+authorization path cannot bypass recovery mode. Each round permits one RPC
+send. With [leader routing](../solana-delivery.md) enabled, that same round
+can also send the exact preflighted wire to at most two distinct validators.
+See [retained-attempt recovery](retained-solana-recovery.md).
 A processing call has a 90-second deadline, shorter than the storage lock. After 500 reconciliation checks the job parks with `RECOVERY_REQUIRED`; periodic wakeups perform no RPC or signing. The lock-protected storage resume method resets the check budget while preserving the signature and broadcast count. An authenticated operator HTTP resume endpoint is **not yet implemented**.
 
 Serialized admission and preflight use `processed` so a caller-provided recent hash need not already exist in the finalized bank. A hash absent from the RPC node retries before Engine signs or stores an attempt, within the existing unsigned-job retry budget. This does not lower settlement: terminal results still require finalized status and a matching receipt. A preflight error, including the first Engine send, does not prove global non-execution; the caller may already have broadcast a fully signed input.

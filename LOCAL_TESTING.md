@@ -98,6 +98,16 @@ Each trial starts a disposable validator and shares the recipient with a
 competing workload. See [the full comparison](docs/benchmarks/solana-landing.md)
 to change the workload, try a burst of higher prices or compare builds.
 
+To isolate delivery, keep the fee policy fixed and drop one in four
+first RPC forwards. Compare the number of transfers that land within two
+slots. The [delivery benchmark](docs/benchmarks/solana-delivery.md) explains
+how to check which transfers reached the validator through the direct path.
+
+```sh
+just landing --members 5 --arms adaptive --slots 12 --relay drop
+just landing --members 5 --arms adaptive --slots 12 --relay drop --leader-routing
+```
+
 ## Tools
 
 The [chain tuner](docs/tuning.md) uses the same local tools as the demo.

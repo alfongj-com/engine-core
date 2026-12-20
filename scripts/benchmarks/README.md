@@ -6,6 +6,11 @@ To choose a configuration for a chain and rate, run
 For Solana priority fees, run `just landing --members 5 --slots 12`.
 The [landing benchmark](../../docs/benchmarks/solana-landing.md) records
 inclusion slots and charged fees under competing traffic.
+To test RPC forwarding loss, run
+`just landing --members 5 --arms adaptive --relay drop --fault-every 4 --slots 12`
+twice, adding `--leader-routing` on the second run. The
+[delivery comparison](../../docs/benchmarks/solana-delivery.md) explains
+which receipts prove direct delivery.
 
 **[View the chart](../../docs/benchmarks/repeat.svg)** for a comparison
 of 1, 5, 10 and 256 signers. No setup required.
@@ -108,6 +113,8 @@ Keep all other arguments fixed while changing one setting at a time.
 | `--status-batch-ms` | Set the Solana history collection window to 1–25 ms. The default is 5. Compare RPC calls and outstanding work together. |
 | `--poll-seconds` | Set the ordinary Solana confirmation interval. |
 | `--solana-recipients` | Spread transfers over multiple writable destinations independently of payer selection. |
+| `--adaptive` | Give every Solana transfer in `pool_benchmark.py` a two-slot target and a 713-lamport priority cap. |
+| `--leader-routing` | Enable direct Solana delivery for this local trial. A routed run requires evidence of QUIC writes. |
 
 When `client_drops.client_capacity` is positive, the client exhausted
 its slots. Compare `client_peak` with `clients` in the report. Rerun at

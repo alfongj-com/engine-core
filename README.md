@@ -59,8 +59,9 @@ two. Agave used finalized status and a shared recipient. Production rates
 depend on your RPC, storage, block space and workload.
 
 For **continuous traffic**, five EVM senders with the wider window
-passed at **250 requests/s**. One tuned Solana payer passed at **225/s**.
-Both offers passed three two-minute runs and a five-minute run.
+passed at **250 requests/s**. One tuned Solana payer with ordinary fees
+and RPC delivery passed at **225/s**. Both offers passed three two-minute
+runs and a five-minute run.
 [See all sustained rates and misses](docs/performance.md#which-offers-passed-four-checks).
 
 The EVM comparison used 100 workers at every size. With 256 workers,
@@ -85,6 +86,14 @@ the same fee. At **48 requests per slot**, sizing alone landed 897 of
 5,184 on time. Adding capped priority bids landed **5,184 of 5,184**.
 [Compare landing rates and costs](docs/benchmarks/solana-landing.md) ·
 [Choose a fee policy](docs/solana-landing.md)
+
+**If your RPC forwards late**, Engine can also send the same signed
+transaction directly to scheduled validators. At 16 transfers per slot,
+delaying or dropping one in four first sends in a local test cut on-time
+inclusion to 75%. [Leader routing](docs/solana-delivery.md) restored
+it to 100% in both tests. It defaults to off. Healthy RPC already hit
+every deadline at that load, and [matched batches ran 2.2% slower with
+routing](docs/benchmarks/solana-delivery.md).
 
 ## Size a pool for your chain
 

@@ -1,5 +1,8 @@
 # Solana landing under congestion
 
+These trials compare bids. The [delivery trials](solana-delivery.md)
+hold the bid policy fixed and change how signed transactions reach validators.
+
 **The five-payer surge hit 97.61% on time at 32,147 lamports per success
 with adaptive pricing.** Keeping the original bid hit 58.72% at 19,500.
 Paying the full priority budget hit 100% at 55,000. For simple transfers,

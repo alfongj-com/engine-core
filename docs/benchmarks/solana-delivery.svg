@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="416" viewBox="0 0 960 520" role="img" aria-labelledby="title desc">
+<title id="title">Success within two slots by Solana delivery path</title>
+<desc id="desc">Local Agave with competing transactions. Healthy RPC. RPC only 100%. RPC plus leaders 100%. Delayed RPC. RPC only 75%. RPC plus leaders 100%. Lost forwards. RPC only 75%. RPC plus leaders 100%. Each result covers 6,912 transfers with one, five and ten payers.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;fill:#172f3a}
+.paper{fill:#fafbf9}.muted{fill:#4a6070}.faint{fill:#dae4e5}.rpc{fill:#708699}.plus{fill:#047862}.positive{fill:#056351}.rail{fill:#e6ebee}
+@media(prefers-color-scheme:dark){text{fill:#edf4f6}.paper{fill:#101b22}.muted{fill:#b4c5ce}.faint{fill:#324853}.rpc{fill:#9aaec3}.plus{fill:#3cc8a7}.positive{fill:#75dfc6}.rail{fill:#2a3d48}}
+</style>
+<rect x="0" y="0" width="960" height="520" rx="12" class="paper"/>
+<text x="28" y="42" font-size="27" font-weight="700" class="" text-anchor="start">Solana transfers included within two slots</text>
+<text x="28" y="72" font-size="16" font-weight="400" class="muted" text-anchor="start">Local congestion  ·  Adaptive fees  ·  1, 5 and 10 payers  ·  6,912 transfers per bar</text>
+<text x="28" y="119" font-size="15" font-weight="600" class="muted" text-anchor="start">RPC conditions</text>
+<text x="268" y="119" font-size="15" font-weight="600" class="muted" text-anchor="start">Delivery</text>
+<text x="576" y="119" font-size="15" font-weight="600" class="muted" text-anchor="middle">On time</text>
+<text x="821" y="105" font-size="14" font-weight="500" class="muted" text-anchor="end">Per</text>
+<text x="821" y="123" font-size="14" font-weight="500" class="muted" text-anchor="end">success</text>
+<text x="930" y="105" font-size="14" font-weight="500" class="muted" text-anchor="end">Per on-time</text>
+<text x="930" y="123" font-size="14" font-weight="500" class="muted" text-anchor="end">success</text>
+<rect x="28" y="137" width="903" height="1" rx="0" class="faint"/>
+<text x="28" y="182" font-size="18" font-weight="650" class="" text-anchor="start">Healthy RPC</text>
+<text x="28" y="207" font-size="15" font-weight="400" class="muted" text-anchor="start">All sends forwarded</text>
+<text x="268" y="176" font-size="16" font-weight="400" class="" text-anchor="start">RPC only</text>
+<rect x="400" y="162" width="235" height="15" rx="3" class="rail"/>
+<rect x="400" y="162" width="235" height="15" rx="3" class="rpc"/>
+<text x="718" y="176" font-size="16" font-weight="650" class="" text-anchor="end">100%</text>
+<text x="821" y="176" font-size="16" font-weight="500" class="" text-anchor="end">7,246</text>
+<text x="930" y="176" font-size="16" font-weight="500" class="" text-anchor="end">7,246</text>
+<text x="268" y="212" font-size="16" font-weight="600" class="positive" text-anchor="start">RPC + leaders</text>
+<rect x="400" y="198" width="235" height="15" rx="3" class="rail"/>
+<rect x="400" y="198" width="235" height="15" rx="3" class="plus"/>
+<text x="718" y="212" font-size="16" font-weight="650" class="positive" text-anchor="end">100%</text>
+<text x="821" y="212" font-size="16" font-weight="500" class="positive" text-anchor="end">7,246</text>
+<text x="930" y="212" font-size="16" font-weight="500" class="positive" text-anchor="end">7,246</text>
+<rect x="28" y="244" width="903" height="1" rx="0" class="faint"/>
+<text x="28" y="289" font-size="18" font-weight="650" class="" text-anchor="start">Delayed RPC</text>
+<text x="28" y="314" font-size="15" font-weight="400" class="muted" text-anchor="start">1.2 s on 1 in 4 first sends</text>
+<text x="268" y="283" font-size="16" font-weight="400" class="" text-anchor="start">RPC only</text>
+<rect x="400" y="269" width="235" height="15" rx="3" class="rail"/>
+<rect x="400" y="269" width="176.25" height="15" rx="3" class="rpc"/>
+<text x="718" y="283" font-size="16" font-weight="650" class="" text-anchor="end">75%</text>
+<text x="821" y="283" font-size="16" font-weight="500" class="" text-anchor="end">7,246</text>
+<text x="930" y="283" font-size="16" font-weight="500" class="" text-anchor="end">9,661</text>
+<text x="268" y="319" font-size="16" font-weight="600" class="positive" text-anchor="start">RPC + leaders</text>
+<rect x="400" y="305" width="235" height="15" rx="3" class="rail"/>
+<rect x="400" y="305" width="235" height="15" rx="3" class="plus"/>
+<text x="718" y="319" font-size="16" font-weight="650" class="positive" text-anchor="end">100%</text>
+<text x="821" y="319" font-size="16" font-weight="500" class="positive" text-anchor="end">7,246</text>
+<text x="930" y="319" font-size="16" font-weight="500" class="positive" text-anchor="end">7,246</text>
+<rect x="28" y="351" width="903" height="1" rx="0" class="faint"/>
+<text x="28" y="396" font-size="18" font-weight="650" class="" text-anchor="start">Lost forwards</text>
+<text x="28" y="421" font-size="15" font-weight="400" class="muted" text-anchor="start">1 in 4 first sends dropped</text>
+<text x="268" y="390" font-size="16" font-weight="400" class="" text-anchor="start">RPC only</text>
+<rect x="400" y="376" width="235" height="15" rx="3" class="rail"/>
+<rect x="400" y="376" width="176.25" height="15" rx="3" class="rpc"/>
+<text x="718" y="390" font-size="16" font-weight="650" class="" text-anchor="end">75%</text>
+<text x="821" y="390" font-size="16" font-weight="500" class="" text-anchor="end">9,761</text>
+<text x="930" y="390" font-size="16" font-weight="500" class="" text-anchor="end">13,014</text>
+<text x="268" y="426" font-size="16" font-weight="600" class="positive" text-anchor="start">RPC + leaders</text>
+<rect x="400" y="412" width="235" height="15" rx="3" class="rail"/>
+<rect x="400" y="412" width="235" height="15" rx="3" class="plus"/>
+<text x="718" y="426" font-size="16" font-weight="650" class="positive" text-anchor="end">100%</text>
+<text x="821" y="426" font-size="16" font-weight="500" class="positive" text-anchor="end">7,246</text>
+<text x="930" y="426" font-size="16" font-weight="500" class="positive" text-anchor="end">7,246</text>
+<rect x="28" y="458" width="903" height="1" rx="0" class="faint"/>
+<text x="28" y="493" font-size="15" font-weight="400" class="muted" text-anchor="start">Fees in lamports include late transfers. Inclusion was checked against finalized receipts.</text>
+</svg>

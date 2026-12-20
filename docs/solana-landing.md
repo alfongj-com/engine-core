@@ -6,6 +6,10 @@ a capped bid on the same workload if too many transactions arrive late.
 [Local measurements under congestion](benchmarks/solana-landing.md) ·
 [Compare caps on your machine](tuning.md#tune-a-solana-priority-budget)
 
+When the RPC accepts transactions but forwards them late, try
+[direct delivery to scheduled validators](solana-delivery.md). This can
+use the same signed bid with any payer or pool.
+
 ## Send through a pool
 
 After [starting a funded pool](signer-pools.md#solana), send this body to

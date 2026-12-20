@@ -9,7 +9,9 @@ recorded blockhash and validity height. Expired or absent history still cannot
 justify signing again. Terminal journal entries may restore bytes for matching
 finality checks and fenced Redis cleanup, never for another send.
 
-The original Redis allowance remains 20 sends. Once a projection has been lost,
+One modeled send represents a broadcast round. The [delivery model](solana-delivery.md)
+checks optional direct copies within that grant. The original Redis allowance
+remains 20 rounds. Once a projection has been lost,
 its old mutable counter cannot establish the remaining allowance. Schema3 adds
 a **separate durable pool of at most 20 recovery grants per intent**, shared by
 all subsequent restorations. If the original Redis counter is retained until recovery mode activates, the
