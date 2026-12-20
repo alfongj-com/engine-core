@@ -3,7 +3,7 @@ pub use operations::{
     ExecutorFamily, ExecutorOperation, MetricChain, OperationOutcome, OperationTimer, measure_eoa,
     record_status_request_signatures,
 };
-pub(crate) use operations::{record_adaptive_landing, record_eoa_cycle};
+pub(crate) use operations::{record_adaptive_landing, record_eoa_cycle, record_leader_routing};
 
 use lazy_static::lazy_static;
 use prometheus::{

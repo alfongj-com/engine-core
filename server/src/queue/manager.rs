@@ -202,12 +202,25 @@ impl QueueManager {
             mainnet: solana_config.mainnet.http_url.clone(),
             local: solana_config.local.http_url.clone(),
         };
-        let solana_rpc_cache = Arc::new(SolanaRpcCache::new_with_status_window(
-            solana_rpc_urls,
-            solana_config
-                .status_batching_enabled
-                .then_some(solana_config.status_batch_window),
-        ));
+        use engine_core::execution_options::solana::SolanaChainId;
+        let routes = [
+            (SolanaChainId::SolanaDevnet, &solana_config.devnet),
+            (SolanaChainId::SolanaMainnet, &solana_config.mainnet),
+            (SolanaChainId::SolanaLocal, &solana_config.local),
+        ];
+        let solana_rpc_cache = Arc::new(
+            SolanaRpcCache::new_with_status_window(
+                solana_rpc_urls,
+                solana_config
+                    .status_batching_enabled
+                    .then_some(solana_config.status_batch_window),
+            )
+            .with_leader_routing(
+                routes
+                    .into_iter()
+                    .filter_map(|(chain, cfg)| cfg.leader_routing.then_some(chain)),
+            ),
+        );
         let solana_storage =
             SolanaTransactionStorage::new(solana.clone(), queue_config.execution_namespace.clone())
                 .with_completed_transaction_ttl_seconds(

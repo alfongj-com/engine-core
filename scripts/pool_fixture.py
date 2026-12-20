@@ -109,7 +109,8 @@ class Fixture:
                  window=50, workers=100, block_seconds=1, depth=2, poll_seconds=1, lease_seconds=600,
                  solana_recipients=1, queue_poll_ms=20, broadcast_concurrency=32, status_batch_ms=5,
                  preparation_concurrency=32, ledger_shred_limit=None, evm_chain_id=DEFAULT_EVM_ID,
-                 gas_limit=DEFAULT_GAS_LIMIT, rpc_delay_ms=None):
+                 gas_limit=DEFAULT_GAS_LIMIT, rpc_delay_ms=None, leader_routing=False, solana_proxy=None,
+                 adaptive_all=False):
         self.dir = Path(directory).resolve()
         self.bins = binaries
         self.families = tuple(families)
@@ -129,6 +130,9 @@ class Fixture:
         self.status_batch_ms = status_batch_ms
         self.recipient_count = solana_recipients
         self.adaptive_ids = frozenset()
+        self.adaptive_all = adaptive_all
+        self.leader_routing = leader_routing
+        self.solana_proxy = solana_proxy
         self.redis_port = port()
         self.http = Client(port())
         self.evm = Client(port())
@@ -200,6 +204,10 @@ class Fixture:
         # Only Engine traffic sees the optional loopback RPC delay and meter.
         evm_url = f"http://127.0.0.1:{self.evm.number}"
         sol_url = f"http://127.0.0.1:{self.sol.number}"
+        if self.solana_proxy is not None:
+            require(self.families == ("solana",) and self.rpc_delay_ms is None, "Expected one Solana proxy")
+            self.proxy = self.solana_proxy(sol_url)
+            sol_url = self.proxy.url
         if self.rpc_delay_ms is not None:
             from capacity_faults import FaultPlan, RpcFaultProxy
             require(len(self.families) == 1, "Meter one chain per trial")
@@ -220,6 +228,8 @@ class Fixture:
         if "solana" in self.families:
             self.env["APP__SOLANA__STATUS_BATCHING_ENABLED"] = "true"
             self.env["APP__SOLANA__STATUS_BATCH_WINDOW_MS"] = str(self.status_batch_ms)
+            if self.leader_routing:
+                self.env["APP__SOLANA__LOCAL__LEADER_ROUTING"] = "true"
         for network in ("LOCAL", "DEVNET", "MAINNET"):
             self.env[f"APP__SOLANA__{network}__HTTP_URL"] = sol_url
             self.env[f"APP__SOLANA__{network}__WS_URL"] = f"ws://127.0.0.1:{self.sol.number + 1}"
@@ -321,7 +331,7 @@ class Fixture:
                     "transaction": {"to": EVM_RECIPIENT, "value": "0x1", "gasLimit": 21000}}
         body = {"chainId": "solana:local", "idempotencyKey": identifier,
                 "transfer": {"to": self.sol_destination(identifier), "lamports": SOL_AMOUNT}}
-        if identifier in self.adaptive_ids:
+        if self.adaptive_all or identifier in self.adaptive_ids:
             body["priorityFee"] = {"type": "adaptive", "targetSlots": 2, "maxLamports": 713}
         return body
 
@@ -516,7 +526,7 @@ def verify_transfers(fixture, assignments, *, all_statuses=False, adaptive_ids=f
                     and int(result["blockNumber"], 16) == proof["finality"]["blockNumber"],
                     "Invalid EVM receipt, amount, nonce or sender")
             return family, wallet, nonce, 1 + int(result["gasUsed"], 16) * int(result["effectiveGasPrice"], 16)
-        adaptive = identifier in adaptive_ids
+        adaptive = fixture.adaptive_all or identifier in adaptive_ids
         budget = check_sol_wire(wire, identifier, identity, wallet, fixture.sol_destination(identifier),
                                 decode_budget=adaptive, adaptive=adaptive)
         result = fixture.sol.rpc("getTransaction", [identity, {

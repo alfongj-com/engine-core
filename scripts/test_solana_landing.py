@@ -2,10 +2,12 @@
 import base64
 import struct
 import unittest
+from unittest.mock import patch
 
-from benchmarks.landing_csv import records
-from capacity_faults import FaultError, decode_solana_wire
+from benchmarks.landing_csv import delivery, records
+from capacity_faults import FaultError, RpcFaultProxy, decode_solana_wire
 from solana_landing import check_budget, check_pressure, competitor_price, operation_for, options, summary
+from solana_relay import SolanaRelay
 from test_capacity_faults import b58decode, shortvec, solana_wire
 
 
@@ -30,6 +32,105 @@ def with_budget(*instructions, work_bytes=0, legacy=False):
 
 
 class LandingOracleTests(unittest.TestCase):
+    def test_loss_occurs_after_signed_preflight_and_only_on_first_forward(self):
+        encoded = solana_wire("solana-0000000")[0]
+        decoded = decode_solana_wire(encoded)
+        call = dict(jsonrpc="2.0", id=11, method="sendTransaction", params=[
+            encoded, dict(encoding="base64", maxRetries=0, skipPreflight=False, preflightCommitment="finalized")])
+        relay = SolanaRelay("http://127.0.0.1:1/", mode="drop", every=4, delay_ms=10, adaptive=False, work_bytes=0)
+        self.addCleanup(relay.close)
+        sim = ({"result": {"value": {"err": None}}}, False)
+        with patch.object(RpcFaultProxy, "_forward", return_value=sim) as upstream:
+            result, lost = relay._forward(call)
+            self.assertFalse(lost)
+            self.assertEqual(result["result"], decoded["signature"])
+            upstream.assert_called_once_with(dict(call, method="simulateTransaction", params=[
+                encoded, dict(encoding="base64", sigVerify=True, replaceRecentBlockhash=False, commitment="finalized")]))
+            row = dict(index=0, wire_digest=decoded["wire_digest"])
+            self.assertEqual(relay.audit_delivery([row], True), {"affected": 1, "direct_only": 1})
+            with self.assertRaises(FaultError):
+                relay.audit_delivery([row], False)
+            with self.assertRaises(FaultError):
+                relay.audit_delivery([dict(row, wire_digest="wrong")], True)
+            upstream.reset_mock()
+            relay._forward(call)
+            upstream.assert_called_once_with(call)
+            self.assertEqual(relay.audit_delivery([row], True)["direct_only"], 0)
+            changed = solana_wire("solana-0000000", legacy=True)[0]
+            with self.assertRaises(FaultError):
+                relay._forward(dict(call, params=[changed, call["params"][1]]))
+            with self.assertRaises(FaultError):
+                relay._forward(dict(call, params=[encoded, dict(call["params"][1], skipPreflight=True)]))
+
+    def test_delayed_forward_checks_the_exact_signature_before_sending(self):
+        encoded = solana_wire("solana-0000000")[0]
+        decoded = decode_solana_wire(encoded)
+        call = dict(jsonrpc="2.0", id=13, method="sendTransaction", params=[
+            encoded, dict(encoding="base64", maxRetries=0, skipPreflight=False, preflightCommitment="finalized")])
+        relay = SolanaRelay("http://127.0.0.1:1/", mode="delay", every=1, delay_ms=1, adaptive=False, work_bytes=0)
+        self.addCleanup(relay.close)
+        evidence = {"result": {"value": [{"slot": 17, "err": None}]}}
+        with patch.object(RpcFaultProxy, "_forward", side_effect=[(evidence, False), ({}, False)]) as upstream:
+            relay._forward(call)
+            self.assertEqual([entry.args[0] for entry in upstream.call_args_list], [
+                dict(call, method="getSignatureStatuses", params=[[decoded["signature"]]]), call])
+        row = dict(index=0, wire_digest=decoded["wire_digest"], start=15, slots=2, success=True)
+        for wrong in [dict(row, slots=3), dict(row, success=False)]:
+            with self.assertRaises(FaultError):
+                relay.audit_delivery([wrong], True)
+        with self.assertRaises(FaultError):
+            relay.audit_delivery([row], False)
+        totals = relay.audit_delivery([row], True)
+        self.assertEqual(totals, dict(affected=1, direct_only=0, before_forward=1))
+        self.assertEqual(row["before_forward_slot"], 17)
+        cfg = dict(leader_routing=True, relay="delay", target=2, fault_every=1, delay_ms=1)
+        trial = dict(rows=[row], relay=totals, rpc_counts=dict(rpc_send_transaction=1),
+                     leader_routing=dict(overtook_rpc=1, stream_finished=1, probe=1))
+        self.assertEqual(delivery(cfg, trial, 1)["before_forward"], 1)
+        for wrong in [dict(row, before_forward_slot=16), dict(row, before_forward_slot=None)]:
+            with self.assertRaises(AssertionError):
+                delivery(cfg, dict(trial, rows=[wrong]), 1)
+        with self.assertRaises(AssertionError):
+            delivery(cfg, dict(trial, leader_routing=dict(acknowledged=1, stream_finished=1)), 1)
+
+    def test_relay_never_acknowledges_failed_preflight(self):
+        relay = SolanaRelay("http://127.0.0.1:1/", mode="drop", every=1, delay_ms=1, adaptive=False, work_bytes=0)
+        self.addCleanup(relay.close)
+        call = dict(jsonrpc="2.0", id=1, method="sendTransaction", params=[
+            solana_wire("solana-0000000")[0],
+            dict(encoding="base64", maxRetries=0, skipPreflight=False, preflightCommitment="finalized")])
+        with patch.object(RpcFaultProxy, "_forward", return_value=({"result":{"value":{"err":"error"}}}, False)):
+            with self.assertRaises(FaultError):
+                relay._forward(call)
+
+    def test_delivery_csv_rejects_impossible_direct_attribution(self):
+        cfg = dict(leader_routing=True, relay="drop", target=2, fault_every=2)
+        rows = [dict(index=i, affected=i==0, direct_only=i==0, slots=1, success=True) for i in range(2)]
+        metrics = dict(acknowledged=2, stream_finished=2)
+        trial = dict(rows=rows, relay=dict(affected=1, direct_only=1),
+                     leader_routing=metrics, rpc_counts=dict(rpc_send_transaction=2))
+        self.assertEqual(delivery(cfg, trial, 2)["affected_on_target"], 1)
+        for invalid in [dict(cfg, leader_routing=False), dict(cfg, relay="clean"), dict(cfg, fault_every=1)]:
+            with self.assertRaises(AssertionError):
+                delivery(invalid, trial, 2)
+        for invalid in [dict(metrics, stream_finished=0), dict(metrics, stream_finished=5), dict(metrics, acknowledged=3)]:
+            with self.assertRaises(AssertionError):
+                delivery(cfg, dict(trial, leader_routing=invalid), 2)
+
+    def test_blocked_contacts_require_positive_evidence_of_rpc_fallback(self):
+        relay = SolanaRelay("http://127.0.0.1:1/", mode="blocked", every=1, delay_ms=1, adaptive=True, work_bytes=0)
+        self.addCleanup(relay.close)
+        result, lost = relay._forward({"method": "getClusterNodes", "id": 31})
+        self.assertEqual((result["id"], result["error"]["code"], lost), (31, -32601, False))
+        cfg = dict(leader_routing=True, relay="blocked", target=2)
+        trial = dict(rows=[dict(index=0, affected=False, direct_only=False, slots=1, success=True)],
+                     relay=dict(affected=0, direct_only=0), leader_routing=dict(discovery_failed=1),
+                     rpc_counts=dict(rpc_send_transaction=1))
+        self.assertEqual(delivery(cfg, trial, 1)["streams"], 0)
+        for invalid in [{}, dict(discovery_failed=1, stream_finished=1, acknowledged=1)]:
+            with self.assertRaises(AssertionError):
+                delivery(cfg, dict(trial, leader_routing=invalid), 1)
+
     def test_original_oracle_stays_strict_and_signed_budget_is_independent(self):
         limit = struct.pack("<BI", 2, 20_001)
         price = struct.pack("<BQ", 3, 50)
@@ -102,6 +203,7 @@ class LandingOracleTests(unittest.TestCase):
                    disjoint=False, target=2, cap=1000, members=[1], arms=["default"])
         report = dict(config=cfg, trials=[trial])
         (row,) = records(report)
+        self.assertNotIn("relay", row)
         self.assertEqual(row["per_on_target"], 10000)
         self.assertEqual(row["per_success"], 5000)
         for invalid in (dict(trial, rows=rows[:1] * 2), dict(trial, summary={}),

@@ -160,6 +160,20 @@ class PoolBenchmark(unittest.TestCase):
                     self.assertRaises(SystemExit):
                 arguments()
 
+    def test_solana_delivery_flags_require_a_solana_workload(self):
+        argv = ["benchmark", "--report", "unused.json", "--batch", "12800", "--chain"]
+        for chain in ("solana", "both"):
+            with mock.patch("sys.argv", argv + [chain, "--adaptive", "--leader-routing"]):
+                opts = arguments()
+                self.assertTrue(opts.adaptive and opts.leader_routing)
+            with mock.patch("sys.argv", argv + [chain]):
+                opts = arguments()
+                self.assertFalse(opts.adaptive or opts.leader_routing)
+        for flag in ("--adaptive", "--leader-routing"):
+            with mock.patch("sys.argv", argv + ["evm", flag]), mock.patch("sys.stderr", io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                arguments()
+
     def test_full_rosters_keep_separate_client_destination_and_offer_limits(self):
         argv = ["benchmark", "--report", "unused.json", "--members", "1", "5", "10", "256"]
         for chain in ("evm", "solana", "both"):

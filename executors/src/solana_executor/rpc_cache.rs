@@ -80,6 +80,8 @@ impl BoundedRpcSender {
             RpcRequest::GetBlockHeight => ExecutorOperation::RpcGetBlockHeight,
             RpcRequest::GetLatestBlockhash => ExecutorOperation::RpcGetLatestBlockhash,
             RpcRequest::GetSlot => ExecutorOperation::RpcGetSlot,
+            RpcRequest::GetSlotLeaders => ExecutorOperation::RpcGetSlotLeaders,
+            RpcRequest::GetClusterNodes => ExecutorOperation::RpcGetClusterNodes,
             RpcRequest::IsBlockhashValid => ExecutorOperation::RpcIsBlockhashValid,
             RpcRequest::GetRecentPrioritizationFees => {
                 ExecutorOperation::RpcGetRecentPrioritizationFees
@@ -222,6 +224,7 @@ pub struct SolanaRpcCache {
     urls: SolanaRpcUrls,
     status_window: Option<StatusBatchWindow>,
     pub(super) landing: super::landing::Landing,
+    pub(super) leaders: super::leaders::Routers,
 }
 
 #[derive(Clone)]
@@ -252,6 +255,7 @@ impl SolanaRpcCache {
         Self {
             cache: Cache::new(3),
             landing: super::landing::Landing::new(),
+            leaders: Default::default(),
             urls,
             status_window,
             verified_clusters: Cache::builder()
@@ -259,6 +263,12 @@ impl SolanaRpcCache {
                 .time_to_live(Duration::from_secs(300))
                 .build(),
         }
+    }
+
+    /// Opt in independently for each network. Nothing dials until cluster verification.
+    pub fn with_leader_routing(mut self, chains: impl IntoIterator<Item = SolanaChainId>) -> Self {
+        self.leaders = super::leaders::Routers::new(chains);
+        self
     }
 
     /// Get or create an RPC client for the given cluster

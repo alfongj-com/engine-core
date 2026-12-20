@@ -18,6 +18,64 @@ def percentile(values, fraction):
     return series[math.ceil(fraction * len(series)) - 1] if series else None
 
 
+def delivery(cfg, trial, hits):
+    """Separate wires that never used RPC from signatures already observed
+    on the validator before the first delayed RPC forward."""
+    active = cfg.get("leader_routing", False)
+    mode = cfg.get("relay")
+    metrics = trial.get("leader_routing", {})
+    relay = trial.get("relay", {})
+    rows = trial["rows"]
+    affected = direct = timely = before = 0
+    if mode:
+        for row in rows:
+            selected = mode in ("drop", "delay") and row["index"] % cfg["fault_every"] == 0
+            require(row["affected"] is selected and type(row["direct_only"]) is bool,
+                    "Affected IDs differ from the trial plan")
+            require(not row["direct_only"] or (active and selected and mode == "drop"),
+                    "Direct receipt without a suppressed forward")
+            require(("before_forward_slot" in row) == (mode == "delay" and selected),
+                    "Missing or unexpected pre-forward observation")
+            if (slot := row.get("before_forward_slot")) is not None:
+                require(active and type(slot) is int and slot == row["start"] + row["slots"],
+                        "Pre-forward evidence does not match receipt")
+                before += 1
+            affected += selected
+            direct += row["direct_only"]
+            timely += selected and row["success"] and row["slots"] <= cfg["target"]
+        expected = dict(affected=affected, direct_only=direct)
+        if mode == "delay":
+            expected["before_forward"] = before
+        require(relay == expected, "Relay totals disagree")
+    else:
+        require(not relay, "Unexpected relay")
+    events = metrics.get("acknowledged", 0) + metrics.get("overtook_rpc", 0)
+    streams = metrics.get("stream_finished", 0)
+    calls = trial["rpc_counts"]
+    if active:
+        require(all(type(n) is int and n >= 0 for n in metrics.values()), "Invalid routing counts")
+        require(events <= calls.get("rpc_send_transaction", 0)
+                and before <= metrics.get("overtook_rpc", 0) <= metrics.get("probe", 0)
+                and direct + before <= streams and streams + metrics.get("stream_busy", 0) <= 2 * events,
+                "Missing or excessive direct copies")
+        if mode == "blocked":
+            require(metrics.get("discovery_failed", 0) and not streams, "Expected RPC fallback")
+        else:
+            require(streams > 0, "No evidence of direct writes")
+    else:
+        require(not metrics, "Unexpected direct routing")
+    require(timely <= hits, "More timely affected transfers than total hits")
+    if not active and not mode:
+        return {}  # Preserve the original fee-only spreadsheet schema.
+    return dict(leader_routing=active, relay=mode, affected=affected, affected_on_target=timely,
+                delay_ms=cfg["delay_ms"] if mode == "delay" else None,
+                fault_every=cfg["fault_every"] if mode in ("delay", "drop") else None,
+                direct_only=direct, before_forward=before, streams=streams,
+                overtook_rpc=metrics.get("overtook_rpc", 0),
+                signed_probes=metrics.get("probe", 0), get_cluster_nodes=calls.get("rpc_get_cluster_nodes", 0),
+                get_slot_leaders=calls.get("rpc_get_slot_leaders", 0))
+
+
 def records(report):
     cfg = report["config"]
     expected = list(itertools.product(cfg["members"], cfg["arms"]))
@@ -72,6 +130,7 @@ def records(report):
                                                    "get_recent_prioritization_fees", "get_signatures_for_address",
                                                    "get_transaction", "send_transaction")},
             "engine_sha256": t["binary_sha256"],
+            **delivery(cfg, t, hits),
         }
 
 
@@ -80,7 +139,8 @@ def main():
     parser.add_argument("reports", type=Path, nargs="+")
     args = parser.parse_args()
     rows = [row for path in args.reports for row in records(json.loads(path.read_text()))]
-    writer = csv.DictWriter(sys.stdout, fieldnames=rows[0], lineterminator="\n")
+    fields = dict.fromkeys(field for row in rows for field in row)
+    writer = csv.DictWriter(sys.stdout, fieldnames=fields, lineterminator="\n")
     writer.writeheader()
     writer.writerows(rows)
 

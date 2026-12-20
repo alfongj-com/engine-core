@@ -30,6 +30,9 @@ solana-signer = "4.0"
 solana-transaction = { version = "3.0", features = ["serde", "verify", "blake3"] }
 solana-rpc-client = { version = "3.0", default-features = false }
 solana-rpc-client-api = "3.0"
+# Match Agave's QUIC and TLS helpers without pulling in a validator or TPU client.
+solana-tls-utils = { version = "=4.4.2", features = ["agave-unstable-api"] }
+quinn = { package = "anza-quinn", version = "=0.11.12-agave4.4.2", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 # RPC responses already use these types. Transaction parsing for validators
 # pulls in the account decoder and SPL program interfaces we never call.
 solana-transaction-status-client-types = "3.0"

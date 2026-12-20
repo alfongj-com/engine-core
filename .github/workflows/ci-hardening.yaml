@@ -161,7 +161,16 @@ jobs:
       - name: Reconstruct missing Solana jobs, admission and signed projections
         run: python3 scripts/local_solana_recovery.py --solana-bin-dir /tmp/engine-solana/solana-release/bin --transactions 8 --drop-attempts-on-restart --rebuild-queues --rust-log debug --report /tmp/local-solana-rebuild.json
       - name: Adaptive Solana cap and exact replay across projection loss
-        run: python3 scripts/local_solana_recovery.py --solana-bin-dir /tmp/engine-solana/solana-release/bin --adaptive --transactions 8 --drop-attempts-on-restart --rebuild-queues --report /tmp/local-solana-adaptive.json
+        run: python3 scripts/local_solana_recovery.py --solana-bin-dir /tmp/engine-solana/solana-release/bin --adaptive --leader-routing --transactions 8 --drop-attempts-on-restart --rebuild-queues --report /tmp/local-solana-adaptive.json
+      - name: Check direct Solana delivery during RPC loss, delay and unavailable discovery
+        env:
+          SOLANA_BIN_DIR: /tmp/engine-solana/solana-release/bin
+        run: |
+          for mode in drop delay blocked; do
+            python3 scripts/solana_landing.py --binaries target/debug --arms adaptive --members 5 \
+              --leader-routing --relay "$mode" --fault-every 1 --pressure 0 --warmup 0 --slots 12 --batch 4 \
+              --report "/tmp/local-solana-routing-$mode.json"
+          done
       - name: Single payer Solana load and finality drain (local debug build)
         run: python3 scripts/local_solana_throughput.py --engine-bin "$PWD/target/debug/thirdweb-engine" --solana-bin-dir /tmp/engine-solana/solana-release/bin --rate 50 --seconds 20 --redis-fsync everysec --drain-seconds 120 --report /tmp/local-solana-throughput.json
       - name: Sharded EVM and Solana contracts, restart, rotation and isolation

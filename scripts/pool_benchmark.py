@@ -317,6 +317,8 @@ def arguments():
     parser.add_argument("--status-batch-ms", type=int, default=5,
                         help="Solana status collection window in ms, 1–25")
     parser.add_argument("--poll-seconds", type=int, default=1, help="Solana ordinary status interval")
+    parser.add_argument("--leader-routing", action="store_true", help="Enable direct Solana delivery alongside RPC")
+    parser.add_argument("--adaptive", action="store_true", help="Use a two-slot target and 713-lamport priority cap")
     parser.add_argument("--solana-recipients", type=int, default=1,
                         help="pre-funded Solana destinations, round robin independent of payer (1–64)")
     parser.add_argument("--bin-dir", type=Path)
@@ -326,6 +328,8 @@ def arguments():
                         help="also fail if a trial misses the late-window rate or client checks")
     parser.add_argument("--report", type=Path, required=True, help="new JSON output path")
     args = parser.parse_args()
+    if args.chain == "evm" and (args.leader_routing or args.adaptive):
+        parser.error("--leader-routing and --adaptive require Solana")
     if not 1 <= args.solana_recipients <= 64 or (args.chain == "evm" and args.solana_recipients != 1):
         parser.error("Use 1–64 Solana recipients with --chain solana or both")
     if not 1 <= args.clients <= 256:
@@ -372,6 +376,10 @@ def main():
         # while draining. An hour of traffic can exceed the short-run budget
         # before the first signature is audited. This is a cap, not a reserve.
         long_trial = args.seconds + args.drain_seconds > 15 * 60
+        if args.leader_routing:
+            report["chain_settings"]["leader_routing"] = True
+        if args.adaptive:
+            report["chain_settings"]["adaptive_priority_cap"] = 713
         report["chain_settings"].update(poll_seconds=args.poll_seconds, status_batch_ms=args.status_batch_ms,
                                         solana_recipients=args.solana_recipients,
                                         ledger_shred_limit=10_000_000 if long_trial else SOLANA_LEDGER_SHRED_LIMIT)
@@ -388,8 +396,14 @@ def main():
                                preparation_concurrency=args.preparation_concurrency,
                                queue_poll_ms=args.queue_poll_ms, broadcast_concurrency=args.broadcast_concurrency,
                                ledger_shred_limit=report["chain_settings"].get("ledger_shred_limit"),
-                               solana_recipients=args.solana_recipients) as fixture:
+                               solana_recipients=args.solana_recipients, leader_routing=args.leader_routing,
+                               adaptive_all=args.adaptive) as fixture:
                 results = trial(fixture, args, rate)
+                if args.leader_routing:
+                    from solana_landing import observations
+                    route = observations(fixture)[2]
+                    require(route.get("stream_finished", 0) > 0, "No direct Solana streams in this trial")
+                    next(t for t in results if t["chain"] == "solana")["leader_routing"] = route
             require(tuple(t["chain"] for t in results) == families,
                     "Expected one trial per requested chain")
             report["trials"].extend(results)

@@ -462,6 +462,9 @@ class RpcFaultProxy:
                 stats["total_ms"] += duration
                 stats["max_ms"] = max(stats["max_ms"], duration)
 
+    def _decode_solana(self, encoded):
+        return decode_solana_wire(encoded)
+
     def _forward(self, call):
         require(isinstance(call, dict) and call.get("jsonrpc") == "2.0" and "id" in call, "invalid JSON-RPC envelope")
         method = call.get("method")
@@ -484,7 +487,7 @@ class RpcFaultProxy:
                 self.forwarded_sends += 1
             self.audit.record("send_forwarded", method=method, wire_digest=wire)
         if wire and method == "sendTransaction" and self.preflight_bypass_ids:
-            decoded = decode_solana_wire(call["params"][0])
+            decoded = self._decode_solana(call["params"][0])
             if decoded["id"] in self.preflight_bypass_ids:
                 require(decoded["has_invalid_instruction"], "preflight bypass requires designated malformed fixture")
                 call = {**call, "params": [call["params"][0], {**call["params"][1], "skipPreflight": True}]}
@@ -506,7 +509,7 @@ class RpcFaultProxy:
             if method == "eth_sendRawTransaction":
                 require(len(identity) == 66 and identity.startswith("0x") and len(bytes.fromhex(identity[2:])) == 32, "invalid accepted EVM hash")
             if method == "sendTransaction":
-                decoded = decode_solana_wire(call["params"][0])
+                decoded = self._decode_solana(call["params"][0])
                 require(identity == decoded["signature"], "accepted signature differs from exact wire")
             with self.condition:
                 old = self.wires.get(wire)

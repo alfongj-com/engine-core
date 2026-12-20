@@ -61,6 +61,8 @@ pub enum ExecutorOperation {
     RpcGetBlockHeight,
     RpcGetLatestBlockhash,
     RpcGetSlot,
+    RpcGetSlotLeaders,
+    RpcGetClusterNodes,
     RpcIsBlockhashValid,
     RpcGetRecentPrioritizationFees,
     RpcSendTransaction,
@@ -98,6 +100,8 @@ impl ExecutorOperation {
             Self::RpcGetBlockHeight => "rpc_get_block_height",
             Self::RpcGetLatestBlockhash => "rpc_get_latest_blockhash",
             Self::RpcGetSlot => "rpc_get_slot",
+            Self::RpcGetSlotLeaders => "rpc_get_slot_leaders",
+            Self::RpcGetClusterNodes => "rpc_get_cluster_nodes",
             Self::RpcIsBlockhashValid => "rpc_is_blockhash_valid",
             Self::RpcGetRecentPrioritizationFees => "rpc_get_recent_prioritization_fees",
             Self::RpcSendTransaction => "rpc_send_transaction",
@@ -147,6 +151,7 @@ pub(super) struct OperationMetrics {
     status_signatures: HistogramVec,
     landing_slots: HistogramVec,
     landing_fees: IntCounterVec,
+    leader_routing: IntCounterVec,
     backlog: HistogramVec,
     progress: IntCounterVec,
     evm_chains: RwLock<Vec<(u64, Arc<str>)>>,
@@ -182,6 +187,14 @@ impl OperationMetrics {
             ),
             &["chain_id", "outcome"],
         )?;
+        let leader_routing = IntCounterVec::new(
+            Opts::new(
+                "tw_engine_executor_solana_leader_routing_total",
+                "Leader discovery, preflight and QUIC stream events. Stream completion does not establish delivery.",
+            ),
+            &["chain_id", "outcome"],
+        )?;
+        registry.register(Box::new(leader_routing.clone()))?;
         registry.register(Box::new(landing_slots.clone()))?;
         registry.register(Box::new(landing_fees.clone()))?;
         registry.register(Box::new(duration.clone()))?;
@@ -193,6 +206,7 @@ impl OperationMetrics {
             status_signatures,
             landing_slots,
             landing_fees,
+            leader_routing,
             backlog,
             progress,
             evm_chains: RwLock::new(Vec::new()),
@@ -306,6 +320,13 @@ pub fn record_status_request_signatures(chain: MetricChain, count: usize) {
         .status_signatures
         .with_label_values(&[chain.as_str()])
         .observe(count as f64);
+}
+
+pub(crate) fn record_leader_routing(chain: SolanaChainId, outcome: &'static str) {
+    super::get_operation_metrics()
+        .leader_routing
+        .with_label_values(&[chain.as_str(), outcome])
+        .inc();
 }
 
 pub(crate) fn record_adaptive_landing(

@@ -13,6 +13,9 @@ mod fee_math;
 #[cfg_attr(not(kani), allow(dead_code))]
 #[path = "../../../executors/src/solana_executor/landing_policy.rs"]
 mod landing;
+#[cfg(kani)]
+#[path = "../../../executors/src/solana_executor/leader_policy.rs"]
+mod leader;
 #[path = "../../../executors/src/eoa/nonce.rs"]
 mod nonce;
 #[path = "../../../core/src/recovery/policy.rs"]
@@ -194,6 +197,79 @@ fn check_claim(journal: Option<u8>, terminal: bool, key: Option<u64>, attempt: O
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    #[kani::proof]
+    fn solana_direct_delivery_requires_authority_and_positive_preflight() {
+        let (ack, probe, owner, fresh): (Option<bool>, bool, bool, bool) = kani::any();
+        let send = leader::permitted(ack, probe, owner, fresh);
+        assert!(!send || owner, "last owner fence");
+        assert!(!send || fresh, "fresh leader only");
+        assert!(!send || ack != Some(false), "known rejection wins");
+        let evidence = ack == Some(true) || (ack.is_none() && probe);
+        assert!(
+            send == (evidence && fresh && owner),
+            "exact signed preflight gate"
+        );
+    }
+
+    #[kani::proof]
+    fn solana_leader_age_requires_forward_progress() {
+        let (previous, slot, now): (Option<(u64, u64)>, u64, u64) = kani::any();
+        let sample = leader::observation(previous, slot, now);
+        if let Some((old, when)) = previous {
+            if old > slot {
+                assert!(sample.is_none(), "reject a regressing tip");
+                return;
+            }
+            if old == slot {
+                assert!(
+                    sample == Some((old, when)),
+                    "do not rejuvenate a frozen slot"
+                );
+                return;
+            }
+        }
+        assert!(sample == Some((slot, now)), "observe a new tip");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn solana_targets_are_the_first_two_distinct_leaders_in_eight_slots() {
+        // Only equality is observed. Nine arbitrary labels cover all equality
+        // patterns in the window plus the first out-of-window position.
+        let schedule: [u8; 9] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= schedule.len());
+        let [current, next] = leader::leaders(&schedule[..len]);
+        let mut expected = None;
+        for i in (1..8).rev() {
+            if i < len && schedule[i] != schedule[0] {
+                expected = Some(schedule[i]);
+            }
+        }
+        assert!(
+            current == (len > 0).then_some(schedule[0]),
+            "current leader first"
+        );
+        assert!(next == expected, "nearest distinct scheduled peer");
+    }
+
+    #[kani::proof]
+    fn solana_tpu_contact_scope_is_exact() {
+        let (local, addr, port): (bool, [u8; 4], u16) = kani::any();
+        let ip = u32::from_be_bytes(addr);
+        let reserved = matches!(ip,
+            0..=0x00ff_ffff | 0x0a00_0000..=0x0aff_ffff | 0x6440_0000..=0x647f_ffff |
+            0x7f00_0000..=0x7fff_ffff | 0xa83f_8110 | 0xa9fe_0000..=0xa9fe_ffff |
+            0xac10_0000..=0xac1f_ffff | 0xc000_0000..=0xc000_00ff |
+            0xc000_0200..=0xc000_02ff | 0xc058_6300..=0xc058_63ff |
+            0xc0a8_0000..=0xc0a8_ffff | 0xc612_0000..=0xc613_ffff |
+            0xc633_6400..=0xc633_64ff | 0xcb00_7100..=0xcb00_71ff |
+            0xe000_0000..=u32::MAX);
+        let allowed = leader::endpoint_allowed(local, addr, port);
+        let scope = if local { ip == 0x7f00_0001 } else { !reserved };
+        assert!(allowed == (scope && port > 1023), "network scope and port");
+    }
 
     #[kani::proof]
     fn userop_event_requires_exact_abi() {

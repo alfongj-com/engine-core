@@ -252,7 +252,8 @@ impl SolanaTransaction {
 // Keep the durable decoder compatible with existing retained records.
 // A fresh transaction must also fit into a single Solana packet.
 const MAX_TRANSACTION_WIRE_BYTES: usize = 16_384;
-const MAX_PACKET_BYTES: usize = 1232;
+/// Maximum wire accepted by the TPU. Older journal entries may be larger.
+pub const MAX_PACKET_BYTES: usize = 1232;
 
 /// Require a sanitized, recent-blockhash message that fits after every signature is filled.
 pub fn validate_fresh_transaction(tx: &VersionedTransaction) -> Result<(), SolanaTransactionError> {
