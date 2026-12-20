@@ -53,6 +53,9 @@ was activated. That original counter is Redis-only: an intact-marker restore can
 roll back its value, an existing limitation this feature does not remove. Sends
 by another application are outside either allowance. Engine's RPC transport still
 uses one HTTP request per invocation with provider retries disabled.
+These allowances count broadcast rounds. Optional [leader routing](../solana-delivery.md)
+can also submit the same wire to two distinct validators within each round,
+under the same grant and a fresh ownership check.
 
 Budget exhaustion stops retransmission; it does not erase signed evidence or
 establish failure on chain. Finalized status and matching receipts can still

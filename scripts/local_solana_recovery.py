@@ -111,6 +111,8 @@ class FaultProxy:
     def __init__(self, upstream, rpc_port, adaptive=False):
         self.quotes = 0
         self.simulations = 0
+        self.signed_checks = set()
+        self.leader_reads = 0
         self.upstream = upstream
         self.lock = threading.Lock()
         self.hide_statuses = True
@@ -130,7 +132,16 @@ class FaultProxy:
                     assert 0 < length <= 65536
                     body = json.loads(self.rfile.read(length))
                     method = body["method"]
-                    if adaptive and method in ("getRecentPrioritizationFees", "simulateTransaction"):
+                    if method == "getSlotLeaders":
+                        with owner.lock:
+                            owner.leader_reads += 1
+                    if method == "simulateTransaction" and body["params"][1].get("sigVerify") is True:
+                        # Unlike unsigned sizing, a slow-send preflight can run
+                        # after restoration, but only on the exact retained bytes.
+                        assert body["params"][1]["replaceRecentBlockhash"] is False
+                        with owner.lock:
+                            owner.signed_checks.add(body["params"][0])
+                    elif adaptive and method in ("getRecentPrioritizationFees", "simulateTransaction"):
                         with owner.lock:
                             assert owner.drop_responses, "Recovery tried to reprice or resimulate"
                             owner.quotes += method == "getRecentPrioritizationFees"
@@ -200,6 +211,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transactions", type=int, default=12)
     parser.add_argument("--adaptive", action="store_true", help="Clip an extreme quote, crash, and forbid repricing")
+    parser.add_argument("--leader-routing", action="store_true", help="Exercise leader discovery across recovery")
     parser.add_argument("--rebuild-queues", action="store_true", help="Delete stopped queue/admission/attempt projections and rebuild twice from retained journal")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--rust-log", default="info", help="Engine log filter; use debug to verify credential redaction")
@@ -295,6 +307,8 @@ def run_scenario(args):
         for network in ["LOCAL", "DEVNET", "MAINNET"]:
             env[f"APP__SOLANA__{network}__HTTP_URL"] = f"http://127.0.0.1:{proxy_port}/{sentinel}?apiKey={sentinel}"
             env[f"APP__SOLANA__{network}__WS_URL"] = f"ws://127.0.0.1:{rpc_port+1}"
+        if args.leader_routing:
+            env["APP__SOLANA__LOCAL__LEADER_ROUTING"] = "true"
         for name in ["WEBHOOK_WORKERS", "EXTERNAL_BUNDLER_SEND_WORKERS", "USEROP_CONFIRM_WORKERS", "EOA_EXECUTOR_WORKERS", "SOLANA_EXECUTOR_WORKERS"]:
             env[f"APP__QUEUE__{name}"] = "4" if name == "SOLANA_EXECUTOR_WORKERS" else "1"
         def engine(name):
@@ -425,6 +439,9 @@ def run_scenario(args):
         assert rpc("getBalance", [payer, {"commitment": "finalized"}])["value"] == initial_payer - args.transactions * lamports - fees
         with proxy.lock:
             assert not proxy.errors, proxy.errors
+            assert proxy.signed_checks <= proxy.messages.keys()
+            assert bool(proxy.leader_reads) == args.leader_routing
+            report.update(leader_reads=proxy.leader_reads, signed_preflight_wires=len(proxy.signed_checks))
             if args.adaptive:
                 assert proxy.quotes > 0 and proxy.simulations > 0
                 report.update({"priority_cap": 713, "quotes": proxy.quotes, "simulations": proxy.simulations,

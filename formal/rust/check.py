@@ -25,14 +25,19 @@ POLICY = Path("core/src/recovery/policy.rs")
 ROUTING = Path("core/src/pools/routing.rs")
 EVM_FINALITY = Path("core/src/finality/decision.rs")
 LANDING = Path("executors/src/solana_executor/landing_policy.rs")
+LEADER = Path("executors/src/solana_executor/leader_policy.rs")
 SOLANA_FINALITY = Path("executors/src/solana_executor/finality.rs")
 SOLANA_CLAIM = Path("executors/src/solana_executor/claim.rs")
 SOLANA_COUNTERS = Path("executors/src/solana_executor/counters.rs")
 USEROP_EVENT = Path("executors/src/external_bundler/event.rs")
-INPUTS = [LANDING, USEROP_EVENT, EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUNTERS, NONCE, DISPATCH, CLOCK, DEADLINE, FEES, POLICY, ROUTING,
+INPUTS = [LANDING, LEADER, USEROP_EVENT, EVM_FINALITY, SOLANA_FINALITY, SOLANA_CLAIM, SOLANA_COUNTERS, NONCE, DISPATCH, CLOCK, DEADLINE, FEES, POLICY, ROUTING,
           PROOFS, Path("formal/rust/src/state_table.rs"),
           Path("formal/rust/Cargo.toml"), Path("formal/rust/Cargo.lock")]
 HARNESS_NAMES = {
+    "solana_direct_delivery_requires_authority_and_positive_preflight",
+    "solana_leader_age_requires_forward_progress",
+    "solana_targets_are_the_first_two_distinct_leaders_in_eight_slots",
+    "solana_tpu_contact_scope_is_exact",
     "solana_signed_budget_preserves_cap_and_limit",
     "solana_quote_cannot_exceed_wanted_or_cap",
     "solana_unit_ceiling_floors_every_limit_at_model_caps",
@@ -210,6 +215,17 @@ def main():
     started = time.monotonic()
     try:
         mutations = [
+            ("send_after_lease_loss", LEADER, "still_owner && fresh_route", "fresh_route",
+             "solana_direct_delivery_requires_authority_and_positive_preflight", "last owner fence"),
+            ("ignore_known_rejection", LEADER, "rpc_ack.unwrap_or(signed_simulation)",
+             "(rpc_ack.unwrap_or(false) || signed_simulation)",
+             "solana_direct_delivery_requires_authority_and_positive_preflight", "known rejection wins"),
+            ("rejuvenate_stale_tip", LEADER, "slot == last => previous", "slot == last => Some((slot, now))",
+             "solana_leader_age_requires_forward_progress", "do not rejuvenate a frozen slot"),
+            ("route_beyond_window", LEADER, ".take(LOOKAHEAD)", ".take(LOOKAHEAD + 1)",
+             "solana_targets_are_the_first_two_distinct_leaders_in_eight_slots", "nearest distinct scheduled peer"),
+            ("dial_private_network", LEADER, "0 | 10 | 127", "0 | 127",
+             "solana_tpu_contact_scope_is_exact", "network scope and port"),
             ("share_absence_as_price", LANDING, "floor.max(peer.min(", "floor.saturating_mul(2).max(peer.min(",
              "solana_pool_alert_only_invites_bounded_verified_prices", "no speculative pool increase"),
             ("ignore_pool_step", LANDING, "floor.saturating_mul(4)", "u64::MAX",

@@ -14,9 +14,12 @@ solana:
   # Raise toward 25 to trade worker occupancy for fewer history calls.
   status_batch_window_ms: 5
   devnet:
+    # Opt in per network. Requires direct UDP access to scheduled validators.
+    leader_routing: false
     http_url: https://api.devnet.solana.com
     ws_url: wss://api.devnet.solana.com
   mainnet:
+    leader_routing: false
     http_url: https://api.mainnet-beta.solana.com
     ws_url: wss://api.mainnet-beta.solana.com
 

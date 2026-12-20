@@ -453,7 +453,7 @@
     },
     {
       "path": "executors/src/solana_executor/recovery_tests.rs",
-      "sha256": "943ce2f2842cf68a9b5a17fad85c32812872e29ac18366b4862ee7cf348ef1a5",
+      "sha256": "c38c5fdcecc637e87d25562bf8ab345386e2f15cb38775df15f1baffe5ce48de",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -461,7 +461,8 @@
         "SolanaProcessingLease",
         "PooledExecution",
         "Finality",
-        "SolanaAttemptCAS"
+        "SolanaAttemptCAS",
+        "SolanaDelivery"
       ]
     },
     {
@@ -469,9 +470,10 @@
       "models": [
         "SolanaRecovery",
         "StatusFanout",
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ],
-      "sha256": "9102ad0d1c02e9e6e054a8a7fe636b9224613a3def48456cc480da45a36334d1"
+      "sha256": "2861ba83b608fb010ee628aa3e60b0a72d46edb11d3a7b8b3ade889533efb35e"
     },
     {
       "path": "executors/src/solana_executor/rpc_cache_tests.rs",
@@ -495,7 +497,7 @@
     },
     {
       "path": "executors/src/solana_executor/worker.rs",
-      "sha256": "dbf3e131a87eb4eebf162f8623aa807e8540c2381fb9df85aa6aa39b3b6e1615",
+      "sha256": "6f51d44a17cf64d03a4a36dcfb6c60452decba5f37fa27a3e7c51b9bf5d12494",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
@@ -510,17 +512,19 @@
         "SolanaAttemptCAS",
         "ReceiptProbe",
         "SolanaPreparation",
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
       "path": "scripts/capacity_faults.py",
-      "sha256": "980aa7f747ca074ec94141f49eb6f8b4374a1b44b4578137739d9b0135446cca",
+      "sha256": "7ed722804fa6329dd6d8bbedcaa698d27c4923cdb6c5f79c4a0835f03850a4d3",
       "models": [
         "Finality",
         "EoaRecovery",
         "DisasterRecovery",
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
@@ -549,12 +553,13 @@
     },
     {
       "path": "scripts/local_solana_recovery.py",
-      "sha256": "b194087015db48f032d95144bf4bcebed3935606e4ee670a7c61b4f9cf5292b6",
+      "sha256": "5ffe1465a7ece8b3c0f505bc67066cf844cc87805566971e81d4234723c8d530",
       "models": [
         "DisasterRecovery",
         "SolanaRecovery",
         "SolanaRetainedAttempt",
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
@@ -591,7 +596,7 @@
     },
     {
       "path": "server/src/config.rs",
-      "sha256": "2d6489e68d085c4f7232d25f23c94cccf6ef9c65ea8d9a6a46ca3520e1917668",
+      "sha256": "a242ba410d93d152160c420e46e55cc8062af472ed84468c443cbe5d65b5cfd5",
       "models": [
         "DisasterRecovery",
         "Finality",
@@ -600,7 +605,8 @@
         "WorkerSlots",
         "ServiceDrain",
         "StatusFanout",
-        "EoaDispatch"
+        "EoaDispatch",
+        "SolanaDelivery"
       ]
     },
     {
@@ -680,7 +686,7 @@
     },
     {
       "path": "server/src/queue/manager.rs",
-      "sha256": "d64c31d8352791e00b56deac5b3a033429e300b4fa00acc1c47c836f224f8eda",
+      "sha256": "d4a3663cd79bc9a04110c3b0542db9ef296770b4df1dbf2d2d406984f872527b",
       "models": [
         "SolanaRecovery",
         "Admission",
@@ -690,7 +696,8 @@
         "StatusFanout",
         "EoaDispatch",
         "QueueLease",
-        "HookCommit"
+        "HookCommit",
+        "SolanaDelivery"
       ]
     },
     {
@@ -720,7 +727,7 @@
     },
     {
       "path": "server/tests/api_safety.rs",
-      "sha256": "26bfc67cc0468f8641d1e680389b4a93599f1fae01a0fa46f97a2b3b27f2f72f",
+      "sha256": "205fd3eb434be39d35df2bbc55aadce4a5a56dbd4f2493916e08a7e7d78613c0",
       "models": [
         "Admission",
         "DisasterRecovery",
@@ -730,7 +737,8 @@
         "QueueLease",
         "StatusFanout",
         "PoolRetry",
-        "EoaDispatch"
+        "EoaDispatch",
+        "SolanaDelivery"
       ]
     },
     {
@@ -1383,7 +1391,7 @@
     },
     {
       "path": "scripts/pool_fixture.py",
-      "sha256": "4d6f1768092ca632ee2afd86cb161c3849e6295dbb9c83a3385d25313b7fe5ea",
+      "sha256": "331cedaa82df314e644c23ede3f40153a663202a5ca1beefa13c06e595bc2d59",
       "models": [
         "PoolAssignment",
         "PooledExecution",
@@ -1392,7 +1400,8 @@
         "PoolRotation",
         "StatusFanout",
         "EoaDispatch",
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
@@ -1455,14 +1464,15 @@
     },
     {
       "path": "executors/src/solana_executor/mod.rs",
-      "sha256": "42c5244f2b94308ad9d629cc31f02b7e4fce126abafa15ad5bec04b80f873449",
+      "sha256": "dc6902c059a254473af529bd9734eabd0d763390c9890e6ebddca012ce92590e",
       "models": [
         "SharedRead",
         "SolanaRecovery",
         "Finality",
         "SolanaAttemptCAS",
         "StatusFanout",
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
@@ -1834,10 +1844,11 @@
     },
     {
       "path": "server/configuration/server_base.yaml",
-      "sha256": "d4177ef63031de9fd6663cbe9b4e0014f1e8459c30af03e068801ce9feb399a8",
+      "sha256": "76fbce87da7036b75fbf351fec481299afd0c2213b82bae430b73c0170d6a8e6",
       "models": [
         "ServiceDrain",
-        "StatusFanout"
+        "StatusFanout",
+        "SolanaDelivery"
       ]
     },
     {
@@ -1900,17 +1911,19 @@
     },
     {
       "path": "executors/src/metrics/operations.rs",
-      "sha256": "541a0e4a76bac3000655e6890e6d781637ae0bf5a634bc4c6e3857694af67827",
+      "sha256": "1d82be0bd58e2f7de7378846223af34e9e6629fa3ce4643ec67fd45fa3663a1b",
       "models": [
         "EoaPoll",
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
       "path": "scripts/pool_benchmark.py",
-      "sha256": "13d75e4303d720ceda465fcd081644d3a41fa8386c332ebfbfa2ea6eb9e38706",
+      "sha256": "a4517c0dde73f12eba1ca385323f4629d4b74e02e9c4a1af86448b162457ea9d",
       "models": [
-        "PooledExecution"
+        "PooledExecution",
+        "SolanaDelivery"
       ]
     },
     {
@@ -1922,9 +1935,10 @@
     },
     {
       "path": "solana-core/src/transaction.rs",
-      "sha256": "a0e069735de39a5329567ea9d61a767d4b57a9da96593bcad8c0398887b32ef7",
+      "sha256": "41d8285b2ba076b19891385eb2d9a2f93c44ef0c6f9e9f1f072715c81220a7e5",
       "models": [
-        "SolanaPreparation"
+        "SolanaPreparation",
+        "SolanaDelivery"
       ]
     },
     {
@@ -1960,9 +1974,10 @@
     },
     {
       "path": "scripts/solana_landing.py",
-      "sha256": "e84e47e48bd2f2a12ef0be47ab12dadd64ee8d5d65ef114f6ef93293c6bbc086",
+      "sha256": "295a87e03922235e3c12101f04da840e3165bdc6f8743f776f670c968f1272bc",
       "models": [
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
@@ -1974,9 +1989,10 @@
     },
     {
       "path": "executors/src/metrics.rs",
-      "sha256": "9e92186e20bfeb1916ff43b778b41974b3c1f4ece31d6f07a030f24b0f4fb87b",
+      "sha256": "e07ef54239d55a71d785284d6e97c14637b58248e8e817bf3a0ca9fcac62f932",
       "models": [
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
@@ -1988,16 +2004,18 @@
     },
     {
       "path": "scripts/test_solana_landing.py",
-      "sha256": "617a6bff0ccaac71ea054e65d0afdb27ffcdd32f579a9a62c77bd9783bbf87cf",
+      "sha256": "bf691e84dba8357e5b3716cd47e8f0fe04a3fed7d816f36a83fdf9dae92dbc12",
       "models": [
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
       "path": "scripts/benchmarks/landing_csv.py",
-      "sha256": "8723115ccd96d56cd7148b99140b41603b71738affcc4a646e036b29421d84f1",
+      "sha256": "75d66b4246b94990576bf2baa66af2eeed478d571a0dec1953365dfcd640c5fa",
       "models": [
-        "SolanaLanding"
+        "SolanaLanding",
+        "SolanaDelivery"
       ]
     },
     {
@@ -2005,6 +2023,55 @@
       "sha256": "66d43349b2dcde075f302843b0fe18fbc482f9f3db1a388a6310c1f342cfdb87",
       "models": [
         "SolanaLanding"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/delivery_tests.rs",
+      "sha256": "167fe0be53112bf06f521dfe80dfa7ef7b9f10592695a7c726fdac35c8471595",
+      "models": [
+        "SolanaDelivery"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/leader_policy.rs",
+      "sha256": "47cae4726516a930ec57258c19ea4ad7a08ff86de5761c3df36cdba6d0354d2f",
+      "models": [
+        "SolanaDelivery"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/leaders/discovery.rs",
+      "sha256": "cb1321c73d47f86d0a8a6697b32bb70dd401f48a7300b4fc507fc286a0b4f81b",
+      "models": [
+        "SolanaDelivery"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/leaders/mod.rs",
+      "sha256": "88dcdf5824d04999171761b8b3d8d5d0d9c21f4fcbace4e0623417f74123b50f",
+      "models": [
+        "SolanaDelivery"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/leaders/quic.rs",
+      "sha256": "a6068ce06c22f48e6b9a2cc2bed3ff4bea73a261035e28095150f77c30cfb0ad",
+      "models": [
+        "SolanaDelivery"
+      ]
+    },
+    {
+      "path": "executors/src/solana_executor/leaders/tests.rs",
+      "sha256": "f6e969f7d8ab5abffd1dad7617abfe17a454a43292d0e2303a1decb7b007c1ac",
+      "models": [
+        "SolanaDelivery"
+      ]
+    },
+    {
+      "path": "scripts/solana_relay.py",
+      "sha256": "95a3444d4a8f3e77e12eb3e27e99bcec162b3240ea4105d094994eec764819c8",
+      "models": [
+        "SolanaDelivery"
       ]
     }
   ],

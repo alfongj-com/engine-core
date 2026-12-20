@@ -121,6 +121,7 @@ PROTOCOL_ROOTS = {
     "scripts/pool_benchmark.py",
     "scripts/pool_fixture.py",
     "scripts/solana_landing.py",
+    "scripts/solana_relay.py",
     "scripts/test_local_eoa_recovery.py",
     "scripts/test_local_eoa_reorg.py",
     "scripts/test_solana_landing.py",

@@ -41,7 +41,7 @@ pub struct SolanaConfig {
     /// Disable for endpoints where historical status batching is unsuitable.
     #[serde(
         default = "default_status_batching_enabled",
-        deserialize_with = "deserialize_status_batching_enabled"
+        deserialize_with = "deserialize_boolean"
     )]
     pub status_batching_enabled: bool,
     /// How long to collect status queries for a partial batch (1–25 ms).
@@ -61,7 +61,7 @@ fn default_status_batching_enabled() -> bool {
     true
 }
 
-fn deserialize_status_batching_enabled<'de, D>(deserializer: D) -> Result<bool, D::Error>
+fn deserialize_boolean<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -75,9 +75,7 @@ where
         Boolean::Value(value) => Ok(value),
         Boolean::Text(value) if value == "true" => Ok(true),
         Boolean::Text(value) if value == "false" => Ok(false),
-        _ => Err(serde::de::Error::custom(
-            "status_batching_enabled must be true or false",
-        )),
+        _ => Err(serde::de::Error::custom("expected true or false")),
     }
 }
 
@@ -85,6 +83,7 @@ fn default_local_rpc_config() -> SolanRpcConfigData {
     SolanRpcConfigData {
         http_url: "http://127.0.0.1:8899".to_string(),
         ws_url: "ws://127.0.0.1:8900".to_string(),
+        leader_routing: false,
     }
 }
 
@@ -92,6 +91,9 @@ fn default_local_rpc_config() -> SolanRpcConfigData {
 pub struct SolanRpcConfigData {
     pub http_url: String,
     pub ws_url: String,
+    /// Also send preflighted, signed bytes to verified Solana leaders over QUIC.
+    #[serde(default, deserialize_with = "deserialize_boolean")]
+    pub leader_routing: bool,
 }
 
 /// Endpoint URLs can contain credentials in the authority, path or query.
@@ -474,6 +476,28 @@ mod throughput_config_tests {
             config::Value::from(""),
         ] {
             assert!(configured(Some(("solana.status_batching_enabled", value))).is_err());
+        }
+    }
+
+    #[test]
+    fn leader_routing_is_strict_and_opt_in_per_network() {
+        let base = configured(None).unwrap().solana;
+        assert!(
+            !base.local.leader_routing
+                && !base.devnet.leader_routing
+                && !base.mainnet.leader_routing
+        );
+        const KEY: &str = "solana.devnet.leader_routing";
+        for value in [config::Value::from(true), config::Value::from("true")] {
+            let cfg = configured(Some((KEY, value))).unwrap().solana;
+            assert!(
+                cfg.devnet.leader_routing
+                    && !cfg.mainnet.leader_routing
+                    && !cfg.local.leader_routing
+            );
+        }
+        for value in ["1", "yes", "", "TRUE"] {
+            assert!(configured(Some((KEY, value.into()))).is_err());
         }
     }
 

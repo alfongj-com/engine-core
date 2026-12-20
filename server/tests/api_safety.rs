@@ -147,6 +147,7 @@ async fn state_with_config(
     let solana_rpc = SolanRpcConfigData {
         http_url: solana_url.into(),
         ws_url: "ws://127.0.0.1:1".into(),
+        leader_routing: false,
     };
     let solana_config = SolanaConfig {
         status_batching_enabled: true,

@@ -259,6 +259,8 @@ async fn rpc_with_timeout(
     rpc_script(replies, timeout, None).await
 }
 
+#[path = "delivery_tests.rs"]
+mod delivery_tests;
 #[path = "projection_tests.rs"]
 mod projection_tests;
 
@@ -1931,13 +1933,14 @@ async fn wrong_cluster_or_unavailable_genesis_never_signs_or_sends() {
             stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
         }
     });
-    f.handler.rpc_cache = Arc::new(SolanaRpcCache::new(
-        super::super::rpc_cache::SolanaRpcUrls {
+    f.handler.rpc_cache = Arc::new(
+        SolanaRpcCache::new(super::super::rpc_cache::SolanaRpcUrls {
             devnet: url,
             mainnet: "http://127.0.0.1:1".into(),
             local: "http://127.0.0.1:1".into(),
-        },
-    ));
+        })
+        .with_leader_routing([SolanaChainId::SolanaDevnet]),
+    );
     for _ in 0..2 {
         assert!(matches!(
             assert_nack(f.handler.process(&f.job()).await),
@@ -1956,6 +1959,13 @@ async fn wrong_cluster_or_unavailable_genesis_never_signs_or_sends() {
     }
     finish(server).await;
     assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(
+        f.handler
+            .rpc_cache
+            .leaders
+            .get(SolanaChainId::SolanaDevnet)
+            .is_none()
+    );
     f.cleanup().await;
 }
 

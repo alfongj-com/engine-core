@@ -122,6 +122,24 @@ to change competitors’ bids in the middle third. These are local scenarios.
 Validate the [fee settings](solana-landing.md) on your own workload before
 relying on a [measured rate](benchmarks/solana-landing.md).
 
+### Separate fee pressure from delivery delays
+
+Keep the payer count and bid fixed while testing a slow RPC. Both runs
+use a disposable validator. The relay holds the first RPC send for every
+fourth transfer for 1.2 seconds.
+
+```sh
+just landing --members 5 --arms adaptive --slots 12 --relay delay
+just landing --members 5 --arms adaptive --slots 12 --relay delay --leader-routing
+```
+
+Compare the fraction included within two slots and the fee per success.
+The relay checks whether each delayed signature already appeared on the
+validator before forwarding. Repeat with `--relay clean` to measure overhead.
+The automated pool search uses RPC alone. Recheck its chosen settings
+with the [routed throughput test](benchmarks/solana-delivery.md#reproduce)
+before enabling [leader routing](solana-delivery.md).
+
 ## Use your RPC
 
 Set `ENGINE_TUNE_RPC_URL` through your secret manager and opt in explicitly.

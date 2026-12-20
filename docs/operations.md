@@ -61,6 +61,7 @@ settings. Supply credentials through the service's secret mechanism.
 | `APP__SOLANA__STATUS_BATCH_WINDOW_MS` | Collect overlapping history checks for 1–25 ms. The default is 5. Test 25 if RPC calls are scarce and workers have spare capacity. [Measurement guide](benchmarks/README.md#solana-poll-timing-and-collection-window) |
 | `APP__SOLANA__STATUS_BATCHING_ENABLED` | Set to `false` for providers that cannot handle shared calls. Also disables shared finalized blockhash lookups. |
 | `APP__SOLANA__<network>__HTTP_URL`, `...__WS_URL` | Local, devnet or mainnet endpoints. The local profile is for isolated validators with arbitrary genesis. |
+| `APP__SOLANA__<network>__LEADER_ROUTING` | Default `false`. Enable [direct QUIC delivery alongside RPC](solana-delivery.md) for one network. Requires trusted leader discovery and outbound UDP. |
 | `ENGINE_WEBHOOK_ALLOWED_ORIGINS` | Explicit allowed HTTPS origins for webhook-capable routes. [Egress policy](design/webhook-egress.md) |
 
 Keep the service private. Terminate TLS, authenticate application users and
@@ -308,6 +309,10 @@ must cover `FinalityCandidates` and `RpcSettlementReceipt`.
 A direct `SolanaConfig` initializer needs `status_batch_window: Default::default()`
 for the standard 5 ms window. The existing `SolanaRpcCache` constructors
 continue to use that default when batching is enabled.
+
+Add `leader_routing: false` to direct `SolanRpcConfigData` initializers
+to retain RPC-only delivery. Exhaustive matches on `ExecutorOperation`
+also need `RpcGetSlotLeaders` and `RpcGetClusterNodes`.
 
 The serialized Solana RPC error shape is unchanged.
 Rust callers constructing `SolanaRpcErrorKind::RpcError` directly should use

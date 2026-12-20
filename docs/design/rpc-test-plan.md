@@ -51,6 +51,12 @@ For instruction-built transactions, budget actual HTTP methods rather than logic
 
 **HTTP calls/intent ≈ `3 + F + S + H + R`.**
 
+For [adaptive pricing](../solana-landing.md), also count simulations,
+slot reads and price checks. For [leader routing](../solana-delivery.md),
+include shared slot, schedule and contact reads, plus up to one signed
+simulation per slow send. Direct QUIC submissions use UDP and share the
+same broadcast budget as their associated RPC request.
+
 - `3`: initial `getLatestBlockhash`, `sendTransaction`, and successful finalized `getTransaction`.
 - `F`: one `getRecentPrioritizationFees` for automatic fees; zero for manual/omitted fees.
 - `S`: historical status HTTP calls allocated across participating intents. Eligible concurrent singleton polls are coalesced into **at most 32 signatures per request**, with a 5 ms default collection window (`APP__SOLANA__STATUS_BATCH_WINDOW_MS` accepts 1–25). Partial batches, isolated endpoints and disabled coalescing increase calls; do not assume every batch fills.

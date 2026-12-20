@@ -6,6 +6,7 @@ the processed slot just before HTTP submission and the *inclusion* slot from a
 matching finalized receipt. Neither an RPC ACK nor a status poll counts as landing.
 """
 import argparse
+import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
@@ -105,8 +106,12 @@ def observations(f):
         response = conn.getresponse()
         require(response.status == 200, "Missing Engine metrics")
         metrics = parse_metrics(response.read(1_048_577))
-    counts, landing = Counter(), Counter()
+    counts, landing, routing = Counter(), Counter(), Counter()
     for key, value in metrics.items():
+        if key.startswith("tw_engine_executor_solana_leader_routing_total{"):
+            labels = json.loads(key[key.index("{"):])
+            require(labels["chain_id"] == "solana:local", "Cross-chain routing sample")
+            routing[labels["outcome"]] += int(value)
         if key.startswith("tw_engine_executor_solana_adaptive_landing_slots_count{"):
             labels = json.loads(key[key.index("{"):])
             require(labels["chain_id"] == "solana:local", "Cross-chain timing sample")
@@ -117,7 +122,7 @@ def observations(f):
             fields = json.loads(key[key.index("{"):])
             if fields["phase"].startswith("rpc_"):
                 counts[fields["phase"]] += int(value)
-    return dict(counts), dict(landing)
+    return dict(counts), dict(landing), dict(routing)
 
 
 def observe(f, ids, arm, cap, work_bytes, market_price, tuned_cu):
@@ -142,6 +147,7 @@ def observe(f, ids, arm, cap, work_bytes, market_price, tuned_cu):
         start = ids[identifier][1]
         require(result["slot"] >= start, "Receipt predates submission")
         return dict(index=int(identifier.split("-")[1]), shard=f.public["solana"].index(payer),
+                    wire_digest=hashlib.sha256(base64.b64decode(wire, validate=True)).hexdigest(),
                     start=start, slots=result["slot"] - start, success=success, fee=meta["fee"],
                     priority=check_budget(arm, budget, meta["fee"], cap, work_bytes, market_price, tuned_cu),
                     prepare_ms=signed[identifier] - ids[identifier][2],
@@ -291,7 +297,19 @@ def run(f, args, arm, executable):
             "Competing transactions did not cover at least 90% of the measured slots")
     require(len(rows) == len(ids) and all(start <= r["start"] < end for r in rows),
             "Foreground requests missed the measured window")
-    rpc_counts, observed = observations(f)
+    rpc_counts, observed, routing = observations(f)
+    if f.leader_routing and args.relay == "blocked":
+        require(routing.get("discovery_failed", 0) > 0 and not routing.get("stream_finished"),
+                "Expected discovery failure and RPC fallback")
+    elif f.leader_routing:
+        require(routing.get("stream_finished", 0) > 0, f"No direct Solana streams in trial: {routing}")
+    else:
+        require(not routing, "Routing was active without opt-in")
+    relay = f.proxy.audit_delivery(rows, f.leader_routing) if f.proxy else {}
+    if f.leader_routing and args.relay == "drop" and args.fault_every == 1:
+        require(relay["direct_only"] > 0, "No finalized transfer proved direct delivery")
+    if f.leader_routing and args.relay == "delay" and args.fault_every == 1 and args.delay_ms >= 1200:
+        require(relay["before_forward"] > 0, "No finalized transfer observed before delayed RPC forwarding")
     stats = summary(rows)
     # Telemetry is best-effort across real restarts. This short run uses one
     # owner with a fresh, bounded pending cache and no restarts.
@@ -302,6 +320,7 @@ def run(f, args, arm, executable):
     return {"arm": arm, "members": f.members, "version": f.version, "options": policy,
             "binary_sha256": hashlib.sha256((f.bins / "thirdweb-engine").read_bytes()).hexdigest(),
             "rpc_counts": rpc_counts, "quote_to_inclusion": observed, "start": start, "end": end,
+            "leader_routing": routing, "relay": relay,
             "competitors_per_slot": pressure, "competitor_simulated_cu": units, "competitors_by_price": prices,
             "observed_floors": {name: [values.get(s) for s in range(start + 1, end + 1)]
                                 for name, values in floors.items()},
@@ -321,6 +340,11 @@ def main():
     parser.add_argument("--surge", type=int, help="Change competitor price during the middle third of the run")
     parser.add_argument("--work-bytes", type=int, default=0, help="Extra foreground SPL memo bytes")
     parser.add_argument("--disjoint", action="store_true", help="Compete on a different recipient")
+    parser.add_argument("--leader-routing", action="store_true", help="Add direct QUIC delivery to RPC")
+    parser.add_argument("--relay", choices=("clean", "drop", "delay", "blocked"),
+                        help="Loopback relay with optional first-send loss, delay, or blocked contact discovery")
+    parser.add_argument("--fault-every", type=int, default=4, help="Affect every Nth ID starting at index 0")
+    parser.add_argument("--delay-ms", type=int, default=1200, help="First-send delay for --relay delay")
     parser.add_argument("--target", type=int, default=2)
     parser.add_argument("--cap", type=int, default=5_000)
     parser.add_argument("--binaries", type=Path)
@@ -328,6 +352,8 @@ def main():
     parser.add_argument("--solana-bin-dir", type=Path, default=os.environ.get("SOLANA_BIN_DIR"))
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
+    require(1 <= args.fault_every <= 1024 and 1 <= args.delay_ms <= 2000, "Invalid relay bounds")
+    require(not (args.leader_routing and args.baseline_binaries), "Enable routing on the current build only")
     require(1 <= args.slots <= 512 and 0 <= args.warmup <= 100 and 1 <= args.batch <= 100
             and 0 <= args.pressure <= 512 and 0 <= args.price <= 10_000_000
             and (args.surge is None or 0 <= args.surge <= 10_000_000)
@@ -352,7 +378,14 @@ def main():
             for arm in args.arms:
                 binaries = base if arm in BASELINE else current
                 print(f"Running {arm} with {width} payer(s)", flush=True)
+                proxy = None
+                if args.relay:
+                    from functools import partial
+                    from solana_relay import SolanaRelay
+                    proxy = partial(SolanaRelay, mode=args.relay, every=args.fault_every, delay_ms=args.delay_ms,
+                                    adaptive=arm in ("adaptive", "sized"), work_bytes=args.work_bytes)
                 with local_fixture(binaries, ["solana"], width, solana_bin_dir=args.solana_bin_dir,
+                                   leader_routing=args.leader_routing, solana_proxy=proxy,
                                    solana_recipients=2 if args.disjoint else 1, workers=128) as fixture:
                     trial = run(fixture, args, arm, executable)
                 stats = trial["summary"]
@@ -364,6 +397,8 @@ def main():
                       f"{stats['reverted']} reverted, {stats['max_priority_lamports']:,} max priority",
                       flush=True)
                 report["trials"].append(trial)
+                if args.leader_routing:
+                    print(f"  Routing events {trial['leader_routing']}, relay {trial['relay']}", flush=True)
                 output.seek(0)
                 json.dump(report, output, separators=(",", ":"))
                 output.truncate()

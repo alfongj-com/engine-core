@@ -56,7 +56,9 @@ writers share a lock. A lost reply never counts as a new dispatch grant.
   previously charged record prevents dispatch. The minimum gap is two
   seconds. Original sends advance one at a time. Restored attempts can
   catch up to a later cumulative journal grant when a previous write was
-  lost. Both counters have a limit of 20 sends in their respective modes.
+  lost. Both counters have a limit of 20 broadcast rounds in their respective modes.
+  [Direct copies](../solana-delivery.md) share the round and require another
+  ownership check after preflight.
 
 The ordinary update takes one Redis call. On a known comparison miss, Rust
 can recognize an equivalent legacy record with omitted defaults or a

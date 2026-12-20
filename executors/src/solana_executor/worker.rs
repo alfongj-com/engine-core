@@ -53,6 +53,12 @@ use crate::{
     },
 };
 
+/// Both representations come from the same canonical, verified message.
+pub(super) struct ValidatedWire {
+    pub encoded: String,
+    pub bytes: Vec<u8>,
+}
+
 // Keep the existing whole-second schedule for lock contention.
 const LOCK_RETRY_DELAY: Duration = Duration::from_secs(1);
 const NETWORK_ERROR_RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -373,6 +379,11 @@ impl DurableExecution for SolanaExecutorJobHandler {
                             SolanaExecutorError::RpcError { inner_error }
                                 .nack(Some(NETWORK_ERROR_RETRY_DELAY), RequeuePosition::Last)
                         })?;
+                    self.rpc_cache.leaders.attach(
+                        data.transaction.execution_options.chain_id,
+                        &rpc_client,
+                        matches!(action, Action::Prepare(_)),
+                    );
                     self.execute_claim(&rpc_client, data, &lock, job.job.attempts, action)
                         .await
                 })
@@ -1410,7 +1421,7 @@ impl SolanaExecutorJobHandler {
         attempt: SolanaTransactionAttempt,
         lock: &TransactionLock,
         commitment: CommitmentLevel,
-        wire: String,
+        wire: ValidatedWire,
     ) -> JobResult<SolanaExecutorResult, SolanaExecutorError> {
         if !attempt.restored_from_journal {
             self.authorize_attempt(job_data, &attempt).await?;
@@ -1425,17 +1436,27 @@ impl SolanaExecutorJobHandler {
             max_retries: Some(0),
             ..Default::default()
         };
-        let sent: Result<String, _> = rpc_client
-            .send(RpcRequest::SendTransaction, json!([wire, config]))
-            .await;
-        match sent {
-            Ok(signature) if signature == attempt.signature.to_string() => {
-                Err(SolanaExecutorError::TransactionSent {
-                    signature,
-                    submission_attempt_number: attempt.submission_attempt_number,
-                }
-                .nack(Some(self.confirmation_poll_interval), RequeuePosition::Last))
+        let primary =
+            rpc_client.send::<String>(RpcRequest::SendTransaction, json!([wire.encoded, config]));
+        let expected = attempt.signature.to_string();
+        let sent = match self
+            .rpc_cache
+            .leaders
+            .get(job_data.transaction.execution_options.chain_id)
+        {
+            Some(router) => {
+                router
+                    .dispatch(primary, rpc_client, &wire, commitment, &expected, lock)
+                    .await
             }
+            None => primary.await,
+        };
+        match sent {
+            Ok(signature) if signature == expected => Err(SolanaExecutorError::TransactionSent {
+                signature,
+                submission_attempt_number: attempt.submission_attempt_number,
+            }
+            .nack(Some(self.confirmation_poll_interval), RequeuePosition::Last)),
             Ok(_) => Err(SolanaExecutorError::InternalError {
                 message: "RPC returned a different signature; reconcile persisted transaction"
                     .into(),
@@ -1480,7 +1501,7 @@ impl SolanaExecutorJobHandler {
     fn validated_attempt_wire(
         job_data: &SolanaExecutorJobData,
         attempt: &SolanaTransactionAttempt,
-    ) -> JobResult<String, SolanaExecutorError> {
+    ) -> JobResult<ValidatedWire, SolanaExecutorError> {
         let wire = attempt
             .signed_transaction
             .as_ref()
@@ -1504,7 +1525,10 @@ impl SolanaExecutorJobHandler {
                 "persisted transaction identity does not match its attempt or signer",
             ));
         }
-        Ok(wire.clone())
+        Ok(ValidatedWire {
+            encoded: wire.clone(),
+            bytes,
+        })
     }
 
     async fn restore_retained_attempt(
